@@ -65,6 +65,20 @@ impl ArunConfig {
             ));
         }
 
+        if !(500..=10_000).contains(&self.voice.silence_timeout_ms) {
+            return Err(ArunError::Validation(format!(
+                "voice.silence_timeout_ms must be in 500..=10000 (got {})",
+                self.voice.silence_timeout_ms
+            )));
+        }
+
+        if !(3_000..=120_000).contains(&self.voice.max_utterance_ms) {
+            return Err(ArunError::Validation(format!(
+                "voice.max_utterance_ms must be in 3000..=120000 (got {})",
+                self.voice.max_utterance_ms
+            )));
+        }
+
         Ok(())
     }
 }
@@ -193,24 +207,39 @@ impl Default for PredictionConfig {
 pub struct VoiceConfig {
     /// Enable voice typing integration.
     pub enabled: bool,
-    /// Speech-to-text backend provider ID.
+    /// Speech-to-text backend provider ID (`"web-speech"`, `"local-whisper"`, `"sherpa-onnx"`, `"cloud-whisper"`).
     pub provider: String,
-    /// BCP-47 speech recognition language tag.
+    /// BCP-47 speech recognition language tag (`"bn-BD"`, `"en-US"`, etc.).
     pub language: String,
     /// Hold shortcut for push-to-talk instead of toggle.
     pub push_to_talk: bool,
     /// Convert spoken punctuation commands (e.g., "dari") to symbols.
     pub spoken_punctuation: bool,
+    /// Preferred audio input device identifier (`None` = system default microphone).
+    pub microphone_id: Option<String>,
+    /// Silence duration (ms) before finalizing an utterance (`500..=10000`).
+    pub silence_timeout_ms: u32,
+    /// Maximum continuous recording duration (ms) before safety stop (`3000..=120000`).
+    pub max_utterance_ms: u32,
+    /// Optional OpenAI-compatible transcription URL for `"cloud-whisper"` provider.
+    pub cloud_endpoint: String,
+    /// Model identifier for `"cloud-whisper"` (e.g. `"whisper-large-v3-turbo"`).
+    pub cloud_model: String,
 }
 
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            provider: "local-whisper".into(),
+            provider: "web-speech".into(),
             language: "bn-BD".into(),
             push_to_talk: true,
             spoken_punctuation: true,
+            microphone_id: None,
+            silence_timeout_ms: 1800,
+            max_utterance_ms: 30_000,
+            cloud_endpoint: String::new(),
+            cloud_model: "whisper-large-v3-turbo".into(),
         }
     }
 }

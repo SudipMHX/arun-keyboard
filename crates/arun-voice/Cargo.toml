@@ -7,6 +7,8 @@ description = "Pluggable Bangla/English voice capture and speech recognition for
 
 [dependencies]
 arun-core.workspace = true
+cpal.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+ureq.workspace = true

@@ -107,10 +107,12 @@ pub enum VoiceState {
 }
 
 /// Event emitted by the voice typing engine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum VoiceEvent {
     /// Voice state transition.
     StateChanged { state: VoiceState },
+    /// Real-time microphone audio level (`0.0..=1.0`) and VAD speech activity flag.
+    AudioLevel { level: f32, speech_active: bool },
     /// Partial in-progress transcript hypothesis.
     TranscriptInterim { text: String },
     /// Finalized transcript ready to commit.

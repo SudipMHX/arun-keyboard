@@ -25,6 +25,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 quick-xml = "0.37"
 regex = "1.11"
+cpal = "0.15"
+ureq = { version = "2.12", features = ["json"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",
