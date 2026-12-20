@@ -35,6 +35,9 @@ const OSK_BOTTOM_MARGIN: i32 = 24;
 
 const SPELL_MAX_SUGGESTIONS: usize = 10;
 
+/// Maximum number of Unicode scalar values accepted by [`check_spelling`] per call.
+pub const MAX_SPELL_CHECK_INPUT_CHARS: usize = 100_000;
+
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Summary metadata for a keyboard layout returned by `list_layouts` and `import_avrolayout_xml`.
@@ -94,8 +97,24 @@ pub fn default_models_root_dir() -> PathBuf {
         .unwrap_or(whisper_dir)
 }
 
-/// Resolves an asset path relative to the executable, workspace root, or current working directory.
-pub fn resolve_workspace_or_cwd_asset(relative: &str) -> Option<PathBuf> {
+/// Resolves an asset path relative to `resource_dir` (if provided), executable directory,
+/// workspace root, or current working directory.
+pub fn resolve_asset_with_resource_dir(
+    resource_dir: Option<&Path>,
+    relative: &str,
+) -> Option<PathBuf> {
+    if let Some(res_dir) = resource_dir {
+        let direct = res_dir.join(relative);
+        if direct.exists() {
+            return Some(direct);
+        }
+        let stripped = relative.strip_prefix("assets/").unwrap_or(relative);
+        let under_res = res_dir.join(stripped);
+        if under_res.exists() {
+            return Some(under_res);
+        }
+    }
+
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join(relative);
@@ -120,6 +139,11 @@ pub fn resolve_workspace_or_cwd_asset(relative: &str) -> Option<PathBuf> {
     }
 
     None
+}
+
+/// Resolves an asset path relative to the executable, workspace root, or current working directory.
+pub fn resolve_workspace_or_cwd_asset(relative: &str) -> Option<PathBuf> {
+    resolve_asset_with_resource_dir(None, relative)
 }
 
 /// Atomically writes UTF-8 text to `path` via a temporary file and rename.
@@ -1258,8 +1282,12 @@ fn ensure_word_dictionary(state: &AppState) -> Result<Arc<WordDictionary>, Strin
         return Ok(dict);
     }
 
-    let path = resolve_workspace_or_cwd_asset("assets/dictionaries/Database.db3")
-        .ok_or_else(|| "Bangla dictionary (Database.db3) could not be located".to_owned())?;
+    let resource_dir = state.resource_dir();
+    let path = resolve_asset_with_resource_dir(
+        resource_dir.as_deref(),
+        "assets/dictionaries/Database.db3",
+    )
+    .ok_or_else(|| "Bangla dictionary (Database.db3) could not be located".to_owned())?;
     let dict = Arc::new(WordDictionary::load_from_sqlite(&path).map_err(|e| e.to_string())?);
     state.set_word_dictionary(Arc::clone(&dict));
     Ok(dict)
@@ -1267,6 +1295,12 @@ fn ensure_word_dictionary(state: &AppState) -> Result<Arc<WordDictionary>, Strin
 
 /// Checks Bangla spelling across `text` using [`SpellChecker`], [`WordDictionary`], and [`CustomDictionary`].
 pub fn check_spelling(state: &AppState, text: &str) -> Result<SpellCheckReport, String> {
+    if text.chars().count() > MAX_SPELL_CHECK_INPUT_CHARS {
+        return Err(format!(
+            "spell-check input exceeds maximum length of {MAX_SPELL_CHECK_INPUT_CHARS} characters"
+        ));
+    }
+
     let dict = ensure_word_dictionary(state)?;
     let custom_dict = state
         .custom_spell_dict
@@ -1322,12 +1356,16 @@ pub fn get_diagnostic_info(state: &AppState) -> DiagnosticInfo {
     }
 }
 
-/// Loads `assets/dictionaries/autodict.dct` (if found) and overlays `autocorrect_custom.dct`
-/// into a fresh [`AutoCorrectDict`] and [`AutoCorrectDict`] custom cache.
-pub fn load_initial_autocorrect(custom_path: &Path) -> (AutoCorrectDict, AutoCorrectDict) {
-    let mut combined = resolve_workspace_or_cwd_asset("assets/dictionaries/autodict.dct")
-        .and_then(|p| AutoCorrectDict::load_from_file(&p).ok())
-        .unwrap_or_default();
+/// Loads `assets/dictionaries/autodict.dct` (if found via `resource_dir` or workspace/exe/cwd)
+/// and overlays `autocorrect_custom.dct` into a fresh [`AutoCorrectDict`] and custom cache.
+pub fn load_initial_autocorrect_with_resource_dir(
+    custom_path: &Path,
+    resource_dir: Option<&Path>,
+) -> (AutoCorrectDict, AutoCorrectDict) {
+    let mut combined =
+        resolve_asset_with_resource_dir(resource_dir, "assets/dictionaries/autodict.dct")
+            .and_then(|p| AutoCorrectDict::load_from_file(&p).ok())
+            .unwrap_or_default();
 
     let custom = if custom_path.is_file() {
         AutoCorrectDict::load_from_file(custom_path).unwrap_or_else(|err| {
@@ -1343,6 +1381,12 @@ pub fn load_initial_autocorrect(custom_path: &Path) -> (AutoCorrectDict, AutoCor
     }
 
     (combined, custom)
+}
+
+/// Loads `assets/dictionaries/autodict.dct` (if found) and overlays `autocorrect_custom.dct`
+/// into a fresh [`AutoCorrectDict`] and [`AutoCorrectDict`] custom cache.
+pub fn load_initial_autocorrect(custom_path: &Path) -> (AutoCorrectDict, AutoCorrectDict) {
+    load_initial_autocorrect_with_resource_dir(custom_path, None)
 }
 
 const MAX_THEME_PRESET_BYTES: usize = 128 * 1024;

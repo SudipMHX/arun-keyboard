@@ -124,6 +124,7 @@ pub struct AppState {
     pub personal_dict_path: Option<PathBuf>,
     pub autocorrect_custom_path: PathBuf,
     pub models_dir: PathBuf,
+    pub resource_dir: RwLock<Option<PathBuf>>,
     pub typing_status: RwLock<TypingStatus>,
     pub hook: Arc<HookController>,
     pub voice: Mutex<VoiceController>,
@@ -149,11 +150,25 @@ pub struct AppState {
 
 impl AppState {
     /// Loads configuration from `config_path` (or defaults) and initializes all ARUN subsystems.
+    ///
+    /// Corrupt persisted files (`config.json`, `personal_dict.txt`, `learning.db`) are quarantined
+    /// as `<filename>.corrupt.<epoch_secs>` and recovered safely with clean defaults.
     pub fn initialize(
         config_path: PathBuf,
         learning_db_path: Option<&Path>,
     ) -> Result<Self, String> {
-        let config = ConfigStore::load_or_default(&config_path).map_err(|e| e.to_string())?;
+        let config = match ConfigStore::load_or_default(&config_path) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                tracing::warn!(
+                    path = %config_path.display(),
+                    error = %err,
+                    "config.json is corrupt or invalid; quarantining and falling back to defaults"
+                );
+                quarantine_corrupt_file(&config_path);
+                ArunConfig::default()
+            }
+        };
         let config_dir = config_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -181,7 +196,18 @@ impl AppState {
         let (combined_autocorrect, custom_autocorrect) =
             crate::desktop_services::load_initial_autocorrect(&autocorrect_custom_path);
         let personal_dict = match &personal_dict_path {
-            Some(path) => PersonalDictionary::load_or_empty(path).map_err(|e| e.to_string())?,
+            Some(path) => match PersonalDictionary::load_or_empty(path) {
+                Ok(dict) => dict,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "personal_dict.txt is corrupt; quarantining and starting empty"
+                    );
+                    quarantine_corrupt_file(path);
+                    PersonalDictionary::new()
+                }
+            },
             None => PersonalDictionary::new(),
         };
         let phonetic = PhoneticSession::with_dictionaries(
@@ -191,10 +217,31 @@ impl AppState {
         );
         let layout_engine = build_layout_engine(&config, Some(&layouts_dir));
         let learning_store = match learning_db_path {
-            Some(path) => LearningStore::open_file(path),
-            None => LearningStore::open_in_memory(),
-        }
-        .map_err(|e| e.to_string())?;
+            Some(path) => match LearningStore::open_file(path) {
+                Ok(store) => store,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "learning.db is corrupt; quarantining and recreating database"
+                    );
+                    quarantine_corrupt_file(path);
+                    quarantine_sqlite_sidecars(path);
+                    match LearningStore::open_file(path) {
+                        Ok(store) => store,
+                        Err(retry_err) => {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = %retry_err,
+                                "retrying learning.db failed; falling back to in-memory learning store"
+                            );
+                            LearningStore::open_in_memory().map_err(|e| e.to_string())?
+                        }
+                    }
+                }
+            },
+            None => LearningStore::open_in_memory().map_err(|e| e.to_string())?,
+        };
 
         let mut predictor = NextWordPredictor::new();
         if let Ok(user_words) = learning_store.all_user_words() {
@@ -220,6 +267,7 @@ impl AppState {
             personal_dict_path,
             autocorrect_custom_path,
             models_dir,
+            resource_dir: RwLock::new(None),
             typing_status: RwLock::new(typing_status),
             hook,
             voice: Mutex::new(voice),
@@ -242,6 +290,50 @@ impl AppState {
             osk_positioned: AtomicBool::new(false),
             live_runtime: Mutex::new(None),
         })
+    }
+
+    /// Stores the resolved Tauri bundle resource directory for asset lookups.
+    pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
+        let mut guard = self
+            .resource_dir
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = dir;
+    }
+
+    /// Returns the stored Tauri bundle resource directory, if available.
+    pub fn resource_dir(&self) -> Option<PathBuf> {
+        self.resource_dir
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Refreshes the autocorrect dictionary using the stored `resource_dir` (e.g., after `setup()`).
+    pub fn reload_autocorrect_from_resource_dir(&self) {
+        let res_dir = self.resource_dir();
+        if res_dir.is_none() {
+            return;
+        }
+        let (combined, custom) =
+            crate::desktop_services::load_initial_autocorrect_with_resource_dir(
+                &self.autocorrect_custom_path,
+                res_dir.as_deref(),
+            );
+        {
+            let mut custom_guard = self
+                .custom_autocorrect
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *custom_guard = custom;
+        }
+        {
+            let mut phonetic = self
+                .phonetic
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *phonetic.autocorrect_mut() = combined;
+        }
     }
 
     /// Stores the loaded [`WordDictionary`] for spell checking and phonetic diagnostics.
@@ -941,4 +1033,101 @@ fn build_layout_engine(config: &ArunConfig, layouts_dir: Option<&Path>) -> Layou
     let mut engine = LayoutEngine::with_options(definition, layout_options_from(config));
     engine.set_numpad_bangla(config.layouts.numpad_bangla);
     engine
+}
+
+fn quarantine_corrupt_file(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let epoch_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut candidate = parent.join(format!("{file_name}.corrupt.{epoch_secs}"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = parent.join(format!("{file_name}.corrupt.{epoch_secs}.{suffix}"));
+        suffix = suffix.saturating_add(1);
+    }
+    match std::fs::rename(path, &candidate) {
+        Ok(()) => {
+            tracing::warn!(
+                original = %path.display(),
+                quarantined = %candidate.display(),
+                "quarantined corrupt file"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                original = %path.display(),
+                error = %err,
+                "failed to quarantine corrupt file"
+            );
+        }
+    }
+}
+
+fn quarantine_sqlite_sidecars(db_path: &Path) {
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    quarantine_corrupt_file(Path::new(&wal_os));
+
+    let mut shm_os = db_path.as_os_str().to_os_string();
+    shm_os.push("-shm");
+    quarantine_corrupt_file(Path::new(&shm_os));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{quarantine_corrupt_file, quarantine_sqlite_sidecars};
+
+    #[test]
+    fn quarantine_corrupt_file_and_sidecars_avoid_overwrites() {
+        let dir = std::env::temp_dir().join(format!("arun_quarantine_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let db_path = dir.join("learning.db");
+        let wal_path = dir.join("learning.db-wal");
+        let shm_path = dir.join("learning.db-shm");
+
+        std::fs::write(&db_path, b"first").unwrap();
+        quarantine_corrupt_file(&db_path);
+        assert!(!db_path.exists());
+
+        std::fs::write(&db_path, b"second").unwrap();
+        std::fs::write(&wal_path, b"wal").unwrap();
+        std::fs::write(&shm_path, b"shm").unwrap();
+        quarantine_corrupt_file(&db_path);
+        quarantine_sqlite_sidecars(&db_path);
+
+        assert!(!db_path.exists());
+        assert!(!wal_path.exists());
+        assert!(!shm_path.exists());
+
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.starts_with("learning.db.corrupt."))
+                .count(),
+            2
+        );
+        assert!(names
+            .iter()
+            .any(|n| n.starts_with("learning.db-wal.corrupt.")));
+        assert!(names
+            .iter()
+            .any(|n| n.starts_with("learning.db-shm.corrupt.")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
