@@ -1,0 +1,12 @@
+Bundled Keyboard Layouts Attribution & License
+============================================
+
+All bundled `.avrolayout` definitions are adapted from OmicronLab's Avro Keyboard
+(`Avro-Keyboard/assets/keyboard-layouts/`) under the Mozilla Public License 2.0 (MPL 2.0),
+with legacy raster bitmap previews stripped for lightweight vector rendering in অরুণ : ARUN.
+
+- National (Jatiya): Bangladesh Computer Council (BCC)
+- Probhat: Shabab Mustafa
+- Munir Optima: Shabab Mustafa
+- Bornona: The Safeworks (Unicode redesign by OmicronLab)
+- Avro Easy: OmicronLab (https://www.omicronlab.com)
