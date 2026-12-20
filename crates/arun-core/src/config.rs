@@ -1,0 +1,466 @@
+//! Application configuration schema, validation, and atomic persistence.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{ArunError, Result};
+use crate::types::WindowKind;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Root configuration for অরুণ : ARUN.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ArunConfig {
+    /// General application lifecycle settings.
+    pub general: GeneralConfig,
+    /// Avro-compatible phonetic typing settings.
+    pub phonetic: PhoneticConfig,
+    /// Fixed keyboard layout settings.
+    pub layouts: LayoutsConfig,
+    /// Next-word prediction and local learning settings.
+    pub prediction: PredictionConfig,
+    /// Voice typing settings.
+    pub voice: VoiceConfig,
+    /// Visual theme, Liquid Glass, and accessibility settings.
+    pub appearance: AppearanceConfig,
+    /// Global shortcut bindings.
+    pub shortcuts: ShortcutsConfig,
+}
+
+impl ArunConfig {
+    /// Validates configuration invariants and value bounds.
+    pub fn validate(&self) -> Result<()> {
+        if self.prediction.max_suggestions > 5 {
+            return Err(ArunError::Validation(format!(
+                "prediction.max_suggestions must be <= 5 (got {})",
+                self.prediction.max_suggestions
+            )));
+        }
+
+        if !matches!(
+            self.appearance.color_mode.as_str(),
+            "system" | "light" | "dark"
+        ) {
+            return Err(ArunError::Validation(format!(
+                "appearance.color_mode must be \"system\", \"light\", or \"dark\" (got {:?})",
+                self.appearance.color_mode
+            )));
+        }
+
+        if self.appearance.active_theme.trim().is_empty() {
+            return Err(ArunError::Validation(
+                "appearance.active_theme must not be empty".into(),
+            ));
+        }
+
+        if self.appearance.accent_color.trim().is_empty() {
+            return Err(ArunError::Validation(
+                "appearance.accent_color must not be empty".into(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// General application behavior settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Launch ARUN automatically on Windows sign-in.
+    pub start_with_windows: bool,
+    /// Initial UI surface (`"top-bar"` or `"tray"`).
+    pub default_ui_mode: String,
+    /// Whether to check for application updates.
+    pub check_updates: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            default_ui_mode: "top-bar".into(),
+            check_updates: true,
+        }
+    }
+}
+
+/// Phonetic engine settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneticConfig {
+    /// Show the floating phonetic candidate/preview popup.
+    pub show_preview_window: bool,
+    /// Phonetic mode (`"char-and-dict"`, `"dictionary"`, or `"only-char"`).
+    pub mode: String,
+    /// Allow cycling candidates with `Tab`.
+    pub tab_browsing: bool,
+    /// Persist per-word user candidate selections.
+    pub save_candidates: bool,
+    /// Enable `autodict.dct` autocorrect replacements.
+    pub autocorrect_enabled: bool,
+    /// Map uppercase `J` to `জ়` (`জ + nukta`).
+    pub enable_jo_nukta: bool,
+    /// Convert `|` (`Shift+\`) into `.` / Dari when appropriate.
+    pub pipe_to_dot: bool,
+    /// Convert straight quotes into smart Bangla/typographic quotes.
+    pub smart_quotes: bool,
+}
+
+impl Default for PhoneticConfig {
+    fn default() -> Self {
+        Self {
+            show_preview_window: true,
+            mode: "char-and-dict".into(),
+            tab_browsing: true,
+            save_candidates: true,
+            autocorrect_enabled: true,
+            enable_jo_nukta: false,
+            pipe_to_dot: true,
+            smart_quotes: false,
+        }
+    }
+}
+
+/// Fixed keyboard layout settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutsConfig {
+    /// Active layout identifier (e.g. `"avrophonetic"`, `"probhat"`, `"national"`).
+    pub active_layout_id: String,
+    /// Use full old-style pre-base kar buffering.
+    pub full_old_style: bool,
+    /// Reorder `র + ্` (Ref) automatically before consonant clusters.
+    pub old_style_reph: bool,
+    /// Format kar typed after dead key / vowel into independent vowel.
+    pub vowel_formatting: bool,
+    /// Keep Chandrabindu (`ঁ`) after vowel signs.
+    pub fix_chandrabindu: bool,
+    /// Output Bangla digits/operators from the numeric keypad.
+    pub numpad_bangla: bool,
+}
+
+impl Default for LayoutsConfig {
+    fn default() -> Self {
+        Self {
+            active_layout_id: "avrophonetic".into(),
+            full_old_style: false,
+            old_style_reph: true,
+            vowel_formatting: true,
+            fix_chandrabindu: true,
+            numpad_bangla: true,
+        }
+    }
+}
+
+/// Next-word prediction and local learning settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PredictionConfig {
+    /// Enable next-word prediction.
+    pub enabled: bool,
+    /// Maximum number of predicted suggestions (`0..=5`).
+    pub max_suggestions: usize,
+    /// Learn user unigrams/bigrams locally in SQLite.
+    pub learn_locally: bool,
+    /// Temporarily pause all local learning.
+    pub learning_paused: bool,
+    /// Process/application names excluded from learning and prediction.
+    pub excluded_apps: Vec<String>,
+}
+
+impl Default for PredictionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_suggestions: 5,
+            learn_locally: true,
+            learning_paused: false,
+            excluded_apps: Vec::new(),
+        }
+    }
+}
+
+/// Voice typing settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// Enable voice typing integration.
+    pub enabled: bool,
+    /// Speech-to-text backend provider ID.
+    pub provider: String,
+    /// BCP-47 speech recognition language tag.
+    pub language: String,
+    /// Hold shortcut for push-to-talk instead of toggle.
+    pub push_to_talk: bool,
+    /// Convert spoken punctuation commands (e.g., "dari") to symbols.
+    pub spoken_punctuation: bool,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "local-whisper".into(),
+            language: "bn-BD".into(),
+            push_to_talk: true,
+            spoken_punctuation: true,
+        }
+    }
+}
+
+/// Per-window visual overrides for theme customization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WindowAppearanceOverride {
+    /// Optional opacity override (`0..=255`).
+    pub transparency: Option<u8>,
+    /// Optional backdrop blur override.
+    pub blur_enabled: Option<bool>,
+    /// Optional corner radius override in pixels.
+    pub border_radius: Option<u8>,
+    /// Optional drop-shadow intensity override (`0..=100`).
+    pub shadow_intensity: Option<u8>,
+}
+
+/// Appearance, Liquid Glass, and accessibility configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    /// Active UI theme preset (default `"liquid-glass"` — ARUN Sunrise Glass).
+    pub active_theme: String,
+    /// Color scheme preference: `"system"`, `"light"`, or `"dark"`.
+    pub color_mode: String,
+    /// Primary brand accent hex color (default `"#FF6B35"`).
+    pub accent_color: String,
+    /// Window surface opacity (`0..=255`).
+    pub transparency: u8,
+    /// Enable acrylic/mica/blur backdrop effects.
+    pub blur_enabled: bool,
+    /// Surface corner radius in logical pixels.
+    pub border_radius: u8,
+    /// Shadow intensity (`0..=100`).
+    pub shadow_intensity: u8,
+    /// Preferred Bangla UI/candidate font family.
+    pub bangla_font: String,
+    /// Disable expensive shaders/blur for low-spec hardware.
+    pub low_performance_mode: bool,
+    /// Force opaque surfaces regardless of theme transparency.
+    pub no_transparency_mode: bool,
+    /// Minimize UI animations and transitions.
+    pub reduced_motion: bool,
+    /// Window-specific visual overrides keyed by [`WindowKind`].
+    pub window_overrides: BTreeMap<WindowKind, WindowAppearanceOverride>,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            active_theme: "liquid-glass".into(),
+            color_mode: "system".into(),
+            accent_color: "#FF6B35".into(),
+            transparency: 220,
+            blur_enabled: true,
+            border_radius: 12,
+            shadow_intensity: 50,
+            bangla_font: "Kalpurush".into(),
+            low_performance_mode: false,
+            no_transparency_mode: false,
+            reduced_motion: false,
+            window_overrides: BTreeMap::new(),
+        }
+    }
+}
+
+/// Global keyboard shortcut bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutsConfig {
+    /// Toggle Bangla <-> English mode.
+    pub toggle_language: String,
+    /// Toggle Unicode <-> Bijoy ANSI output encoding.
+    pub toggle_output_encoding: String,
+    /// Activate voice typing overlay.
+    pub voice_typing: String,
+    /// Toggle visual on-screen keyboard viewer.
+    pub on_screen_keyboard: String,
+}
+
+impl Default for ShortcutsConfig {
+    fn default() -> Self {
+        Self {
+            toggle_language: "F12".into(),
+            toggle_output_encoding: "Shift+F12".into(),
+            voice_typing: "Ctrl+Shift+V".into(),
+            on_screen_keyboard: "Ctrl+Shift+K".into(),
+        }
+    }
+}
+
+/// Atomic JSON configuration persistence helper.
+pub struct ConfigStore;
+
+impl ConfigStore {
+    /// Loads configuration from `path`, returning [`ArunConfig::default()`] if the
+    /// file does not yet exist. Validates bounds after deserialization.
+    pub fn load_or_default(path: impl AsRef<Path>) -> Result<ArunConfig> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(ArunConfig::default());
+        }
+
+        let raw = fs::read_to_string(path)?;
+        let config: ArunConfig = serde_json::from_str(&raw)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates `config` and persists it atomically via temp-file write + rename.
+    pub fn save_atomic(path: impl AsRef<Path>, config: &ArunConfig) -> Result<()> {
+        config.validate()?;
+
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+
+        let json = serde_json::to_string_pretty(config)?;
+        let tmp_path = build_temp_path(path);
+
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ArunError::Io(err));
+        }
+
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ArunError::Io(err));
+        }
+
+        Ok(())
+    }
+}
+
+fn build_temp_path(target: &Path) -> PathBuf {
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("arun-config");
+    let tmp_name = format!(".{file_name}.{pid}.{seq}.tmp");
+    match target.parent() {
+        Some(parent) => parent.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_config_path(name: &str) -> PathBuf {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "arun_core_test_{name}_{}_{}.json",
+            std::process::id(),
+            seq
+        ))
+    }
+
+    #[test]
+    fn default_config_is_valid_and_has_expected_defaults() {
+        let cfg = ArunConfig::default();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.prediction.max_suggestions, 5);
+        assert_eq!(cfg.appearance.active_theme, "liquid-glass");
+        assert_eq!(cfg.appearance.color_mode, "system");
+        assert_eq!(cfg.appearance.accent_color, "#FF6B35");
+        assert_eq!(cfg.appearance.transparency, 220);
+        assert_eq!(cfg.layouts.active_layout_id, "avrophonetic");
+    }
+
+    #[test]
+    fn load_or_default_returns_default_when_missing() {
+        let path = temp_config_path("missing");
+        let cfg = ConfigStore::load_or_default(&path).unwrap();
+        assert_eq!(cfg, ArunConfig::default());
+    }
+
+    #[test]
+    fn save_atomic_and_load_roundtrip_with_window_overrides() {
+        let path = temp_config_path("roundtrip");
+        let mut cfg = ArunConfig::default();
+        cfg.appearance.color_mode = "dark".into();
+        cfg.appearance.transparency = 180;
+        cfg.prediction.max_suggestions = 3;
+        cfg.prediction.excluded_apps.push("keepass.exe".into());
+        cfg.appearance.window_overrides.insert(
+            WindowKind::Candidate,
+            WindowAppearanceOverride {
+                transparency: Some(240),
+                blur_enabled: Some(true),
+                border_radius: Some(16),
+                shadow_intensity: Some(75),
+            },
+        );
+
+        ConfigStore::save_atomic(&path, &cfg).unwrap();
+        let loaded = ConfigStore::load_or_default(&path).unwrap();
+        assert_eq!(loaded, cfg);
+
+        // Overwrite atomically and confirm latest values win.
+        cfg.appearance.transparency = 255;
+        ConfigStore::save_atomic(&path, &cfg).unwrap();
+        let reloaded = ConfigStore::load_or_default(&path).unwrap();
+        assert_eq!(reloaded.appearance.transparency, 255);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validation_rejects_out_of_bounds_values() {
+        let path = temp_config_path("invalid");
+
+        let mut bad_suggestions = ArunConfig::default();
+        bad_suggestions.prediction.max_suggestions = 6;
+        assert!(matches!(
+            bad_suggestions.validate(),
+            Err(ArunError::Validation(_))
+        ));
+        assert!(matches!(
+            ConfigStore::save_atomic(&path, &bad_suggestions),
+            Err(ArunError::Validation(_))
+        ));
+        assert!(!path.exists());
+
+        let mut bad_color_mode = ArunConfig::default();
+        bad_color_mode.appearance.color_mode = "neon".into();
+        assert!(matches!(
+            bad_color_mode.validate(),
+            Err(ArunError::Validation(_))
+        ));
+
+        // JSON with transparency > 255 fails u8 deserialization.
+        let overflow_json = r#"{"appearance":{"transparency":300}}"#;
+        assert!(serde_json::from_str::<ArunConfig>(overflow_json).is_err());
+    }
+}
