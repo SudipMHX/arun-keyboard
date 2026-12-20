@@ -27,7 +27,7 @@ const STUDIO_SECTIONS: StudioNavItem[] = [
   { id: "phonetic", label: "Phonetic Typing", icon: Languages, ready: false },
   { id: "layouts", label: "Keyboard Layouts", icon: Keyboard, ready: false },
   { id: "prediction", label: "Next-Word Prediction", icon: Sparkles, ready: true },
-  { id: "voice", label: "Voice Typing", icon: Mic, ready: false },
+  { id: "voice", label: "Voice Typing", icon: Mic, ready: true },
   { id: "appearance", label: "Appearance Studio", icon: Palette, ready: false },
   { id: "shortcuts", label: "Shortcuts", icon: Command, ready: false },
   { id: "dictionary", label: "Dictionary", icon: BookOpen, ready: false },
