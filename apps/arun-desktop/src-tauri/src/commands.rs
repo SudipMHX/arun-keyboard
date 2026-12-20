@@ -1,6 +1,7 @@
 //! Tauri 2 IPC commands exposed to the ARUN React frontend.
 
 use arun_core::{ArunConfig, InputMethodMode, TypingPreviewMode};
+use arun_voice::AudioDeviceInfo;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
@@ -8,6 +9,9 @@ use crate::state::{
     EVENT_CONFIG_UPDATED, EVENT_TYPING_STATUS_CHANGED,
 };
 use crate::tray::update_tray_tooltip;
+use crate::voice_runtime::{
+    self, VoicePillState, VoiceProviderSummary, EVENT_VOICE_STATUS_CHANGED,
+};
 
 /// Returns application metadata and subsystem readiness flags.
 #[tauri::command]
@@ -155,4 +159,88 @@ pub fn set_learning_paused(
     let updated = state.set_learning_paused(paused)?;
     let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
     Ok(updated)
+}
+
+/// Starts voice typing using the configured STT provider.
+#[tauri::command]
+pub fn start_voice_typing(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<VoicePillState, String> {
+    voice_runtime::start_voice_typing(&state, Some(&app))
+}
+
+/// Stops voice typing, closing microphone capture and flushing any pending Push-to-Talk speech.
+#[tauri::command]
+pub fn stop_voice_typing(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<VoicePillState, String> {
+    voice_runtime::stop_voice_typing(&state, Some(&app))
+}
+
+/// Toggles voice typing between listening and idle states.
+#[tauri::command]
+pub fn toggle_voice_typing(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<VoicePillState, String> {
+    voice_runtime::toggle_voice_typing(&state, Some(&app))
+}
+
+/// Enumerates connected audio input devices via `cpal`.
+#[tauri::command]
+pub fn list_voice_microphones() -> Result<Vec<AudioDeviceInfo>, String> {
+    voice_runtime::list_voice_microphones()
+}
+
+/// Returns all registered STT providers with readiness, licensing, and privacy details.
+#[tauri::command]
+pub fn list_voice_providers(state: State<'_, AppState>) -> Vec<VoiceProviderSummary> {
+    voice_runtime::list_voice_providers(&state)
+}
+
+/// Returns the current [`VoicePillState`] snapshot.
+#[tauri::command]
+pub fn get_voice_status(state: State<'_, AppState>) -> VoicePillState {
+    state.voice_runtime.get_status()
+}
+
+/// Stores or clears the runtime-only Cloud Whisper API key in RAM (never saved to disk or logged).
+#[tauri::command]
+pub fn set_voice_api_key(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    api_key: Option<String>,
+) -> VoicePillState {
+    let pill = state.voice_runtime.set_api_key(api_key);
+    let _ = app.emit(EVENT_VOICE_STATUS_CHANGED, &pill);
+    pill
+}
+
+/// Submits an interim or finalized transcript from the Web Speech API bridge.
+#[tauri::command]
+pub fn submit_voice_transcript(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    text: String,
+    is_final: bool,
+) -> Result<VoicePillState, String> {
+    voice_runtime::submit_voice_transcript(&state, Some(&app), text, is_final)
+}
+
+/// Reports a recoverable voice error from the Web Speech API bridge.
+#[tauri::command]
+pub fn report_voice_error(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    message: String,
+) -> VoicePillState {
+    voice_runtime::report_voice_error(&state, Some(&app), message)
+}
+
+/// Dismisses any visible voice error state and hides the Voice Pill.
+#[tauri::command]
+pub fn dismiss_voice_error(state: State<'_, AppState>, app: AppHandle) -> VoicePillState {
+    voice_runtime::dismiss_voice_error(&state, Some(&app))
 }

@@ -1,0 +1,927 @@
+//! Concrete Speech-to-Text (STT) provider implementations for অরুণ : ARUN.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
+use std::time::Duration;
+
+use crate::audio::encode_wav_pcm16_16khz;
+use crate::error::VoiceError;
+use crate::provider::{SttProvider, SttProviderDetails, SttProviderInfo};
+
+static TEMP_WAV_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// RAII guard for temporary WAV files passed to local CLI transcription subprocesses.
+struct TempWavFile(PathBuf);
+
+impl TempWavFile {
+    fn create(wav_bytes: &[u8]) -> Result<Self, VoiceError> {
+        let seq = TEMP_WAV_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("arun_voice_{}_{seq}.wav", std::process::id()));
+        std::fs::write(&path, wav_bytes).map_err(|e| {
+            VoiceError::Transcription(format!("failed to write temporary WAV file: {e}"))
+        })?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempWavFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn default_models_base_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local_app_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("arun").join("models");
+        }
+    }
+
+    #[cfg(not(windows))]
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("arun").join("models");
+        }
+    }
+
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".arun").join("models");
+        }
+    }
+
+    PathBuf::from("models")
+}
+
+fn normalize_lang_subtag(language: &str) -> &str {
+    let trimmed = language.trim();
+    if trimmed.is_empty() {
+        return "bn";
+    }
+    trimmed
+        .split(['-', '_'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bn")
+}
+
+fn configure_hidden_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. WebSpeechBridgeProvider
+// ---------------------------------------------------------------------------
+
+/// Frontend WebView2 SpeechRecognition API bridge provider (`"web-speech"`).
+///
+/// Audio is captured and recognized inside the WebView2 UI bridge and forwarded back to the
+/// desktop runtime via `submit_voice_transcript`.
+#[derive(Debug)]
+pub struct WebSpeechBridgeProvider {
+    info: SttProviderInfo,
+}
+
+impl WebSpeechBridgeProvider {
+    /// Creates a new [`WebSpeechBridgeProvider`].
+    pub fn new() -> Self {
+        Self {
+            info: SttProviderInfo {
+                id: "web-speech".into(),
+                name: "Browser Web Speech API".into(),
+                is_offline: false,
+                supports_bangla: true,
+                supports_english: true,
+            },
+        }
+    }
+}
+
+impl Default for WebSpeechBridgeProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SttProvider for WebSpeechBridgeProvider {
+    fn info(&self) -> &SttProviderInfo {
+        &self.info
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn details(&self) -> SttProviderDetails {
+        SttProviderDetails {
+            license: "Browser / WebView2 built-in".into(),
+            privacy_note: "Uses the WebView2 SpeechRecognition API; spoken audio is processed by the browser/OS cloud speech service.".into(),
+            limitations: "In Windows WebView2, SpeechRecognition may fail with a 'network' error or be unavailable depending on region and OS speech policies.".into(),
+            requires_audio_capture: false,
+            requires_api_key: false,
+            model_ready: true,
+        }
+    }
+
+    fn transcribe_pcm_16khz(
+        &self,
+        _pcm_16khz: &[f32],
+        _language: &str,
+        _api_key: Option<&str>,
+    ) -> Result<String, VoiceError> {
+        Err(VoiceError::InvalidProvider(
+            "web-speech uses the WebView2 SpeechRecognition bridge rather than native PCM capture"
+                .into(),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. LocalWhisperProvider
+// ---------------------------------------------------------------------------
+
+/// Offline `whisper.cpp` CLI transcription provider (`"local-whisper"`).
+#[derive(Debug)]
+pub struct LocalWhisperProvider {
+    info: SttProviderInfo,
+    models_dir: PathBuf,
+}
+
+impl LocalWhisperProvider {
+    /// Creates a [`LocalWhisperProvider`] searching `models_dir` for binary + `ggml-*.bin`.
+    pub fn new(models_dir: PathBuf) -> Self {
+        Self {
+            info: SttProviderInfo {
+                id: "local-whisper".into(),
+                name: "Local Whisper (whisper.cpp)".into(),
+                is_offline: true,
+                supports_bangla: true,
+                supports_english: true,
+            },
+            models_dir,
+        }
+    }
+
+    /// Returns the configured directory searched for `whisper-cli` and `ggml-*.bin` models.
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    /// Searches `models_dir` (and `models_dir/bin`) for `whisper-cli.exe` / `main.exe`.
+    pub fn find_binary(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        let candidates = ["whisper-cli.exe", "main.exe"];
+        #[cfg(not(windows))]
+        let candidates = ["whisper-cli", "main"];
+
+        find_binary_in_dir(&self.models_dir, &candidates)
+    }
+
+    /// Searches `models_dir` for a `ggml-*.bin` model file.
+    pub fn find_model(&self) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(&self.models_dir).ok()?;
+        let mut matches: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name().and_then(OsStr::to_str).is_some_and(|name| {
+                        let lower = name.to_ascii_lowercase();
+                        lower.starts_with("ggml-") && lower.ends_with(".bin")
+                    })
+            })
+            .collect();
+        matches.sort();
+        matches.into_iter().next()
+    }
+}
+
+impl Default for LocalWhisperProvider {
+    fn default() -> Self {
+        Self::new(default_models_base_dir().join("whisper"))
+    }
+}
+
+impl SttProvider for LocalWhisperProvider {
+    fn info(&self) -> &SttProviderInfo {
+        &self.info
+    }
+
+    fn is_available(&self) -> bool {
+        self.find_binary().is_some() && self.find_model().is_some()
+    }
+
+    fn details(&self) -> SttProviderDetails {
+        let has_bin = self.find_binary().is_some();
+        let has_model = self.find_model().is_some();
+        let ready = has_bin && has_model;
+        let dir_display = self.models_dir.display();
+
+        let limitations = match (has_bin, has_model) {
+            (true, true) => {
+                "Runs whisper.cpp locally via CLI subprocess; larger models improve Bangla accuracy at higher CPU cost.".into()
+            }
+            (false, false) => format!(
+                "Missing whisper-cli executable and ggml-*.bin model in '{dir_display}'."
+            ),
+            (false, true) => format!("Missing whisper-cli executable in '{dir_display}'."),
+            (true, false) => format!("Missing ggml-*.bin model file in '{dir_display}'."),
+        };
+
+        SttProviderDetails {
+            license: "MIT (whisper.cpp)".into(),
+            privacy_note: "100% offline on-device transcription; no audio leaves your PC.".into(),
+            limitations,
+            requires_audio_capture: true,
+            requires_api_key: false,
+            model_ready: ready,
+        }
+    }
+
+    fn transcribe_pcm_16khz(
+        &self,
+        pcm_16khz: &[f32],
+        language: &str,
+        _api_key: Option<&str>,
+    ) -> Result<String, VoiceError> {
+        if pcm_16khz.is_empty() {
+            return Ok(String::new());
+        }
+
+        let bin = self.find_binary().ok_or_else(|| {
+            VoiceError::ProviderUnavailable(format!(
+                "local-whisper binary not found in '{}'",
+                self.models_dir.display()
+            ))
+        })?;
+        let model = self.find_model().ok_or_else(|| {
+            VoiceError::ProviderUnavailable(format!(
+                "local-whisper ggml-*.bin model not found in '{}'",
+                self.models_dir.display()
+            ))
+        })?;
+
+        let wav_bytes = encode_wav_pcm16_16khz(pcm_16khz);
+        let temp_wav = TempWavFile::create(&wav_bytes)?;
+        let lang = normalize_lang_subtag(language);
+
+        let mut cmd = Command::new(&bin);
+        configure_hidden_command(&mut cmd);
+        cmd.arg("-m")
+            .arg(&model)
+            .arg("-f")
+            .arg(temp_wav.path())
+            .arg("-l")
+            .arg(lang)
+            .arg("-nt");
+
+        let output = cmd.output().map_err(|e| {
+            VoiceError::Transcription(format!("failed to execute whisper-cli: {e}"))
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(VoiceError::Transcription(if stderr.is_empty() {
+                format!("whisper-cli exited with status {}", output.status)
+            } else {
+                format!("whisper-cli failed: {stderr}")
+            }));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(clean_cli_transcript(&stdout))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. SherpaOnnxProvider
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum SherpaModelLayout {
+    Whisper {
+        tokens: PathBuf,
+        encoder: PathBuf,
+        decoder: PathBuf,
+    },
+    Transducer {
+        tokens: PathBuf,
+        encoder: PathBuf,
+        decoder: PathBuf,
+        joiner: PathBuf,
+    },
+    Single {
+        tokens: PathBuf,
+        model: PathBuf,
+        is_ctc: bool,
+    },
+}
+
+/// Offline Sherpa-ONNX CLI transcription provider (`"sherpa-onnx"`).
+#[derive(Debug)]
+pub struct SherpaOnnxProvider {
+    info: SttProviderInfo,
+    models_dir: PathBuf,
+}
+
+impl SherpaOnnxProvider {
+    /// Creates a [`SherpaOnnxProvider`] searching `models_dir` for `sherpa-onnx-offline` + model files.
+    pub fn new(models_dir: PathBuf) -> Self {
+        Self {
+            info: SttProviderInfo {
+                id: "sherpa-onnx".into(),
+                name: "Sherpa-ONNX (Offline)".into(),
+                is_offline: true,
+                supports_bangla: true,
+                supports_english: true,
+            },
+            models_dir,
+        }
+    }
+
+    /// Returns the configured directory searched for Sherpa-ONNX binary and model files.
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    /// Searches `models_dir` (and `models_dir/bin`) for `sherpa-onnx-offline(.exe)`.
+    pub fn find_binary(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        let candidates = ["sherpa-onnx-offline.exe"];
+        #[cfg(not(windows))]
+        let candidates = ["sherpa-onnx-offline"];
+
+        find_binary_in_dir(&self.models_dir, &candidates)
+    }
+
+    fn find_model_bundle(&self) -> Option<SherpaModelLayout> {
+        if let Some(layout) = inspect_sherpa_bundle_dir(&self.models_dir) {
+            return Some(layout);
+        }
+
+        let entries = std::fs::read_dir(&self.models_dir).ok()?;
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+
+        for dir in subdirs {
+            if let Some(layout) = inspect_sherpa_bundle_dir(&dir) {
+                return Some(layout);
+            }
+        }
+        None
+    }
+}
+
+impl Default for SherpaOnnxProvider {
+    fn default() -> Self {
+        Self::new(default_models_base_dir().join("sherpa-onnx"))
+    }
+}
+
+impl SttProvider for SherpaOnnxProvider {
+    fn info(&self) -> &SttProviderInfo {
+        &self.info
+    }
+
+    fn is_available(&self) -> bool {
+        self.find_binary().is_some() && self.find_model_bundle().is_some()
+    }
+
+    fn details(&self) -> SttProviderDetails {
+        let has_bin = self.find_binary().is_some();
+        let has_model = self.find_model_bundle().is_some();
+        let ready = has_bin && has_model;
+        let dir_display = self.models_dir.display();
+
+        let limitations = match (has_bin, has_model) {
+            (true, true) => {
+                "Runs Sherpa-ONNX offline via CLI subprocess; model bundle determines supported languages.".into()
+            }
+            (false, false) => format!(
+                "Missing sherpa-onnx-offline executable and ONNX model + tokens.txt in '{dir_display}'."
+            ),
+            (false, true) => format!("Missing sherpa-onnx-offline executable in '{dir_display}'."),
+            (true, false) => format!("Missing *.onnx model and tokens.txt in '{dir_display}'."),
+        };
+
+        SttProviderDetails {
+            license: "Apache-2.0 (Sherpa-ONNX)".into(),
+            privacy_note: "100% offline on-device transcription; no audio leaves your PC.".into(),
+            limitations,
+            requires_audio_capture: true,
+            requires_api_key: false,
+            model_ready: ready,
+        }
+    }
+
+    fn transcribe_pcm_16khz(
+        &self,
+        pcm_16khz: &[f32],
+        language: &str,
+        _api_key: Option<&str>,
+    ) -> Result<String, VoiceError> {
+        if pcm_16khz.is_empty() {
+            return Ok(String::new());
+        }
+
+        let bin = self.find_binary().ok_or_else(|| {
+            VoiceError::ProviderUnavailable(format!(
+                "sherpa-onnx-offline binary not found in '{}'",
+                self.models_dir.display()
+            ))
+        })?;
+        let bundle = self.find_model_bundle().ok_or_else(|| {
+            VoiceError::ProviderUnavailable(format!(
+                "sherpa-onnx model (*.onnx + tokens.txt) not found in '{}'",
+                self.models_dir.display()
+            ))
+        })?;
+
+        let wav_bytes = encode_wav_pcm16_16khz(pcm_16khz);
+        let temp_wav = TempWavFile::create(&wav_bytes)?;
+        let lang = normalize_lang_subtag(language);
+
+        let mut cmd = Command::new(&bin);
+        configure_hidden_command(&mut cmd);
+
+        match bundle {
+            SherpaModelLayout::Whisper {
+                tokens,
+                encoder,
+                decoder,
+            } => {
+                cmd.arg(format!("--tokens={}", tokens.display()))
+                    .arg(format!("--whisper-encoder={}", encoder.display()))
+                    .arg(format!("--whisper-decoder={}", decoder.display()))
+                    .arg(format!("--whisper-language={lang}"));
+            }
+            SherpaModelLayout::Transducer {
+                tokens,
+                encoder,
+                decoder,
+                joiner,
+            } => {
+                cmd.arg(format!("--tokens={}", tokens.display()))
+                    .arg(format!("--encoder={}", encoder.display()))
+                    .arg(format!("--decoder={}", decoder.display()))
+                    .arg(format!("--joiner={}", joiner.display()));
+            }
+            SherpaModelLayout::Single {
+                tokens,
+                model,
+                is_ctc,
+            } => {
+                cmd.arg(format!("--tokens={}", tokens.display()));
+                if is_ctc {
+                    cmd.arg(format!("--nemo-ctc={}", model.display()));
+                } else {
+                    cmd.arg(format!("--paraformer={}", model.display()));
+                }
+            }
+        }
+        cmd.arg(temp_wav.path());
+
+        let output = cmd.output().map_err(|e| {
+            VoiceError::Transcription(format!("failed to execute sherpa-onnx-offline: {e}"))
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(VoiceError::Transcription(if stderr.is_empty() {
+                format!("sherpa-onnx-offline exited with status {}", output.status)
+            } else {
+                format!("sherpa-onnx-offline failed: {stderr}")
+            }));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_sherpa_output(&stdout))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. CloudWhisperProvider
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct CloudWhisperSettings {
+    endpoint: String,
+    model: String,
+}
+
+/// Validates a Cloud Whisper API endpoint URL.
+///
+/// Enforces `https://` for all remote hosts while allowing `http://localhost`,
+/// `http://127.0.0.1`, and `http://[::1]` for local OpenAI-compatible servers.
+pub fn validate_cloud_endpoint(url: &str) -> Result<String, VoiceError> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(VoiceError::InvalidConfig(
+            "cloud transcription endpoint URL must not be empty".into(),
+        ));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host.is_empty() {
+            return Err(VoiceError::InvalidConfig(
+                "cloud transcription HTTPS URL is missing a host".into(),
+            ));
+        }
+        return Ok(trimmed.to_owned());
+    }
+
+    if is_loopback_http_url(&lower) {
+        return Ok(trimmed.to_owned());
+    }
+
+    if lower.starts_with("http://") {
+        return Err(VoiceError::InvalidConfig(
+            "cloud transcription requires HTTPS for non-loopback URLs (only http://localhost or http://127.0.0.1 is allowed over plain HTTP)".into(),
+        ));
+    }
+
+    Err(VoiceError::InvalidConfig(
+        "cloud transcription endpoint must start with https:// (or http://localhost / http://127.0.0.1)".into(),
+    ))
+}
+
+/// Returns `true` if `url` is a plain-HTTP loopback URL (`localhost`, `127.0.0.1`, `[::1]`).
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+
+    for prefix in ["localhost", "127.0.0.1", "[::1]"] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            if after.is_empty() || after.starts_with([':', '/', '?', '#']) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// OpenAI-compatible `/audio/transcriptions` multipart upload provider (`"cloud-whisper"`).
+#[derive(Debug)]
+pub struct CloudWhisperProvider {
+    info: SttProviderInfo,
+    settings: RwLock<CloudWhisperSettings>,
+}
+
+impl CloudWhisperProvider {
+    /// Creates a [`CloudWhisperProvider`] with the specified `endpoint` and `model`.
+    pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            info: SttProviderInfo {
+                id: "cloud-whisper".into(),
+                name: "Cloud Whisper API (BYOK)".into(),
+                is_offline: false,
+                supports_bangla: true,
+                supports_english: true,
+            },
+            settings: RwLock::new(CloudWhisperSettings {
+                endpoint: endpoint.into(),
+                model: model.into(),
+            }),
+        }
+    }
+
+    /// Updates the runtime endpoint and model name (never touches any API key).
+    pub fn update_settings(&self, endpoint: impl Into<String>, model: impl Into<String>) {
+        let mut guard = self
+            .settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.endpoint = endpoint.into();
+        guard.model = model.into();
+    }
+
+    /// Returns `(endpoint, model)`.
+    pub fn settings(&self) -> (String, String) {
+        let guard = self
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (guard.endpoint.clone(), guard.model.clone())
+    }
+}
+
+impl Default for CloudWhisperProvider {
+    fn default() -> Self {
+        Self::new(String::new(), "whisper-large-v3-turbo")
+    }
+}
+
+impl SttProvider for CloudWhisperProvider {
+    fn info(&self) -> &SttProviderInfo {
+        &self.info
+    }
+
+    fn is_available(&self) -> bool {
+        let (endpoint, _) = self.settings();
+        validate_cloud_endpoint(&endpoint).is_ok()
+    }
+
+    fn details(&self) -> SttProviderDetails {
+        let (endpoint, _) = self.settings();
+        let valid_url = validate_cloud_endpoint(&endpoint);
+        let is_local = is_loopback_http_url(&endpoint);
+        let ready = valid_url.is_ok();
+
+        let limitations = match valid_url {
+            Ok(_) if is_local => {
+                "Configured for a local OpenAI-compatible HTTP server on loopback.".into()
+            }
+            Ok(_) => {
+                "Requires an active internet connection and a runtime API key (held in memory only, never saved to disk).".into()
+            }
+            Err(err) => err.to_string(),
+        };
+
+        SttProviderDetails {
+            license: "BYOK / External API".into(),
+            privacy_note: if is_local {
+                "Sends audio only to your local loopback transcription server.".into()
+            } else {
+                "Uploads recorded speech segments over HTTPS to your configured OpenAI-compatible endpoint. API keys are kept strictly in RAM.".into()
+            },
+            limitations,
+            requires_audio_capture: true,
+            requires_api_key: !is_local,
+            model_ready: ready,
+        }
+    }
+
+    fn transcribe_pcm_16khz(
+        &self,
+        pcm_16khz: &[f32],
+        language: &str,
+        api_key: Option<&str>,
+    ) -> Result<String, VoiceError> {
+        if pcm_16khz.is_empty() {
+            return Ok(String::new());
+        }
+
+        let (raw_endpoint, raw_model) = self.settings();
+        let endpoint = validate_cloud_endpoint(&raw_endpoint)?;
+        let clean_key = api_key.map(str::trim).filter(|k| !k.is_empty());
+
+        if !is_loopback_http_url(&endpoint) && clean_key.is_none() {
+            return Err(VoiceError::ProviderUnavailable(
+                "API key is required for remote HTTPS cloud-whisper transcription".into(),
+            ));
+        }
+
+        let model = if raw_model.trim().is_empty() {
+            "whisper-large-v3-turbo"
+        } else {
+            raw_model.trim()
+        };
+        let lang = normalize_lang_subtag(language);
+        let wav_bytes = encode_wav_pcm16_16khz(pcm_16khz);
+
+        let boundary = format!(
+            "----ArunVoiceBoundary{}{}",
+            std::process::id(),
+            TEMP_WAV_SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let body = build_multipart_wav_body(&boundary, &wav_bytes, model, lang);
+        let content_type = format!("multipart/form-data; boundary={boundary}");
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build();
+
+        let mut req = agent.post(&endpoint).set("Content-Type", &content_type);
+        if let Some(key) = clean_key {
+            req = req.set("Authorization", &format!("Bearer {key}"));
+        }
+
+        let response = match req.send_bytes(&body) {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(code, resp)) => {
+                let msg = resp.into_string().unwrap_or_default();
+                let snippet: String = msg.chars().take(240).collect();
+                return Err(VoiceError::Network(format!(
+                    "cloud transcription HTTP {code}: {}",
+                    snippet.trim()
+                )));
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                let detail = transport.to_string();
+                if detail.to_ascii_lowercase().contains("timed out") {
+                    return Err(VoiceError::Timeout(detail));
+                }
+                return Err(VoiceError::Network(detail));
+            }
+        };
+
+        let mut resp_text = String::new();
+        response
+            .into_reader()
+            .take(1_048_576)
+            .read_to_string(&mut resp_text)
+            .map_err(|e| VoiceError::Network(format!("failed to read cloud response: {e}")))?;
+
+        parse_openai_transcription_response(&resp_text)
+    }
+}
+
+fn build_multipart_wav_body(
+    boundary: &str,
+    wav_bytes: &[u8],
+    model: &str,
+    language: &str,
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(wav_bytes.len() + 512);
+
+    // file part
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n",
+    );
+    body.extend_from_slice(b"Content-Type: audio/wav\r\n\r\n");
+    body.extend_from_slice(wav_bytes);
+    body.extend_from_slice(b"\r\n");
+
+    for (name, value) in [
+        ("model", model),
+        ("language", language),
+        ("response_format", "json"),
+    ] {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+fn parse_openai_transcription_response(resp_text: &str) -> Result<String, VoiceError> {
+    let trimmed = resp_text.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(text) = json.get("text").and_then(|v| v.as_str()) {
+            return Ok(text.trim().to_owned());
+        }
+        if let Some(err_msg) = json
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|v| v.as_str())
+        {
+            return Err(VoiceError::Transcription(err_msg.to_owned()));
+        }
+        return Err(VoiceError::Transcription(
+            "cloud response JSON did not contain a 'text' field".into(),
+        ));
+    }
+
+    // Some OpenAI-compatible servers return plain text when response_format=text is forced.
+    Ok(trimmed.to_owned())
+}
+
+// ---------------------------------------------------------------------------
+// Shared filesystem & output helpers
+// ---------------------------------------------------------------------------
+
+fn find_binary_in_dir(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    for base in [dir.to_path_buf(), dir.join("bin")] {
+        for name in names {
+            let candidate = base.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn inspect_sherpa_bundle_dir(dir: &Path) -> Option<SherpaModelLayout> {
+    let tokens = dir.join("tokens.txt");
+    if !tokens.is_file() {
+        return None;
+    }
+
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut onnx_files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+        })
+        .collect();
+    onnx_files.sort();
+    if onnx_files.is_empty() {
+        return None;
+    }
+
+    let mut encoder = None;
+    let mut decoder = None;
+    let mut joiner = None;
+
+    for path in &onnx_files {
+        let lower = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if lower.contains("encoder") && encoder.is_none() {
+            encoder = Some(path.clone());
+        } else if lower.contains("decoder") && decoder.is_none() {
+            decoder = Some(path.clone());
+        } else if lower.contains("joiner") && joiner.is_none() {
+            joiner = Some(path.clone());
+        }
+    }
+
+    if let (Some(enc), Some(dec), Some(joi)) = (encoder.clone(), decoder.clone(), joiner) {
+        return Some(SherpaModelLayout::Transducer {
+            tokens,
+            encoder: enc,
+            decoder: dec,
+            joiner: joi,
+        });
+    }
+
+    if let (Some(enc), Some(dec)) = (encoder, decoder) {
+        return Some(SherpaModelLayout::Whisper {
+            tokens,
+            encoder: enc,
+            decoder: dec,
+        });
+    }
+
+    let single = onnx_files.into_iter().next()?;
+    let is_ctc = single
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|n| n.to_ascii_lowercase().contains("ctc"));
+    Some(SherpaModelLayout::Single {
+        tokens,
+        model: single,
+        is_ctc,
+    })
+}
+
+fn clean_cli_transcript(stdout: &str) -> String {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_sherpa_output(stdout: &str) -> String {
+    // sherpa-onnx-offline prints JSON lines like `{"text": "..."}` after `----`
+    for line in stdout.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('{') {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
+                    return text.trim().to_owned();
+                }
+            }
+        }
+    }
+    clean_cli_transcript(stdout)
+}

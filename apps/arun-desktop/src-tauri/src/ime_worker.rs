@@ -900,7 +900,7 @@ impl ImeCompositionState {
         };
     }
 
-    fn dismiss_predictions(&mut self) {
+    pub(crate) fn dismiss_predictions(&mut self) {
         self.predictions.clear();
         self.prediction_selected_index = 0;
         self.context_word = None;
@@ -959,7 +959,7 @@ impl ImeCompositionState {
         guard.should_suppress(self.is_password_field, self.target_process.as_deref())
     }
 
-    fn record_committed_word(
+    pub(crate) fn record_committed_word(
         &mut self,
         word: &str,
         learning: &LearningStore,
@@ -1328,14 +1328,24 @@ pub fn start_live_runtime(app_handle: AppHandle) -> Result<LiveImeRuntime, Strin
     filter.set_hotkeys(&hotkeys_from_config(&config));
 
     let candidate_hwnd = resolve_window_hwnd(&app_handle, "candidate");
+    let voice_hwnd = resolve_window_hwnd(&app_handle, "voice");
     let main_hwnd = resolve_window_hwnd(&app_handle, "main");
     filter.register_arun_hwnd(candidate_hwnd);
+    filter.register_arun_hwnd(voice_hwnd);
     filter.register_arun_hwnd(main_hwnd);
+    state.voice_runtime.set_voice_hwnd(voice_hwnd);
 
     #[cfg(windows)]
     if candidate_hwnd != 0 {
         if let Err(err) = arun_hook::window::configure_non_activating_overlay(candidate_hwnd) {
             tracing::warn!(error = %err, "failed to configure non-activating candidate overlay");
+        }
+    }
+
+    #[cfg(windows)]
+    if voice_hwnd != 0 {
+        if let Err(err) = arun_hook::window::configure_non_activating_overlay(voice_hwnd) {
+            tracing::warn!(error = %err, "failed to configure non-activating voice overlay");
         }
     }
 
@@ -1843,6 +1853,10 @@ fn run_ime_worker_loop(
                 apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
             }
             WorkerMessage::Hook(HookInputEvent::Hotkey { action, key_down }) => {
+                if action == HotkeyAction::VoiceTyping {
+                    crate::voice_runtime::handle_voice_hotkey(&app_handle, &state, key_down);
+                    continue;
+                }
                 if !key_down {
                     continue;
                 }
