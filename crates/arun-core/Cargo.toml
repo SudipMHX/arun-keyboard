@@ -6,7 +6,6 @@ license.workspace = true
 description = "Core Bangla Unicode utilities, configuration, logging, errors, and encoding primitives for ARUN"
 
 [dependencies]
-anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
