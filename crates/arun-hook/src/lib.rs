@@ -524,4 +524,27 @@ mod tests {
             );
         }
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_window_helpers_handle_null_hwnd_and_clamp_to_work_area() {
+        assert_eq!(window::get_window_rect(0), None);
+        assert_eq!(window::window_size(0), None);
+        window::move_overlay_by(0, 25, -10);
+
+        // Clamp off-screen top-left and bottom-right coordinates into primary/secondary work area
+        assert_eq!(
+            window::clamp_overlay_to_work_area(-50, -20, 560, 56, (0, 0, 1920, 1040)),
+            (0, 0)
+        );
+        assert_eq!(
+            window::clamp_overlay_to_work_area(1800, 1020, 560, 56, (0, 0, 1920, 1040)),
+            (1360, 984)
+        );
+        // Secondary monitor with negative coordinates
+        assert_eq!(
+            window::clamp_overlay_to_work_area(-2000, 2000, 560, 56, (-1920, 0, 0, 1040)),
+            (-1920, 984)
+        );
+    }
 }
