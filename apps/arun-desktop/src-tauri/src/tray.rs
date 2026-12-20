@@ -11,6 +11,7 @@ use crate::state::{AppState, TypingStatus, EVENT_TYPING_STATUS_CHANGED};
 pub const TRAY_ICON_ID: &str = "arun-tray";
 
 const MENU_ID_TOGGLE_LANGUAGE: &str = "toggle-language";
+const MENU_ID_VOICE_TYPING: &str = "voice-typing";
 const MENU_ID_SHOW_MAIN: &str = "show-main";
 const MENU_ID_EXIT: &str = "exit";
 
@@ -47,10 +48,17 @@ pub fn setup_tray(app: &App, initial_status: &TypingStatus) -> tauri::Result<()>
         true,
         None::<&str>,
     )?;
+    let voice_item = MenuItem::with_id(
+        app,
+        MENU_ID_VOICE_TYPING,
+        "Voice Typing (Ctrl+Shift+V)",
+        true,
+        None::<&str>,
+    )?;
     let show_item = MenuItem::with_id(app, MENU_ID_SHOW_MAIN, "Show ARUN", true, None::<&str>)?;
     let exit_item = MenuItem::with_id(app, MENU_ID_EXIT, "Exit", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&toggle_item, &show_item, &exit_item])?;
+    let menu = Menu::with_items(app, &[&toggle_item, &voice_item, &show_item, &exit_item])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
         .menu(&menu)
@@ -61,6 +69,10 @@ pub fn setup_tray(app: &App, initial_status: &TypingStatus) -> tauri::Result<()>
                 let status = app_handle.state::<AppState>().toggle_typing_language();
                 let _ = app_handle.emit(EVENT_TYPING_STATUS_CHANGED, &status);
                 update_tray_tooltip(app_handle, &status);
+            }
+            MENU_ID_VOICE_TYPING => {
+                let state = app_handle.state::<AppState>();
+                crate::voice_runtime::handle_tray_voice_typing(app_handle, &state);
             }
             MENU_ID_SHOW_MAIN => {
                 show_main_window(app_handle);

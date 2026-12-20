@@ -13,6 +13,15 @@ export function isCandidateWindow(): boolean {
 }
 
 /**
+ * Returns true when the current WebView/browser location targets the floating voice pill window.
+ */
+export function isVoiceWindow(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get("window") === "voice";
+}
+
+/**
  * Applies ARUN Sunrise Glass appearance data attributes and font preferences to the document root.
  */
 export function applyDocumentAppearance(config: ArunConfig): void {
@@ -35,17 +44,34 @@ export function applyDocumentAppearance(config: ArunConfig): void {
   }
 }
 
+function setOverlayWindowSurface(
+  windowKind: "candidate" | "voice",
+  bodyClass: string,
+  enabled: boolean,
+): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (enabled) {
+    root.dataset.window = windowKind;
+    document.body.classList.add(bodyClass);
+  } else {
+    if (root.dataset.window === windowKind) {
+      delete root.dataset.window;
+    }
+    document.body.classList.remove(bodyClass);
+  }
+}
+
 /**
  * Marks or clears the transparent candidate surface attribute on the root and body elements.
  */
 export function setCandidateWindowSurface(enabled: boolean): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  if (enabled) {
-    root.dataset.window = "candidate";
-    document.body.classList.add("arun-candidate-body");
-  } else {
-    delete root.dataset.window;
-    document.body.classList.remove("arun-candidate-body");
-  }
+  setOverlayWindowSurface("candidate", "arun-candidate-body", enabled);
+}
+
+/**
+ * Marks or clears the transparent floating voice pill surface attribute on the root and body elements.
+ */
+export function setVoiceWindowSurface(enabled: boolean): void {
+  setOverlayWindowSurface("voice", "arun-voice-body", enabled);
 }

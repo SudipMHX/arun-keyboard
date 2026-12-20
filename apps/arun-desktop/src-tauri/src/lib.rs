@@ -4,6 +4,7 @@ pub mod commands;
 pub mod ime_worker;
 pub mod state;
 pub mod tray;
+pub mod voice_runtime;
 
 use anyhow::Context;
 pub use state::{
@@ -12,6 +13,9 @@ pub use state::{
     EVENT_TYPING_STATUS_CHANGED,
 };
 use tauri::{Manager, RunEvent, WindowEvent};
+pub use voice_runtime::{
+    VoicePillState, VoiceProviderSummary, EVENT_VOICE_EVENT, EVENT_VOICE_STATUS_CHANGED,
+};
 
 /// Boots the Tauri 2 desktop runtime, initializes logging, config, tray, and shutdown hooks.
 pub fn run() {
@@ -71,6 +75,16 @@ pub fn run() {
             commands::clear_learned_history,
             commands::get_prediction_stats,
             commands::set_learning_paused,
+            commands::start_voice_typing,
+            commands::stop_voice_typing,
+            commands::toggle_voice_typing,
+            commands::list_voice_microphones,
+            commands::list_voice_providers,
+            commands::get_voice_status,
+            commands::set_voice_api_key,
+            commands::submit_voice_transcript,
+            commands::report_voice_error,
+            commands::dismiss_voice_error,
         ])
         .build(tauri::generate_context!())
         .expect("error while building অরুণ : ARUN");
@@ -117,7 +131,7 @@ mod tests {
         assert_eq!(info.bangla_name, "অরুণ");
         assert_eq!(info.platform, std::env::consts::OS);
         assert!(info.hook_ready);
-        assert!(!info.voice_ready);
+        assert!(info.voice_ready);
         let tables = state.learning_table_names().unwrap();
         assert!(tables.contains(&"user_words".to_string()));
         assert!(tables.contains(&"learned_bigrams".to_string()));
@@ -214,7 +228,7 @@ mod tests {
         assert!(info_json["version"].is_string());
         assert!(info_json["platform"].is_string());
         assert_eq!(info_json["hook_ready"], true);
-        assert_eq!(info_json["voice_ready"], false);
+        assert_eq!(info_json["voice_ready"], true);
 
         let status_json = serde_json::to_value(state.get_typing_status()).unwrap();
         assert_eq!(status_json["language"], "Bangla");
@@ -1062,5 +1076,237 @@ mod tests {
             .contains_word("অরুণপ্রেডিক্ট"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_voice_state_commands_and_provider_registry() {
+        let dir = temp_test_dir("voice_state");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let providers = voice_runtime::list_voice_providers(&state);
+        assert_eq!(providers.len(), 4);
+        assert!(providers
+            .iter()
+            .any(|p| p.id == "web-speech" && p.available && !p.requires_audio_capture));
+        assert!(providers
+            .iter()
+            .any(|p| p.id == "local-whisper" && p.is_offline && p.requires_audio_capture));
+        assert!(providers
+            .iter()
+            .any(|p| p.id == "sherpa-onnx" && p.is_offline && p.requires_audio_capture));
+        assert!(providers
+            .iter()
+            .any(|p| p.id == "cloud-whisper" && !p.is_offline && p.requires_audio_capture));
+
+        // Disabled by default -> start_voice_typing returns error
+        let err = voice_runtime::start_voice_typing(&state, None).unwrap_err();
+        assert!(err.contains("disabled"));
+
+        // Enable voice with web-speech -> start/toggle/error/dismiss transitions cleanly
+        let mut cfg = state.get_config();
+        cfg.voice.enabled = true;
+        cfg.voice.provider = "web-speech".into();
+        state.update_config(cfg).unwrap();
+
+        let started = voice_runtime::start_voice_typing(&state, None).unwrap();
+        assert_eq!(started.state, VoiceState::Listening);
+        assert!(started.visible);
+        assert_eq!(state.get_typing_status().voice_state, VoiceState::Listening);
+
+        let toggled_off = voice_runtime::toggle_voice_typing(&state, None).unwrap();
+        assert_eq!(toggled_off.state, VoiceState::Idle);
+        assert!(!toggled_off.visible);
+        assert_eq!(state.get_typing_status().voice_state, VoiceState::Idle);
+
+        let toggled_on = voice_runtime::toggle_voice_typing(&state, None).unwrap();
+        assert_eq!(toggled_on.state, VoiceState::Listening);
+
+        let errored = voice_runtime::report_voice_error(&state, None, "network error".into());
+        assert_eq!(errored.state, VoiceState::Error);
+        assert!(errored.visible);
+        assert_eq!(errored.error_message.as_deref(), Some("network error"));
+
+        let dismissed = voice_runtime::dismiss_voice_error(&state, None);
+        assert_eq!(dismissed.state, VoiceState::Idle);
+        assert!(!dismissed.visible);
+        assert!(dismissed.error_message.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_web_speech_transcript_spoken_punctuation_password_guard_and_bijoy() {
+        let dir = temp_test_dir("voice_inject");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let mut cfg = state.get_config();
+        cfg.voice.enabled = true;
+        cfg.voice.provider = "web-speech".into();
+        cfg.voice.spoken_punctuation = true;
+        state.update_config(cfg.clone()).unwrap();
+
+        voice_runtime::start_voice_typing(&state, None).unwrap();
+
+        // Interim transcript updates pill interim_text without committing
+        let interim =
+            voice_runtime::submit_voice_transcript(&state, None, "আমি বাংলায়".into(), false).unwrap();
+        assert_eq!(interim.interim_text, "আমি বাংলায়");
+
+        // Active keyboard composition gets committed cleanly before voice injection
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+            let status = state.get_typing_status();
+            let ev = arun_hook::KeyEvent {
+                vk_code: 0x41, // 'a' -> 'আ'
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &ev,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(!phonetic.raw_buffer().is_empty());
+        }
+
+        // Finalized transcript applies spoken punctuation and records Bangla words
+        let outcome =
+            voice_runtime::process_final_voice_transcript(&state, "আমি ভাত খাই দাঁ\u{09A1}\u{09BC}ি")
+                .unwrap();
+        assert_eq!(outcome.punctuated_unicode, "আমি ভাত খাই।");
+        assert_eq!(outcome.encoded_output, "আমি ভাত খাই।");
+        assert_eq!(outcome.delta.backspaces, 0);
+        assert_eq!(outcome.delta.insert, "আমি ভাত খাই।");
+        assert!(state.phonetic.lock().unwrap().raw_buffer().is_empty());
+        assert_eq!(
+            state
+                .learning_store
+                .lock()
+                .unwrap()
+                .word_frequency("ভাত")
+                .unwrap(),
+            1
+        );
+
+        // BijoyAnsi encoding converts voice output to Bijoy ANSI
+        let bijoy_status = state.toggle_output_encoding();
+        assert_eq!(bijoy_status.output_encoding, OutputEncoding::BijoyAnsi);
+        let bijoy_outcome =
+            voice_runtime::process_final_voice_transcript(&state, "বাংলা কমা অরুণ দাঁড়ি").unwrap();
+        assert_eq!(bijoy_outcome.punctuated_unicode, "বাংলা, অরুণ।");
+        assert_eq!(
+            bijoy_outcome.encoded_output,
+            arun_core::unicode_to_bijoy("বাংলা, অরুণ।")
+        );
+
+        // Password field blocks voice injection completely
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            ime.is_password_field = true;
+        }
+        let blocked =
+            voice_runtime::submit_voice_transcript(&state, None, "গোপন পাসওয়ার্ড".into(), true);
+        assert!(blocked.is_err());
+        assert_eq!(state.voice_runtime.get_status().state, VoiceState::Error);
+        assert_eq!(
+            state
+                .learning_store
+                .lock()
+                .unwrap()
+                .word_frequency("গোপন")
+                .unwrap(),
+            0
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_runtime_api_key_is_never_persisted_to_config_json() {
+        let dir = temp_test_dir("voice_apikey");
+        let config_path = dir.join("config.json");
+        let state = AppState::initialize(config_path.clone(), None).unwrap();
+
+        let secret = "sk-test-never-persist-12345";
+        let pill = state.voice_runtime.set_api_key(Some(secret.into()));
+        assert!(pill.has_api_key);
+        assert_eq!(state.voice_runtime.api_key().as_deref(), Some(secret));
+
+        let mut cfg = state.get_config();
+        cfg.voice.enabled = true;
+        cfg.voice.provider = "cloud-whisper".into();
+        cfg.voice.cloud_endpoint = "https://api.openai.com/v1/audio/transcriptions".into();
+        state.update_config(cfg).unwrap();
+
+        let disk_json = std::fs::read_to_string(&config_path).unwrap();
+        assert!(!disk_json.contains(secret));
+
+        // Clearing key clears RAM state
+        let cleared = state.voice_runtime.set_api_key(Some("   ".into()));
+        assert!(!cleared.has_api_key);
+        assert!(state.voice_runtime.api_key().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_push_to_talk_vs_toggle_hotkey_logic() {
+        use voice_runtime::{decide_voice_hotkey, VoiceHotkeyDecision};
+
+        // Push-to-Talk: key_down starts, key-repeat while Listening is NoOp, key_up stops & flushes
+        assert_eq!(
+            decide_voice_hotkey(true, true, VoiceState::Idle),
+            VoiceHotkeyDecision::Start
+        );
+        assert_eq!(
+            decide_voice_hotkey(true, true, VoiceState::Error),
+            VoiceHotkeyDecision::Start
+        );
+        assert_eq!(
+            decide_voice_hotkey(true, true, VoiceState::Listening),
+            VoiceHotkeyDecision::NoOp
+        );
+        assert_eq!(
+            decide_voice_hotkey(true, true, VoiceState::Processing),
+            VoiceHotkeyDecision::NoOp
+        );
+        assert_eq!(
+            decide_voice_hotkey(true, false, VoiceState::Listening),
+            VoiceHotkeyDecision::StopAndFlush
+        );
+        assert_eq!(
+            decide_voice_hotkey(true, false, VoiceState::Processing),
+            VoiceHotkeyDecision::StopAndFlush
+        );
+        assert_eq!(
+            decide_voice_hotkey(true, false, VoiceState::Idle),
+            VoiceHotkeyDecision::NoOp
+        );
+
+        // Toggle: key_down alternates Start / StopAndFlush; key_up is always NoOp
+        assert_eq!(
+            decide_voice_hotkey(false, true, VoiceState::Idle),
+            VoiceHotkeyDecision::Start
+        );
+        assert_eq!(
+            decide_voice_hotkey(false, true, VoiceState::Listening),
+            VoiceHotkeyDecision::StopAndFlush
+        );
+        assert_eq!(
+            decide_voice_hotkey(false, false, VoiceState::Listening),
+            VoiceHotkeyDecision::NoOp
+        );
+        assert_eq!(
+            decide_voice_hotkey(false, false, VoiceState::Idle),
+            VoiceHotkeyDecision::NoOp
+        );
     }
 }

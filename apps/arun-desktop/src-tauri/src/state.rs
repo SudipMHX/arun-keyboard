@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::ime_worker::{start_live_runtime, ImeCompositionState, ImeOutputAction, LiveImeRuntime};
+use crate::voice_runtime::VoiceRuntime;
 
 /// Event emitted when `ArunConfig` is updated or reset.
 pub const EVENT_CONFIG_UPDATED: &str = "arun://config-updated";
@@ -116,6 +117,7 @@ pub struct AppState {
     pub typing_status: RwLock<TypingStatus>,
     pub hook: Arc<HookController>,
     pub voice: Mutex<VoiceController>,
+    pub voice_runtime: VoiceRuntime,
     pub phonetic: Mutex<PhoneticSession>,
     pub layout_engine: Mutex<LayoutEngine>,
     pub learning_store: Mutex<LearningStore>,
@@ -133,7 +135,8 @@ impl AppState {
         learning_db_path: Option<&Path>,
     ) -> Result<Self, String> {
         let config = ConfigStore::load_or_default(&config_path).map_err(|e| e.to_string())?;
-        let voice = VoiceController::new(config.voice.clone());
+        let mut voice = VoiceController::new(config.voice.clone());
+        let voice_runtime = VoiceRuntime::initialize(&mut voice, &config)?;
         let typing_status = build_typing_status(&config, voice.state());
 
         let hook = Arc::new(HookController::new(hook_config_from(
@@ -168,6 +171,7 @@ impl AppState {
             typing_status: RwLock::new(typing_status),
             hook,
             voice: Mutex::new(voice),
+            voice_runtime,
             phonetic: Mutex::new(phonetic),
             layout_engine: Mutex::new(layout_engine),
             learning_store: Mutex::new(learning_store),
@@ -209,12 +213,17 @@ impl AppState {
     pub fn update_config(&self, new_config: ArunConfig) -> Result<ArunConfig, String> {
         ConfigStore::save_atomic(&self.config_path, &new_config).map_err(|e| e.to_string())?;
 
+        if !new_config.voice.enabled {
+            let _ = crate::voice_runtime::stop_voice_typing(self, None);
+        }
+
         let voice_state = {
             let mut voice = self
                 .voice
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             voice.update_config(new_config.voice.clone());
+            self.voice_runtime.sync_config(&voice, &new_config);
             voice.state()
         };
 
@@ -696,8 +705,9 @@ impl AppState {
         Ok(())
     }
 
-    /// Cleanly tears down the live Win32 hooks, worker thread, and controller state.
+    /// Cleanly tears down the live Win32 hooks, voice capture, worker thread, and controller state.
     pub fn shutdown_live_hooks(&self) {
+        let _ = crate::voice_runtime::stop_voice_typing(self, None);
         if let Some(mut runtime) = self
             .live_runtime
             .lock()
@@ -716,7 +726,7 @@ impl AppState {
         self.hook.shutdown();
     }
 
-    fn sync_live_filter(&self, config: &ArunConfig, status: &TypingStatus) {
+    pub(crate) fn sync_live_filter(&self, config: &ArunConfig, status: &TypingStatus) {
         if let Some(runtime) = self
             .live_runtime
             .lock()

@@ -6,9 +6,12 @@ import { QuickSettingsCard } from "./components/QuickSettingsCard";
 import { ReadinessGrid } from "./components/ReadinessGrid";
 import { SidebarNav } from "./components/SidebarNav";
 import { StudioHeader } from "./components/StudioHeader";
+import { VoicePill } from "./components/VoicePill";
+import { VoiceSettingsView } from "./components/VoiceSettingsView";
 import {
   applyDocumentAppearance,
   isCandidateWindow,
+  isVoiceWindow,
 } from "./lib/appearance";
 import {
   clearLearnedHistory,
@@ -25,6 +28,7 @@ import {
   subscribeConfigUpdated,
   subscribeHookEnvironmentChanged,
   subscribeTypingStatusChanged,
+  subscribeVoiceStatusChanged,
   toggleOutputEncoding,
   toggleTypingLanguage,
   updateConfig,
@@ -48,7 +52,7 @@ interface FeedbackBanner {
 }
 
 const SECTION_DESCRIPTIONS: Record<
-  Exclude<StudioSectionId, "dashboard" | "prediction">,
+  Exclude<StudioSectionId, "dashboard" | "prediction" | "voice">,
   { title: string; summary: string }
 > = {
   general: {
@@ -65,11 +69,6 @@ const SECTION_DESCRIPTIONS: Record<
     title: "Keyboard Layouts",
     summary:
       "Interactive layout browser, .avrolayout importer, and modern/old-style Kar ordering controls will be wired here in Phase 6.",
-  },
-  voice: {
-    title: "Voice Typing",
-    summary:
-      "Microphone selection, Bangla/English recognition providers, and push-to-talk controls will be added in Phase 5 & Phase 6.",
   },
   appearance: {
     title: "Appearance Studio",
@@ -160,7 +159,7 @@ function MainStudioApp() {
         setPredictionStats(loadedPredictionStats);
         applyDocumentAppearance(loadedConfig);
 
-        const [unlistenConfig, unlistenStatus, unlistenHook] =
+        const [unlistenConfig, unlistenStatus, unlistenHook, unlistenVoice] =
           await Promise.all([
             subscribeConfigUpdated((nextConfig) => {
               if (!active) return;
@@ -190,15 +189,28 @@ function MainStudioApp() {
               if (!active) return;
               setHookStatus(nextHookStatus);
             }),
+            subscribeVoiceStatusChanged((nextVoiceStatus) => {
+              if (!active) return;
+              setTypingStatus((prev) => ({
+                ...prev,
+                voice_state: nextVoiceStatus.state,
+              }));
+            }),
           ]);
 
         if (!active) {
           unlistenConfig();
           unlistenStatus();
           unlistenHook();
+          unlistenVoice();
           return;
         }
-        unlisteners.push(unlistenConfig, unlistenStatus, unlistenHook);
+        unlisteners.push(
+          unlistenConfig,
+          unlistenStatus,
+          unlistenHook,
+          unlistenVoice,
+        );
       } catch (error) {
         if (!active) return;
         setFeedback({
@@ -527,6 +539,14 @@ function MainStudioApp() {
             }
             onClearLearnedHistory={() => void handleClearLearnedHistory()}
           />
+        ) : activeSection === "voice" ? (
+          <VoiceSettingsView
+            config={config}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+          />
         ) : (
           <section className="arun-glass flex flex-1 flex-col justify-between rounded-2xl p-6">
             <div>
@@ -560,6 +580,9 @@ function MainStudioApp() {
 export function App() {
   if (isCandidateWindow()) {
     return <CandidatePopup />;
+  }
+  if (isVoiceWindow()) {
+    return <VoicePill />;
   }
   return <MainStudioApp />;
 }

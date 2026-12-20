@@ -3,7 +3,7 @@
 use arun_core::VoiceState;
 use thiserror::Error;
 
-/// Errors raised by [`crate::VoiceController`] and speech-to-text providers.
+/// Errors raised by [`crate::VoiceController`], audio capture, VAD, and STT providers.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum VoiceError {
     /// Voice typing is disabled in configuration.
@@ -30,4 +30,20 @@ pub enum VoiceError {
     /// Audio capture or device initialization failure.
     #[error("audio capture error: {0}")]
     AudioCapture(String),
+
+    /// Invalid configuration or endpoint URL.
+    #[error("invalid voice configuration: {0}")]
+    InvalidConfig(String),
+
+    /// Speech-to-text transcription or subprocess execution failure.
+    #[error("transcription error: {0}")]
+    Transcription(String),
+
+    /// Network or HTTP error during cloud transcription.
+    #[error("network error: {0}")]
+    Network(String),
+
+    /// Operation or request timed out.
+    #[error("voice operation timed out: {0}")]
+    Timeout(String),
 }

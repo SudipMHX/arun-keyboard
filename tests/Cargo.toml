@@ -49,3 +49,11 @@ path = "integration/phase4_prediction.rs"
 [[test]]
 name = "phase4_privacy_security"
 path = "regression/phase4_privacy_security.rs"
+
+[[test]]
+name = "phase5_voice"
+path = "integration/phase5_voice.rs"
+
+[[test]]
+name = "phase5_voice_security"
+path = "regression/phase5_voice_security.rs"
