@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize};
 use std::sync::{Arc, Mutex, RwLock};
 
 use arun_core::{
@@ -12,8 +13,10 @@ use arun_hook::{HookConfig, HookController};
 use arun_layouts::{
     load_builtin_by_id, LayoutDefinition, LayoutEngine, LayoutMetadata, LayoutOptions, LayoutStyle,
 };
-use arun_phonetic::{PhoneticMode, PhoneticOptions, PhoneticSession};
-use arun_predict::{LearningStore, NextWordPredictor};
+use arun_phonetic::{
+    AutoCorrectDict, PersonalDictionary, PhoneticMode, PhoneticOptions, PhoneticSession,
+};
+use arun_predict::{CustomDictionary, LearningStore, NextWordPredictor, WordDictionary};
 use arun_voice::VoiceController;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -114,17 +117,33 @@ pub struct HookEnvironmentStatus {
 pub struct AppState {
     pub config: RwLock<ArunConfig>,
     pub config_path: PathBuf,
+    pub config_dir: PathBuf,
+    pub layouts_dir: PathBuf,
+    pub data_dir: Option<PathBuf>,
+    pub learning_db_path: Option<PathBuf>,
+    pub personal_dict_path: Option<PathBuf>,
+    pub autocorrect_custom_path: PathBuf,
+    pub models_dir: PathBuf,
     pub typing_status: RwLock<TypingStatus>,
     pub hook: Arc<HookController>,
     pub voice: Mutex<VoiceController>,
     pub voice_runtime: VoiceRuntime,
     pub phonetic: Mutex<PhoneticSession>,
+    pub custom_autocorrect: Mutex<AutoCorrectDict>,
+    pub custom_spell_dict: Mutex<CustomDictionary>,
+    pub word_dict: RwLock<Option<Arc<WordDictionary>>>,
     pub layout_engine: Mutex<LayoutEngine>,
     pub learning_store: Mutex<LearningStore>,
     pub predictor: Mutex<NextWordPredictor>,
     pub candidate_state: RwLock<CandidatePopupState>,
     pub hook_status: RwLock<HookEnvironmentStatus>,
     pub ime_composition: Mutex<ImeCompositionState>,
+    pub topbar_hwnd: AtomicIsize,
+    pub osk_hwnd: AtomicIsize,
+    pub topbar_visible: AtomicBool,
+    pub osk_visible: AtomicBool,
+    pub topbar_positioned: AtomicBool,
+    pub osk_positioned: AtomicBool,
     live_runtime: Mutex<Option<LiveImeRuntime>>,
 }
 
@@ -135,6 +154,20 @@ impl AppState {
         learning_db_path: Option<&Path>,
     ) -> Result<Self, String> {
         let config = ConfigStore::load_or_default(&config_path).map_err(|e| e.to_string())?;
+        let config_dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let layouts_dir = config_dir.join("layouts");
+        let autocorrect_custom_path = config_dir.join("autocorrect_custom.dct");
+        let data_dir = learning_db_path
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let personal_dict_path = data_dir.as_ref().map(|d| d.join("personal_dict.txt"));
+        let models_dir = crate::desktop_services::default_models_root_dir();
+
         let mut voice = VoiceController::new(config.voice.clone());
         let voice_runtime = VoiceRuntime::initialize(&mut voice, &config)?;
         let typing_status = build_typing_status(&config, voice.state());
@@ -145,8 +178,18 @@ impl AppState {
         )));
         hook.start().map_err(|e| e.to_string())?;
 
-        let phonetic = PhoneticSession::new(phonetic_options_from(&config));
-        let layout_engine = build_layout_engine(&config);
+        let (combined_autocorrect, custom_autocorrect) =
+            crate::desktop_services::load_initial_autocorrect(&autocorrect_custom_path);
+        let personal_dict = match &personal_dict_path {
+            Some(path) => PersonalDictionary::load_or_empty(path).map_err(|e| e.to_string())?,
+            None => PersonalDictionary::new(),
+        };
+        let phonetic = PhoneticSession::with_dictionaries(
+            phonetic_options_from(&config),
+            combined_autocorrect,
+            personal_dict,
+        );
+        let layout_engine = build_layout_engine(&config, Some(&layouts_dir));
         let learning_store = match learning_db_path {
             Some(path) => LearningStore::open_file(path),
             None => LearningStore::open_in_memory(),
@@ -161,26 +204,61 @@ impl AppState {
                 .collect();
             predictor.sync_user_words(&synced);
         }
+        let mut custom_spell_dict = CustomDictionary::new();
         for word in phonetic.personal_dict().words() {
             predictor.add_user_word(word);
+            custom_spell_dict.add(word);
         }
 
         Ok(Self {
             config: RwLock::new(config),
             config_path,
+            config_dir,
+            layouts_dir,
+            data_dir,
+            learning_db_path: learning_db_path.map(Path::to_path_buf),
+            personal_dict_path,
+            autocorrect_custom_path,
+            models_dir,
             typing_status: RwLock::new(typing_status),
             hook,
             voice: Mutex::new(voice),
             voice_runtime,
             phonetic: Mutex::new(phonetic),
+            custom_autocorrect: Mutex::new(custom_autocorrect),
+            custom_spell_dict: Mutex::new(custom_spell_dict),
+            word_dict: RwLock::new(None),
             layout_engine: Mutex::new(layout_engine),
             learning_store: Mutex::new(learning_store),
             predictor: Mutex::new(predictor),
             candidate_state: RwLock::new(CandidatePopupState::default()),
             hook_status: RwLock::new(HookEnvironmentStatus::default()),
             ime_composition: Mutex::new(ImeCompositionState::default()),
+            topbar_hwnd: AtomicIsize::new(0),
+            osk_hwnd: AtomicIsize::new(0),
+            topbar_visible: AtomicBool::new(false),
+            osk_visible: AtomicBool::new(false),
+            topbar_positioned: AtomicBool::new(false),
+            osk_positioned: AtomicBool::new(false),
             live_runtime: Mutex::new(None),
         })
+    }
+
+    /// Stores the loaded [`WordDictionary`] for spell checking and phonetic diagnostics.
+    pub fn set_word_dictionary(&self, dict: Arc<WordDictionary>) {
+        let mut guard = self
+            .word_dict
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(dict);
+    }
+
+    /// Returns a cloned handle to the loaded [`WordDictionary`], if available.
+    pub fn word_dictionary(&self) -> Option<Arc<WordDictionary>> {
+        self.word_dict
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Returns application metadata and subsystem readiness flags.
@@ -240,7 +318,7 @@ impl AppState {
                 .layout_engine
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *layout_engine = build_layout_engine(&new_config);
+            *layout_engine = build_layout_engine(&new_config, Some(&self.layouts_dir));
         }
 
         let updated_status = {
@@ -335,7 +413,7 @@ impl AppState {
                 .layout_engine
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *layout_engine = build_layout_engine(&cfg);
+            *layout_engine = build_layout_engine(&cfg, Some(&self.layouts_dir));
         }
         self.phonetic
             .lock()
@@ -834,7 +912,7 @@ fn empty_layout_definition(id: &str) -> LayoutDefinition {
     }
 }
 
-fn build_layout_engine(config: &ArunConfig) -> LayoutEngine {
+fn build_layout_engine(config: &ArunConfig, layouts_dir: Option<&Path>) -> LayoutEngine {
     let layout_id = config.layouts.active_layout_id.trim();
     let id = if layout_id.is_empty() {
         "avrophonetic"
@@ -845,10 +923,19 @@ fn build_layout_engine(config: &ArunConfig) -> LayoutEngine {
     let definition = if id.eq_ignore_ascii_case("avrophonetic") {
         empty_layout_definition(id)
     } else {
-        load_builtin_by_id(id).unwrap_or_else(|err| {
-            tracing::warn!(layout_id = id, error = %err, "unknown fixed layout, falling back to empty definition");
-            empty_layout_definition(id)
-        })
+        load_builtin_by_id(id)
+            .or_else(|builtin_err| {
+                if let Some(dir) = layouts_dir {
+                    if let Ok(custom) = crate::desktop_services::load_custom_layout_by_id(dir, id) {
+                        return Ok(custom);
+                    }
+                }
+                Err(builtin_err)
+            })
+            .unwrap_or_else(|err| {
+                tracing::warn!(layout_id = id, error = %err, "unknown fixed layout, falling back to empty definition");
+                empty_layout_definition(id)
+            })
     };
 
     let mut engine = LayoutEngine::with_options(definition, layout_options_from(config));

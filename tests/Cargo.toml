@@ -57,3 +57,11 @@ path = "integration/phase5_voice.rs"
 [[test]]
 name = "phase5_voice_security"
 path = "regression/phase5_voice_security.rs"
+
+[[test]]
+name = "phase6_desktop_services"
+path = "integration/phase6_desktop_services.rs"
+
+[[test]]
+name = "phase6_security_desktop"
+path = "regression/phase6_security_desktop.rs"

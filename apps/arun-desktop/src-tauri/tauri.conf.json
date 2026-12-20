@@ -48,6 +48,34 @@
         "resizable": false,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "topbar",
+        "url": "index.html?window=topbar",
+        "width": 560,
+        "height": 56,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "resizable": false,
+        "shadow": false,
+        "visible": false
+      },
+      {
+        "label": "osk",
+        "url": "index.html?window=osk",
+        "width": 780,
+        "height": 320,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "resizable": false,
+        "shadow": false,
+        "visible": false
       }
     ],
     "security": {

@@ -3,16 +3,18 @@
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{
-    GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, WPARAM,
+    GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, MA_NOACTIVATE,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    WM_MOUSEACTIVATE, WM_NCDESTROY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+    MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, WM_MOUSEACTIVATE, WM_NCDESTROY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 use crate::error::HookError;
+use crate::platform::monitor_work_area_for_point;
 
 const OVERLAY_SUBCLASS_ID: usize = 0x4152_554E_0001;
 
@@ -125,6 +127,78 @@ pub fn hide_overlay(hwnd: isize) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        );
+    }
+}
+
+/// Returns the bounding rectangle `(left, top, right, bottom)` in physical screen coordinates.
+pub fn get_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(HWND(hwnd as *mut c_void), &mut rect).is_ok() } {
+        Some((rect.left, rect.top, rect.right, rect.bottom))
+    } else {
+        None
+    }
+}
+
+/// Returns the physical `(width, height)` of `hwnd`, or `None` if unavailable.
+pub fn window_size(hwnd: isize) -> Option<(i32, i32)> {
+    let (left, top, right, bottom) = get_window_rect(hwnd)?;
+    Some(((right - left).max(0), (bottom - top).max(0)))
+}
+
+/// Clamps an overlay origin `(x, y)` of `(width, height)` inside `work_area` `(left, top, right, bottom)`.
+pub fn clamp_overlay_to_work_area(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    work_area: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (wa_left, wa_top, wa_right, wa_bottom) = work_area;
+    let w = width.max(0);
+    let h = height.max(0);
+    let max_x = (wa_right - w).max(wa_left);
+    let max_y = (wa_bottom - h).max(wa_top);
+    (x.clamp(wa_left, max_x), y.clamp(wa_top, max_y))
+}
+
+/// Moves an overlay window by `(dx, dy)` physical pixels without activating it, clamping to
+/// the nearest monitor's work area so dragging never pushes the overlay off-screen.
+pub fn move_overlay_by(hwnd: isize, dx: i32, dy: i32) {
+    let Some((left, top, right, bottom)) = get_window_rect(hwnd) else {
+        return;
+    };
+
+    let width = (right - left).max(1);
+    let height = (bottom - top).max(1);
+    let target_x = left.saturating_add(dx);
+    let target_y = top.saturating_add(dy);
+
+    let center_x = target_x.saturating_add(width / 2);
+    let center_y = target_y.saturating_add(height / 2);
+    let (clamped_x, clamped_y) = if let Some(work_area) =
+        monitor_work_area_for_point(center_x, center_y)
+            .or_else(|| monitor_work_area_for_point(left, top))
+    {
+        clamp_overlay_to_work_area(target_x, target_y, width, height, work_area)
+    } else {
+        (target_x, target_y)
+    };
+
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(hwnd as *mut c_void),
+            HWND_TOPMOST,
+            clamped_x,
+            clamped_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
 }
