@@ -3,7 +3,7 @@
 use arun_core::{ArunConfig, CandidateItem, InputMethodMode, TypingPreviewMode};
 use arun_layouts::LayoutDefinition;
 use arun_voice::AudioDeviceInfo;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::desktop_services::{
     self, AutoCorrectEntryDto, DiagnosticInfo, LayoutSummary, SpellCheckReport,
@@ -16,6 +16,21 @@ use crate::tray::{self, update_tray_tooltip};
 use crate::voice_runtime::{
     self, VoicePillState, VoiceProviderSummary, EVENT_VOICE_STATUS_CHANGED,
 };
+
+/// Validates that an IPC caller window label is `"main"`, rejecting overlay or unknown windows.
+pub fn ensure_main_window_label(label: &str) -> Result<(), String> {
+    if label == "main" {
+        Ok(())
+    } else {
+        Err(format!(
+            "unauthorized window '{label}': this command is restricted to the main window"
+        ))
+    }
+}
+
+fn ensure_main_window(window: &WebviewWindow) -> Result<(), String> {
+    ensure_main_window_label(window.label())
+}
 
 /// Returns application metadata and subsystem readiness flags.
 #[tauri::command]
@@ -32,10 +47,12 @@ pub fn get_config(state: State<'_, AppState>) -> Result<ArunConfig, String> {
 /// Validates, persists atomically, and broadcasts an updated [`ArunConfig`].
 #[tauri::command]
 pub fn update_config(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
     config: ArunConfig,
 ) -> Result<ArunConfig, String> {
+    ensure_main_window(&window)?;
     let updated = state.update_config(config)?;
     let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
     let status = state.get_typing_status();
@@ -46,7 +63,12 @@ pub fn update_config(
 
 /// Resets configuration to defaults, persists atomically, and broadcasts the update.
 #[tauri::command]
-pub fn reset_config(state: State<'_, AppState>, app: AppHandle) -> Result<ArunConfig, String> {
+pub fn reset_config(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ArunConfig, String> {
+    ensure_main_window(&window)?;
     let reset = state.reset_config()?;
     let _ = app.emit(EVENT_CONFIG_UPDATED, &reset);
     let status = state.get_typing_status();
@@ -143,7 +165,11 @@ pub fn select_prediction(state: State<'_, AppState>, index: usize) -> Result<(),
 
 /// Clears all locally learned unigrams, bigrams, and trigrams and returns updated stats.
 #[tauri::command]
-pub fn clear_learned_history(state: State<'_, AppState>) -> Result<PredictionStats, String> {
+pub fn clear_learned_history(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<PredictionStats, String> {
+    ensure_main_window(&window)?;
     state.clear_learned_history()
 }
 
@@ -156,10 +182,12 @@ pub fn get_prediction_stats(state: State<'_, AppState>) -> Result<PredictionStat
 /// Toggles `prediction.learning_paused`, persists config atomically, and broadcasts the update.
 #[tauri::command]
 pub fn set_learning_paused(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
     paused: bool,
 ) -> Result<ArunConfig, String> {
+    ensure_main_window(&window)?;
     let updated = state.set_learning_paused(paused)?;
     let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
     Ok(updated)
@@ -213,13 +241,15 @@ pub fn get_voice_status(state: State<'_, AppState>) -> VoicePillState {
 /// Stores or clears the runtime-only Cloud Whisper API key in RAM (never saved to disk or logged).
 #[tauri::command]
 pub fn set_voice_api_key(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
     api_key: Option<String>,
-) -> VoicePillState {
+) -> Result<VoicePillState, String> {
+    ensure_main_window(&window)?;
     let pill = state.voice_runtime.set_api_key(api_key);
     let _ = app.emit(EVENT_VOICE_STATUS_CHANGED, &pill);
-    pill
+    Ok(pill)
 }
 
 /// Submits an interim or finalized transcript from the Web Speech API bridge.
@@ -353,10 +383,12 @@ pub fn get_layout_definition(
 /// Validates and imports an `.avrolayout` XML layout safely into `config_dir/layouts/`.
 #[tauri::command]
 pub fn import_avrolayout_xml(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     file_name: String,
     xml_content: String,
 ) -> Result<LayoutSummary, String> {
+    ensure_main_window(&window)?;
     desktop_services::import_avrolayout_xml(&state, &file_name, &xml_content)
 }
 
@@ -385,16 +417,23 @@ pub fn search_autocorrect(
 /// Adds or updates a custom autocorrect entry and persists it atomically.
 #[tauri::command]
 pub fn upsert_autocorrect_entry(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     key: String,
     replacement: String,
 ) -> Result<(), String> {
+    ensure_main_window(&window)?;
     desktop_services::upsert_autocorrect_entry(&state, &key, &replacement)
 }
 
 /// Removes an autocorrect entry and persists custom updates if modified.
 #[tauri::command]
-pub fn remove_autocorrect_entry(state: State<'_, AppState>, key: String) -> Result<bool, String> {
+pub fn remove_autocorrect_entry(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     desktop_services::remove_autocorrect_entry(&state, &key)
 }
 
@@ -406,13 +445,23 @@ pub fn list_personal_words(state: State<'_, AppState>) -> Vec<String> {
 
 /// Adds a Bangla word to the personal dictionary, predictor, and spell custom dictionary.
 #[tauri::command]
-pub fn add_personal_word(state: State<'_, AppState>, word: String) -> Result<bool, String> {
+pub fn add_personal_word(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    word: String,
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     desktop_services::add_personal_word(&state, &word)
 }
 
 /// Removes a Bangla word from the personal dictionary, predictor, and spell custom dictionary.
 #[tauri::command]
-pub fn remove_personal_word(state: State<'_, AppState>, word: String) -> Result<bool, String> {
+pub fn remove_personal_word(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    word: String,
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     desktop_services::remove_personal_word(&state, &word)
 }
 
@@ -431,35 +480,61 @@ pub fn convert_bijoy_to_unicode(text: String) -> String {
 /// Checks Bangla spelling across `text` and returns misspelled tokens with ranked suggestions.
 #[tauri::command]
 pub fn check_spelling(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     text: String,
 ) -> Result<SpellCheckReport, String> {
+    ensure_main_window(&window)?;
     desktop_services::check_spelling(&state, &text)
 }
 
 /// Returns application diagnostics, paths, and loaded dictionary word count.
 #[tauri::command]
-pub fn get_diagnostic_info(state: State<'_, AppState>) -> DiagnosticInfo {
-    desktop_services::get_diagnostic_info(&state)
+pub fn get_diagnostic_info(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<DiagnosticInfo, String> {
+    ensure_main_window(&window)?;
+    Ok(desktop_services::get_diagnostic_info(&state))
 }
 
 /// Exports the active Appearance Studio configuration as a versioned JSON preset string.
 #[tauri::command]
 pub fn export_theme_preset(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     name: Option<String>,
 ) -> Result<String, String> {
+    ensure_main_window(&window)?;
     desktop_services::export_theme_preset(&state, name.as_deref())
 }
 
 /// Validates and imports a JSON theme preset, persisting and broadcasting the updated config.
 #[tauri::command]
 pub fn import_theme_preset(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
     json_content: String,
 ) -> Result<ArunConfig, String> {
+    ensure_main_window(&window)?;
     let updated = desktop_services::import_theme_preset(&state, &json_content)?;
     let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
     Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_main_window_label;
+
+    #[test]
+    fn ensure_main_window_label_allows_main_and_rejects_overlays() {
+        assert!(ensure_main_window_label("main").is_ok());
+        for label in ["candidate", "voice", "topbar", "osk", "other", ""] {
+            assert!(
+                ensure_main_window_label(label).is_err(),
+                "expected window label {label:?} to be rejected"
+            );
+        }
+    }
 }

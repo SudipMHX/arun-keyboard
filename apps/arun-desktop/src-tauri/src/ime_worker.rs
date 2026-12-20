@@ -522,7 +522,7 @@ impl ImeCompositionState {
                 }
 
                 let prev_injected = self.injected_text.clone();
-                let _ = phonetic.pop_char();
+                let (_, candidates) = phonetic.pop_char_with_candidates();
                 if phonetic.raw_buffer().is_empty() {
                     self.candidates.clear();
                     self.selected_index = 0;
@@ -539,6 +539,7 @@ impl ImeCompositionState {
                     self.refresh_phonetic_candidates_and_delta(
                         &prev_injected,
                         phonetic,
+                        Some(candidates),
                         learning,
                         status,
                         config,
@@ -637,10 +638,11 @@ impl ImeCompositionState {
                 }
 
                 let prev_injected = self.injected_text.clone();
-                if phonetic.push_char(ch).is_ok() {
+                if let Ok((_, candidates)) = phonetic.push_char_with_candidates(ch) {
                     self.refresh_phonetic_candidates_and_delta(
                         &prev_injected,
                         phonetic,
+                        Some(candidates),
                         learning,
                         status,
                         config,
@@ -773,6 +775,7 @@ impl ImeCompositionState {
         &mut self,
         prev_injected: &str,
         phonetic: &PhoneticSession,
+        precomputed_candidates: Option<Vec<CandidateItem>>,
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
@@ -780,7 +783,7 @@ impl ImeCompositionState {
         actions: &mut Vec<ImeOutputAction>,
     ) {
         self.popup_mode = PopupMode::Composition;
-        self.candidates = phonetic.candidates();
+        self.candidates = precomputed_candidates.unwrap_or_else(|| phonetic.candidates());
         let active_unicode = phonetic.committed_preview();
         self.selected_index = self
             .candidates
@@ -1454,42 +1457,8 @@ fn resolve_window_hwnd(app_handle: &AppHandle, label: &str) -> isize {
 }
 
 fn resolve_asset_path(app_handle: &AppHandle, relative: &str) -> Option<PathBuf> {
-    if let Ok(res_dir) = app_handle.path().resource_dir() {
-        let direct = res_dir.join(relative);
-        if direct.exists() {
-            return Some(direct);
-        }
-        let stripped = relative.strip_prefix("assets/").unwrap_or(relative);
-        let under_res = res_dir.join(stripped);
-        if under_res.exists() {
-            return Some(under_res);
-        }
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(relative);
-            if candidate.exists() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let workspace_asset = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join(relative);
-    if workspace_asset.exists() {
-        return Some(workspace_asset);
-    }
-
-    if let Ok(cwd) = std::env::current_dir() {
-        let candidate = cwd.join(relative);
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    let resource_dir = app_handle.path().resource_dir().ok();
+    crate::desktop_services::resolve_asset_with_resource_dir(resource_dir.as_deref(), relative)
 }
 
 fn load_dictionaries_into_state(app_handle: &AppHandle) {

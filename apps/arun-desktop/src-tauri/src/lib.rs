@@ -43,6 +43,8 @@ pub fn run() {
 
             let app_state = AppState::initialize(config_path, learning_db_path.as_deref())
                 .map_err(anyhow::Error::msg)?;
+            app_state.set_resource_dir(app.path().resource_dir().ok());
+            app_state.reload_autocorrect_from_resource_dir();
             let initial_status = app_state.get_typing_status();
 
             app.manage(app_state);
@@ -1706,6 +1708,102 @@ mod tests {
         assert!(diag.layouts_dir.ends_with("layouts"));
         assert!(!diag.models_dir.is_empty());
         assert_eq!(diag.dictionary_word_count, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase7_corrupt_files_quarantined_and_recovered_at_startup() {
+        let dir = temp_test_dir("phase7_corrupt_recovery");
+        let config_path = dir.join("config.json");
+        let db_dir = dir.join("data");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db_path = db_dir.join("learning.db");
+        let wal_path = db_dir.join("learning.db-wal");
+        let shm_path = db_dir.join("learning.db-shm");
+        let personal_dict_path = db_dir.join("personal_dict.txt");
+
+        std::fs::write(&config_path, b"{ not valid json !!!").unwrap();
+        std::fs::write(&personal_dict_path, [0xFF, 0xFE, 0x00, 0x80]).unwrap();
+        std::fs::write(&db_path, b"not a sqlite database at all").unwrap();
+        std::fs::write(&wal_path, b"corrupt wal").unwrap();
+        std::fs::write(&shm_path, b"corrupt shm").unwrap();
+
+        let state = AppState::initialize(config_path.clone(), Some(&db_path)).unwrap();
+        assert_eq!(state.get_config(), ArunConfig::default());
+        assert!(desktop_services::list_personal_words(&state).is_empty());
+        assert!(state
+            .learning_table_names()
+            .unwrap()
+            .contains(&"user_words".to_string()));
+
+        assert!(!config_path.exists());
+        assert!(!personal_dict_path.exists());
+        assert!(db_path.is_file());
+
+        let has_quarantined = |parent: &std::path::Path, prefix: &str| -> bool {
+            std::fs::read_dir(parent).unwrap().flatten().any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(prefix))
+            })
+        };
+        assert!(has_quarantined(&dir, "config.json.corrupt."));
+        assert!(has_quarantined(&db_dir, "personal_dict.txt.corrupt."));
+        assert!(has_quarantined(&db_dir, "learning.db.corrupt."));
+        if wal_path.exists() {
+            assert_ne!(std::fs::read(&wal_path).unwrap(), b"corrupt wal");
+        }
+        if shm_path.exists() {
+            assert_ne!(std::fs::read(&shm_path).unwrap(), b"corrupt shm");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase7_check_spelling_rejects_oversized_input_and_resource_dir_resolves_assets() {
+        let dir = temp_test_dir("phase7_spell_cap_and_res");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let oversized = "অ".repeat(desktop_services::MAX_SPELL_CHECK_INPUT_CHARS + 1);
+        let err = desktop_services::check_spelling(&state, &oversized).unwrap_err();
+        assert!(err.contains("exceeds maximum length"));
+
+        let res_dir = dir.join("resources");
+        let nested_dict = res_dir
+            .join("assets")
+            .join("dictionaries")
+            .join("autodict.dct");
+        std::fs::create_dir_all(nested_dict.parent().unwrap()).unwrap();
+        std::fs::write(&nested_dict, "aruntest অরুণ\n").unwrap();
+
+        let resolved_direct = desktop_services::resolve_asset_with_resource_dir(
+            Some(&res_dir),
+            "assets/dictionaries/autodict.dct",
+        )
+        .unwrap();
+        assert_eq!(resolved_direct, nested_dict);
+
+        // Also verify stripped `assets/` lookup path under resource_dir
+        let res_dir_stripped = dir.join("resources_stripped");
+        let stripped_dict = res_dir_stripped.join("dictionaries").join("autodict.dct");
+        std::fs::create_dir_all(stripped_dict.parent().unwrap()).unwrap();
+        std::fs::write(&stripped_dict, "aruntest অরুণ\n").unwrap();
+
+        let resolved_stripped = desktop_services::resolve_asset_with_resource_dir(
+            Some(&res_dir_stripped),
+            "assets/dictionaries/autodict.dct",
+        )
+        .unwrap();
+        assert_eq!(resolved_stripped, stripped_dict);
+
+        state.set_resource_dir(Some(res_dir));
+        state.reload_autocorrect_from_resource_dir();
+        let hits = desktop_services::search_autocorrect(&state, "aruntest", 5);
+        assert!(hits
+            .iter()
+            .any(|e| e.key == "aruntest" && e.replacement == "অরুণ"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
