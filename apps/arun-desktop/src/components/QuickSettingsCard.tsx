@@ -1,20 +1,26 @@
-import { RotateCcw, Sliders } from "lucide-react";
-import type {
-  ArunConfig,
-  ColorMode,
-  OutputEncoding,
-  TypingPreviewMode,
-  TypingStatus,
+import { Database, RotateCcw, Sliders, Trash2 } from "lucide-react";
+import {
+  type ArunConfig,
+  type ColorMode,
+  formatMemoryBytes,
+  type OutputEncoding,
+  type PredictionStats,
+  type TypingPreviewMode,
+  type TypingStatus,
 } from "../types/arun";
 
 interface QuickSettingsCardProps {
   config: ArunConfig;
   typingStatus: TypingStatus;
+  predictionStats: PredictionStats;
   isSaving: boolean;
   onUpdateConfig: (nextConfig: ArunConfig, actionLabel: string) => void;
   onResetConfig: () => void;
   onToggleOutputEncoding: () => void;
   onChangePreviewMode: (mode: TypingPreviewMode) => void;
+  onSetLearningPaused: (paused: boolean) => void;
+  onClearLearnedHistory: () => void;
+  onOpenPredictionSettings?: () => void;
 }
 
 interface ToggleRowProps {
@@ -88,12 +94,20 @@ const OUTPUT_ENCODINGS: { value: OutputEncoding; label: string }[] = [
 export function QuickSettingsCard({
   config,
   typingStatus,
+  predictionStats,
   isSaving,
   onUpdateConfig,
   onResetConfig,
   onToggleOutputEncoding,
   onChangePreviewMode,
+  onSetLearningPaused,
+  onClearLearnedHistory,
+  onOpenPredictionSettings,
 }: QuickSettingsCardProps) {
+  const wordCount = predictionStats?.word_count ?? 0;
+  const bigramCount = predictionStats?.bigram_count ?? 0;
+  const trigramCount = predictionStats?.trigram_count ?? 0;
+  const memoryLabel = formatMemoryBytes(predictionStats?.memory_bytes ?? 0);
   return (
     <section className="arun-glass rounded-2xl p-5" aria-label="Quick Settings">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -251,18 +265,7 @@ export function QuickSettingsCard({
           description="Temporarily stop recording next-word predictions in SQLite"
           checked={config.prediction.learning_paused}
           disabled={isSaving}
-          onChange={(checked) =>
-            onUpdateConfig(
-              {
-                ...config,
-                prediction: {
-                  ...config.prediction,
-                  learning_paused: checked,
-                },
-              },
-              "Prediction learning preference updated.",
-            )
-          }
+          onChange={onSetLearningPaused}
         />
 
         <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-4 py-3">
@@ -311,6 +314,58 @@ export function QuickSettingsCard({
               );
             })}
           </div>
+        </div>
+      </div>
+
+      {/* Prediction Memory & Privacy Footer Strip */}
+      <div
+        data-testid="quick-prediction-privacy-card"
+        className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-4 py-3"
+      >
+        <div className="flex items-start gap-2.5">
+          <Database className="mt-0.5 h-4 w-4 shrink-0 text-[var(--arun-accent)]" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-[var(--arun-text-primary)]">
+                Prediction Memory & Privacy
+              </span>
+              <span
+                data-testid="quick-prediction-memory"
+                className="font-mono-code rounded-full bg-[var(--arun-accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--arun-accent)]"
+              >
+                {memoryLabel}
+              </span>
+            </div>
+            <p
+              data-testid="quick-prediction-counts"
+              className="mt-0.5 text-xs text-[var(--arun-text-muted)]"
+            >
+              {wordCount.toLocaleString()} words ·{" "}
+              {bigramCount.toLocaleString()} bigrams ·{" "}
+              {trigramCount.toLocaleString()} trigrams stored locally
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenPredictionSettings && (
+            <button
+              type="button"
+              onClick={onOpenPredictionSettings}
+              className="rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--arun-text-primary)] transition-colors hover:border-[var(--arun-border-strong)] hover:bg-[var(--arun-bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)]"
+            >
+              Privacy & Excluded Apps
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClearLearnedHistory}
+            disabled={isSaving}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--arun-status-err)]/30 bg-[var(--arun-status-err-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--arun-status-err)] transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear Learned History
+          </button>
         </div>
       </div>
     </section>

@@ -41,3 +41,11 @@ path = "integration/phase3_windows_hook.rs"
 [[test]]
 name = "phase3_security_hook"
 path = "regression/phase3_security_hook.rs"
+
+[[test]]
+name = "phase4_prediction"
+path = "integration/phase4_prediction.rs"
+
+[[test]]
+name = "phase4_privacy_security"
+path = "regression/phase4_privacy_security.rs"

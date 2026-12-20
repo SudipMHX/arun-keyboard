@@ -420,4 +420,108 @@ mod tests {
             filter.decrement_pending_keys();
         }
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn lock_free_hook_filter_prediction_mode_swallows_navigation_and_digits() {
+        let filter = HookFilterState::new(true, true, true);
+        assert_eq!(filter.prediction_count(), 0);
+
+        // When not composing and prediction_count == 0, nav/commit/dismiss keys pass through.
+        for vk in [
+            0x26u32, // VK_UP
+            0x28,    // VK_DOWN
+            0x25,    // VK_LEFT
+            0x27,    // VK_RIGHT
+            0x09,    // VK_TAB
+            0x0D,    // VK_RETURN
+            0x1B,    // VK_ESCAPE
+            0x08,    // VK_BACK
+            0x20,    // VK_SPACE
+        ] {
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::PassThrough,
+                "expected vk {vk:#x} to pass through when prediction_count == 0"
+            );
+        }
+
+        // Clamped to 0..=5
+        filter.set_prediction_count(9);
+        assert_eq!(filter.prediction_count(), 5);
+        filter.set_prediction_count(3);
+        assert_eq!(filter.prediction_count(), 3);
+
+        // When prediction_count > 0 and !composing: nav, Tab, Enter, Esc, Back, Space swallow.
+        for vk in [0x26u32, 0x28, 0x25, 0x27, 0x09, 0x0D, 0x1B, 0x08, 0x20] {
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::SwallowAndDispatchKey,
+                "expected vk {vk:#x} to swallow in prediction mode"
+            );
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: false,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::SwallowOnly
+            );
+            filter.decrement_pending_keys();
+        }
+
+        // Unshifted digits '1'..='3' swallow for prediction selection; '4'/'5'/letters also
+        // dispatch so the IME worker can transition from prediction to composing.
+        for vk in 0x31u32..=0x35 {
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::SwallowAndDispatchKey
+            );
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: false,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::SwallowOnly
+            );
+            filter.decrement_pending_keys();
+        }
+
+        // Ctrl/Alt/Win shortcuts still pass through even during prediction mode.
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 0x31,
+                ctrl: true,
+                key_down: true,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::PassThrough
+        );
+
+        // Composing without preview preserves existing composing behavior (arrows/Tab/Esc pass through).
+        filter.set_composing(true, false);
+        for vk in [0x26u32, 0x28, 0x09, 0x1B] {
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::PassThrough
+            );
+        }
+    }
 }
