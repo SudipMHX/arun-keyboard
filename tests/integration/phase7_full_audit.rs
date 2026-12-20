@@ -20,8 +20,13 @@ use arun_hook::{
     HookFilterState, HotkeyAction, HotkeyBinding, HotkeySet, InjectedEvent, KeyEvent,
     ARUN_INJECTED_TAG,
 };
-use arun_layouts::{load_builtin, parse_avrolayout_xml, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle, Modifiers};
-use arun_phonetic::{AutoCorrectDict, PersonalDictionary, PhoneticOptions, PhoneticSession, MAX_RAW_BUFFER_CHARS};
+use arun_layouts::{
+    load_builtin, parse_avrolayout_xml, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle,
+    Modifiers,
+};
+use arun_phonetic::{
+    AutoCorrectDict, PersonalDictionary, PhoneticOptions, PhoneticSession, MAX_RAW_BUFFER_CHARS,
+};
 use arun_predict::{LearningStore, PhoneticSearchEngine, SpellChecker, WordDictionary};
 use arun_voice::{
     AudioCaptureStream, CloudWhisperProvider, LocalWhisperProvider, SherpaOnnxProvider,
@@ -101,10 +106,7 @@ fn hook_lifecycle_repeated_start_stop_raii_and_high_frequency_filter_stress() {
             extra_info: ARUN_INJECTED_TAG,
             ..KeyEvent::default()
         };
-        assert_eq!(
-            filter.evaluate_key(&echoed),
-            HookFilterOutcome::PassThrough
-        );
+        assert_eq!(filter.evaluate_key(&echoed), HookFilterOutcome::PassThrough);
     }
 
     // Shortcut chords must pass through while hotkeys swallow down+up cleanly
@@ -153,8 +155,14 @@ fn multi_monitor_negative_coordinates_high_dpi_and_dock_clamping() {
     };
     let (cx, cy) = caret_bottom_edge.clamp_logical_to_work_area(340, 280, 192);
     // 340*2 = 680px wide, 280*2 = 560px tall
-    assert!(cx >= -1920 && cx + 680 <= 0, "clamped X {cx} out of left monitor bounds");
-    assert!(cy >= 0 && cy + 560 <= 1040, "clamped Y {cy} out of left monitor bounds");
+    assert!(
+        cx >= -1920 && cx + 680 <= 0,
+        "clamped X {cx} out of left monitor bounds"
+    );
+    assert!(
+        cy >= 0 && cy + 560 <= 1040,
+        "clamped Y {cy} out of left monitor bounds"
+    );
 
     // Secondary monitor above primary (-1080..0 vertical) at 125% DPI (120)
     let top_monitor_work_area = (0, -1080, 1920, -40);
@@ -236,10 +244,8 @@ fn crash_recovery_atomic_persistence_and_corrupted_state_resilience() {
 
     // AutoCorrectDict rejects malformed lines strictly and tolerates BOM/comments/whitespace
     assert!(AutoCorrectDict::from_str_dct("bad_line_without_space").is_err());
-    let valid_ac = AutoCorrectDict::from_str_dct(
-        "\u{FEFF}// comment\n  \nami আমি\t\n",
-    )
-    .expect("from_str_dct");
+    let valid_ac =
+        AutoCorrectDict::from_str_dct("\u{FEFF}// comment\n  \nami আমি\t\n").expect("from_str_dct");
     assert_eq!(valid_ac.len(), 1);
     assert_eq!(valid_ac.get("ami"), Some("আমি"));
 
@@ -355,8 +361,16 @@ fn large_dictionary_search_spellcheck_and_13_theme_switching() {
     let dict = Arc::new(WordDictionary::load_from_sqlite(&db_path).expect("load Database.db3"));
     let stats = dict.stats();
     assert_eq!(stats.table_count, 47);
-    assert!(stats.total_words >= 159_000, "unexpected word count: {}", stats.total_words);
-    assert!(stats.suffix_row_count >= 700, "unexpected suffix count: {}", stats.suffix_row_count);
+    assert!(
+        stats.total_words >= 159_000,
+        "unexpected word count: {}",
+        stats.total_words
+    );
+    assert!(
+        stats.suffix_row_count >= 700,
+        "unexpected suffix count: {}",
+        stats.suffix_row_count
+    );
 
     let search = PhoneticSearchEngine::new(Arc::clone(&dict));
     assert!(!search.search("bangladesh", "বাংলাদেশ").is_empty());
@@ -450,7 +464,10 @@ fn voice_failure_modes_missing_models_dead_mic_cloud_offline_and_vad_bounds() {
     assert!(cloud.is_available());
     let cloud_err = cloud.transcribe_pcm_16khz(&[0.1; 1600], "bn-BD", None);
     assert!(
-        matches!(cloud_err, Err(VoiceError::Network(_) | VoiceError::Timeout(_))),
+        matches!(
+            cloud_err,
+            Err(VoiceError::Network(_) | VoiceError::Timeout(_))
+        ),
         "expected Network/Timeout error, got {cloud_err:?}"
     );
 
@@ -471,7 +488,10 @@ fn voice_failure_modes_missing_models_dead_mic_cloud_offline_and_vad_bounds() {
             break;
         }
     }
-    assert!(triggered_split, "VAD must enforce max_utterance_ms safety split");
+    assert!(
+        triggered_split,
+        "VAD must enforce max_utterance_ms safety split"
+    );
 
     let _ = std::fs::remove_dir_all(&empty_models);
 }
