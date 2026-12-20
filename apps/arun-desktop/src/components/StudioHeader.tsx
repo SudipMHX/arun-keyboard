@@ -1,30 +1,28 @@
 import { Keyboard, Sun } from "lucide-react";
+import { PREVIEW_BUILTIN_LAYOUTS } from "../lib/keyboardLayout";
 import {
   type AppInfo,
   type InputMethodMode,
   inputModeToKey,
   keyToInputMode,
+  type LayoutSummary,
   type TypingStatus,
 } from "../types/arun";
 
 interface StudioHeaderProps {
   appInfo: AppInfo;
   typingStatus: TypingStatus;
+  layouts?: LayoutSummary[];
   isTauriHost: boolean;
   isUpdating: boolean;
   onToggleLanguage: () => void;
   onChangeInputMode: (mode: InputMethodMode) => void;
 }
 
-const INPUT_MODE_OPTIONS = [
-  { key: "avrophonetic", label: "Phonetic" },
-  { key: "probhat", label: "Probhat" },
-  { key: "national", label: "National" },
-] as const;
-
 export function StudioHeader({
   appInfo,
   typingStatus,
+  layouts,
   isTauriHost,
   isUpdating,
   onToggleLanguage,
@@ -32,6 +30,8 @@ export function StudioHeader({
 }: StudioHeaderProps) {
   const isBangla = typingStatus.language === "Bangla";
   const activeModeKey = inputModeToKey(typingStatus.input_mode);
+  const options =
+    layouts && layouts.length > 0 ? layouts : PREVIEW_BUILTIN_LAYOUTS;
 
   return (
     <header className="arun-glass flex flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-4">
@@ -83,9 +83,9 @@ export function StudioHeader({
             }
             className="rounded-lg border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-2.5 py-1 text-xs font-semibold text-[var(--arun-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60"
           >
-            {INPUT_MODE_OPTIONS.map((option) => (
-              <option key={option.key} value={option.key}>
-                {option.label}
+            {options.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.is_phonetic ? "Phonetic" : option.name}
               </option>
             ))}
           </select>
