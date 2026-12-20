@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
 import { CandidatePopup } from "./components/CandidatePopup";
+import { PredictionSettingsView } from "./components/PredictionSettingsView";
 import { QuickSettingsCard } from "./components/QuickSettingsCard";
 import { ReadinessGrid } from "./components/ReadinessGrid";
 import { SidebarNav } from "./components/SidebarNav";
@@ -10,13 +11,16 @@ import {
   isCandidateWindow,
 } from "./lib/appearance";
 import {
+  clearLearnedHistory,
   getAppInfo,
   getConfig,
   getHookStatus,
+  getPredictionStats,
   getTypingStatus,
   isTauriRuntime,
   resetConfig,
   setInputMode,
+  setLearningPaused,
   setPreviewMode,
   subscribeConfigUpdated,
   subscribeHookEnvironmentChanged,
@@ -29,8 +33,10 @@ import {
   type AppInfo,
   type ArunConfig,
   createDefaultConfig,
+  createDefaultPredictionStats,
   type HookEnvironmentStatus,
   type InputMethodMode,
+  type PredictionStats,
   type StudioSectionId,
   type TypingPreviewMode,
   type TypingStatus,
@@ -42,7 +48,7 @@ interface FeedbackBanner {
 }
 
 const SECTION_DESCRIPTIONS: Record<
-  Exclude<StudioSectionId, "dashboard">,
+  Exclude<StudioSectionId, "dashboard" | "prediction">,
   { title: string; summary: string }
 > = {
   general: {
@@ -59,11 +65,6 @@ const SECTION_DESCRIPTIONS: Record<
     title: "Keyboard Layouts",
     summary:
       "Interactive layout browser, .avrolayout importer, and modern/old-style Kar ordering controls will be wired here in Phase 6.",
-  },
-  prediction: {
-    title: "Next-Word Prediction",
-    summary:
-      "Bigram/trigram prediction tuning, excluded sensitive apps, and SQLite history management will be added in Phase 4 & Phase 6.",
   },
   voice: {
     title: "Voice Typing",
@@ -122,6 +123,9 @@ function MainStudioApp() {
     target_process: null,
     caret_available: true,
   });
+  const [predictionStats, setPredictionStats] = useState<PredictionStats>(() =>
+    createDefaultPredictionStats(),
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
@@ -134,19 +138,26 @@ function MainStudioApp() {
 
     async function bootstrap() {
       try {
-        const [loadedInfo, loadedConfig, loadedStatus, loadedHookStatus] =
-          await Promise.all([
-            getAppInfo(),
-            getConfig(),
-            getTypingStatus(),
-            getHookStatus(),
-          ]);
+        const [
+          loadedInfo,
+          loadedConfig,
+          loadedStatus,
+          loadedHookStatus,
+          loadedPredictionStats,
+        ] = await Promise.all([
+          getAppInfo(),
+          getConfig(),
+          getTypingStatus(),
+          getHookStatus(),
+          getPredictionStats(),
+        ]);
 
         if (!active) return;
         setAppInfo(loadedInfo);
         setConfig(loadedConfig);
         setTypingStatus(loadedStatus);
         setHookStatus(loadedHookStatus);
+        setPredictionStats(loadedPredictionStats);
         applyDocumentAppearance(loadedConfig);
 
         const [unlistenConfig, unlistenStatus, unlistenHook] =
@@ -154,6 +165,13 @@ function MainStudioApp() {
             subscribeConfigUpdated((nextConfig) => {
               if (!active) return;
               setConfig(nextConfig);
+              setPredictionStats((prev) => ({
+                ...prev,
+                learning_paused: nextConfig.prediction.learning_paused,
+                learn_locally: nextConfig.prediction.learn_locally,
+                enabled: nextConfig.prediction.enabled,
+                max_suggestions: nextConfig.prediction.max_suggestions,
+              }));
               applyDocumentAppearance(nextConfig);
             }),
             subscribeTypingStatusChanged((nextStatus) => {
@@ -321,8 +339,12 @@ function MainStudioApp() {
       const saved = await updateConfig(nextConfig);
       setConfig(saved);
       applyDocumentAppearance(saved);
-      const nextStatus = await getTypingStatus();
+      const [nextStatus, nextStats] = await Promise.all([
+        getTypingStatus(),
+        getPredictionStats(),
+      ]);
       setTypingStatus(nextStatus);
+      setPredictionStats(nextStats);
       setFeedback({
         kind: "success",
         message: actionLabel,
@@ -346,8 +368,12 @@ function MainStudioApp() {
       const defaults = await resetConfig();
       setConfig(defaults);
       applyDocumentAppearance(defaults);
-      const nextStatus = await getTypingStatus();
+      const [nextStatus, nextStats] = await Promise.all([
+        getTypingStatus(),
+        getPredictionStats(),
+      ]);
       setTypingStatus(nextStatus);
+      setPredictionStats(nextStats);
       setFeedback({
         kind: "success",
         message: "Settings restored to ARUN defaults.",
@@ -359,6 +385,54 @@ function MainStudioApp() {
           error instanceof Error
             ? error.message
             : "Failed to reset configuration.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleSetLearningPaused(paused: boolean) {
+    setIsUpdating(true);
+    try {
+      const saved = await setLearningPaused(paused);
+      setConfig(saved);
+      const nextStats = await getPredictionStats();
+      setPredictionStats(nextStats);
+      setFeedback({
+        kind: "success",
+        message: paused
+          ? "Local word learning paused."
+          : "Local word learning resumed.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to update learning pause state.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleClearLearnedHistory() {
+    setIsUpdating(true);
+    try {
+      const nextStats = await clearLearnedHistory();
+      setPredictionStats(nextStats);
+      setFeedback({
+        kind: "success",
+        message: "Cleared locally learned prediction history.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to clear learned history.",
       });
     } finally {
       setIsUpdating(false);
@@ -423,6 +497,7 @@ function MainStudioApp() {
             <QuickSettingsCard
               config={config}
               typingStatus={typingStatus}
+              predictionStats={predictionStats}
               isSaving={isUpdating}
               onUpdateConfig={(next, label) =>
                 void handleUpdateConfig(next, label)
@@ -432,8 +507,26 @@ function MainStudioApp() {
               onChangePreviewMode={(mode) =>
                 void handleChangePreviewMode(mode)
               }
+              onSetLearningPaused={(paused) =>
+                void handleSetLearningPaused(paused)
+              }
+              onClearLearnedHistory={() => void handleClearLearnedHistory()}
+              onOpenPredictionSettings={() => setActiveSection("prediction")}
             />
           </>
+        ) : activeSection === "prediction" ? (
+          <PredictionSettingsView
+            config={config}
+            predictionStats={predictionStats}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+            onSetLearningPaused={(paused) =>
+              void handleSetLearningPaused(paused)
+            }
+            onClearLearnedHistory={() => void handleClearLearnedHistory()}
+          />
         ) : (
           <section className="arun-glass flex flex-1 flex-col justify-between rounded-2xl p-6">
             <div>
