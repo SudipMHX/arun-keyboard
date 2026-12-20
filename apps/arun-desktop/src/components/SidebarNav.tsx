@@ -23,16 +23,16 @@ interface StudioNavItem {
 
 const STUDIO_SECTIONS: StudioNavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, ready: true },
-  { id: "general", label: "General", icon: SlidersHorizontal, ready: false },
-  { id: "phonetic", label: "Phonetic Typing", icon: Languages, ready: false },
-  { id: "layouts", label: "Keyboard Layouts", icon: Keyboard, ready: false },
+  { id: "general", label: "General", icon: SlidersHorizontal, ready: true },
+  { id: "phonetic", label: "Phonetic Typing", icon: Languages, ready: true },
+  { id: "layouts", label: "Keyboard Layouts", icon: Keyboard, ready: true },
   { id: "prediction", label: "Next-Word Prediction", icon: Sparkles, ready: true },
   { id: "voice", label: "Voice Typing", icon: Mic, ready: true },
-  { id: "appearance", label: "Appearance Studio", icon: Palette, ready: false },
-  { id: "shortcuts", label: "Shortcuts", icon: Command, ready: false },
-  { id: "dictionary", label: "Dictionary", icon: BookOpen, ready: false },
-  { id: "tools", label: "Tools", icon: Wrench, ready: false },
-  { id: "about", label: "About ARUN", icon: Info, ready: false },
+  { id: "appearance", label: "Appearance Studio", icon: Palette, ready: true },
+  { id: "shortcuts", label: "Shortcuts", icon: Command, ready: true },
+  { id: "dictionary", label: "Dictionary", icon: BookOpen, ready: true },
+  { id: "tools", label: "Tools", icon: Wrench, ready: true },
+  { id: "about", label: "About ARUN", icon: Info, ready: true },
 ];
 
 interface SidebarNavProps {
@@ -65,9 +65,7 @@ export function SidebarNav({ activeSection, onSelectSection }: SidebarNavProps) 
               className={`group flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)] ${
                 isActive
                   ? "arun-accent-pill"
-                  : item.ready
-                    ? "text-[var(--arun-text-primary)] hover:bg-[var(--arun-bg-hover)]"
-                    : "text-[var(--arun-text-secondary)] hover:bg-[var(--arun-bg-hover)]"
+                  : "text-[var(--arun-text-primary)] hover:bg-[var(--arun-bg-hover)]"
               }`}
             >
               <span className="flex items-center gap-2.5 truncate">
@@ -80,17 +78,6 @@ export function SidebarNav({ activeSection, onSelectSection }: SidebarNavProps) 
                 />
                 <span className="truncate">{item.label}</span>
               </span>
-              {!item.ready && (
-                <span
-                  className={`ml-2 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                    isActive
-                      ? "bg-white/20 text-white"
-                      : "border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] text-[var(--arun-text-muted)]"
-                  }`}
-                >
-                  Phase 6
-                </span>
-              )}
             </button>
           );
         })}
@@ -100,7 +87,7 @@ export function SidebarNav({ activeSection, onSelectSection }: SidebarNavProps) 
         <p className="font-semibold text-[var(--arun-text-secondary)]">
           Theme: Sunrise Glass
         </p>
-        <p className="mt-0.5">Phase 1 Foundation Shell</p>
+        <p className="mt-0.5">অরুণ : ARUN Desktop</p>
       </div>
     </aside>
   );

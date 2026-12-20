@@ -1,4 +1,4 @@
-import { Database, RotateCcw, Sliders, Trash2 } from "lucide-react";
+import { Database, Keyboard, PanelTop, RotateCcw, Sliders, Trash2 } from "lucide-react";
 import {
   type ArunConfig,
   type ColorMode,
@@ -21,6 +21,8 @@ interface QuickSettingsCardProps {
   onSetLearningPaused: (paused: boolean) => void;
   onClearLearnedHistory: () => void;
   onOpenPredictionSettings?: () => void;
+  onToggleTopbar?: () => void;
+  onToggleOsk?: () => void;
 }
 
 interface ToggleRowProps {
@@ -103,6 +105,8 @@ export function QuickSettingsCard({
   onSetLearningPaused,
   onClearLearnedHistory,
   onOpenPredictionSettings,
+  onToggleTopbar,
+  onToggleOsk,
 }: QuickSettingsCardProps) {
   const wordCount = predictionStats?.word_count ?? 0;
   const bigramCount = predictionStats?.bigram_count ?? 0;
@@ -125,15 +129,39 @@ export function QuickSettingsCard({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onResetConfig}
-          disabled={isSaving}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--arun-text-primary)] transition-colors hover:border-[var(--arun-border-strong)] hover:bg-[var(--arun-bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Reset Defaults
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onToggleTopbar && (
+            <button
+              type="button"
+              onClick={onToggleTopbar}
+              disabled={isSaving}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--arun-text-primary)] transition-colors hover:border-[var(--arun-border-strong)] hover:bg-[var(--arun-bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60"
+            >
+              <PanelTop className="h-3.5 w-3.5" />
+              Floating Top Bar
+            </button>
+          )}
+          {onToggleOsk && (
+            <button
+              type="button"
+              onClick={onToggleOsk}
+              disabled={isSaving}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--arun-text-primary)] transition-colors hover:border-[var(--arun-border-strong)] hover:bg-[var(--arun-bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+              On-Screen Keyboard
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onResetConfig}
+            disabled={isSaving}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--arun-text-primary)] transition-colors hover:border-[var(--arun-border-strong)] hover:bg-[var(--arun-bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Defaults
+          </button>
+        </div>
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">

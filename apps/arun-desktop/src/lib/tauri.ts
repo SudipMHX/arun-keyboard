@@ -4,18 +4,31 @@ import {
   type AppInfo,
   type ArunConfig,
   type AudioDeviceInfo,
+  type AutoCorrectEntry,
+  type CandidateItem,
   type CandidatePopupState,
   createDefaultConfig,
   createDefaultVoicePillState,
+  type DiagnosticInfo,
   type HookEnvironmentStatus,
   type InputMethodMode,
+  type LayoutDefinition,
+  type LayoutSummary,
+  type MisspelledToken,
   type PredictionStats,
+  type SpellCheckReport,
+  type TopBarDock,
   type TypingPreviewMode,
   type TypingStatus,
   type VoiceEvent,
   type VoicePillState,
   type VoiceProviderSummary,
 } from "../types/arun";
+import {
+  getPreviewLayoutDefinition,
+  parseAvroLayoutXmlPreview,
+  PREVIEW_BUILTIN_LAYOUTS,
+} from "./keyboardLayout";
 
 export const EVENT_CONFIG_UPDATED = "arun://config-updated";
 export const EVENT_TYPING_STATUS_CHANGED = "arun://typing-status-changed";
@@ -198,6 +211,41 @@ let previewMicrophones: AudioDeviceInfo[] = createDefaultPreviewMicrophones();
 let previewVoiceApiKey: string | null = null;
 let previewVoiceStatus: VoicePillState = createDefaultVoicePillState();
 
+// Phase 6 preview stores
+let previewTopbarVisible = false;
+let previewTopbarPosition = { x: 480, y: 12 };
+let previewTopbarDock: TopBarDock = "top-center";
+let previewOskVisible = false;
+let previewMainVisible = true;
+let previewCustomLayouts: Record<string, LayoutDefinition> = {};
+let previewAutocorrectEntries: AutoCorrectEntry[] = [
+  { key: "ami", replacement: "আমি" },
+  { key: "arun", replacement: "অরুণ" },
+  { key: "bangla", replacement: "বাংলা" },
+  { key: "bangladesh", replacement: "বাংলাদেশ" },
+  { key: "bristy", replacement: "বৃষ্টি" },
+  { key: "shonar", replacement: "সোনার" },
+  { key: "tumi", replacement: "তুমি" },
+];
+let previewPersonalWords: string[] = ["অরুণ", "প্রভাত", "বাংলাদেশ"];
+
+const PREVIEW_KNOWN_WORDS = new Set([
+  "আমি",
+  "তুমি",
+  "আমার",
+  "সোনার",
+  "বাংলা",
+  "বাংলাদেশ",
+  "ভালোবাসি",
+  "অরুণ",
+  "প্রভাত",
+  "ভাষা",
+  "কবিতা",
+  "নতুন",
+  "দেশ",
+  "বৃষ্টি",
+]);
+
 const configListeners = new Set<(config: ArunConfig) => void>();
 const statusListeners = new Set<(status: TypingStatus) => void>();
 const candidateListeners = new Set<(state: CandidatePopupState) => void>();
@@ -280,6 +328,22 @@ export function resetPreviewStoreForTests(): void {
   previewMicrophones = createDefaultPreviewMicrophones();
   previewVoiceApiKey = null;
   previewVoiceStatus = createDefaultVoicePillState();
+  previewTopbarVisible = false;
+  previewTopbarPosition = { x: 480, y: 12 };
+  previewTopbarDock = "top-center";
+  previewOskVisible = false;
+  previewMainVisible = true;
+  previewCustomLayouts = {};
+  previewAutocorrectEntries = [
+    { key: "ami", replacement: "আমি" },
+    { key: "arun", replacement: "অরুণ" },
+    { key: "bangla", replacement: "বাংলা" },
+    { key: "bangladesh", replacement: "বাংলাদেশ" },
+    { key: "bristy", replacement: "বৃষ্টি" },
+    { key: "shonar", replacement: "সোনার" },
+    { key: "tumi", replacement: "তুমি" },
+  ];
+  previewPersonalWords = ["অরুণ", "প্রভাত", "বাংলাদেশ"];
   configListeners.clear();
   statusListeners.clear();
   candidateListeners.clear();
@@ -808,4 +872,502 @@ export async function subscribeVoiceStatusChanged(
   return listen<VoicePillState>(EVENT_VOICE_STATUS_CHANGED, (event) => {
     handler(event.payload);
   });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 Overlay Windows, Layouts, Phonetic Preview, Dictionaries, & Tools
+// ---------------------------------------------------------------------------
+
+export async function showTopbar(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewTopbarVisible = true;
+    return;
+  }
+  return invoke<void>("show_topbar");
+}
+
+export async function hideTopbar(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewTopbarVisible = false;
+    return;
+  }
+  return invoke<void>("hide_topbar");
+}
+
+export async function toggleTopbar(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    previewTopbarVisible = !previewTopbarVisible;
+    return previewTopbarVisible;
+  }
+  return invoke<boolean>("toggle_topbar");
+}
+
+export async function setTopbarPosition(x: number, y: number): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewTopbarPosition = { x: Math.round(x), y: Math.round(y) };
+    return;
+  }
+  return invoke<void>("set_topbar_position", {
+    x: Math.round(x),
+    y: Math.round(y),
+  });
+}
+
+export async function moveTopbarBy(dx: number, dy: number): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewTopbarPosition = {
+      x: previewTopbarPosition.x + Math.round(dx),
+      y: previewTopbarPosition.y + Math.round(dy),
+    };
+    return;
+  }
+  return invoke<void>("move_topbar_by", {
+    dx: Math.round(dx),
+    dy: Math.round(dy),
+  });
+}
+
+export async function dockTopbar(dock: TopBarDock): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewTopbarDock = dock;
+    return;
+  }
+  return invoke<void>("dock_topbar", { dock });
+}
+
+export function getPreviewOverlayStateForTests() {
+  return {
+    topbarVisible: previewTopbarVisible,
+    topbarPosition: { ...previewTopbarPosition },
+    topbarDock: previewTopbarDock,
+    oskVisible: previewOskVisible,
+    mainVisible: previewMainVisible,
+  };
+}
+
+export async function showOsk(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewOskVisible = true;
+    return;
+  }
+  return invoke<void>("show_osk");
+}
+
+export async function hideOsk(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewOskVisible = false;
+    return;
+  }
+  return invoke<void>("hide_osk");
+}
+
+export async function toggleOsk(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    previewOskVisible = !previewOskVisible;
+    return previewOskVisible;
+  }
+  return invoke<boolean>("toggle_osk");
+}
+
+export async function oskInjectText(text: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("osk_inject_text", { text });
+}
+
+export async function oskSendKey(
+  key: "backspace" | "space" | "enter" | "tab" | string,
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("osk_send_key", { key });
+}
+
+export async function showMainWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewMainVisible = true;
+    return;
+  }
+  return invoke<void>("show_main_window");
+}
+
+export async function hideMainWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewMainVisible = false;
+    return;
+  }
+  return invoke<void>("hide_main_window");
+}
+
+export async function listLayouts(): Promise<LayoutSummary[]> {
+  if (!isTauriRuntime()) {
+    const customSummaries: LayoutSummary[] = Object.values(
+      previewCustomLayouts,
+    ).map((def) => ({
+      id: def.id,
+      name: def.metadata.name || def.id,
+      version: def.metadata.version,
+      developer: def.metadata.developer,
+      comment: def.metadata.comment,
+      is_builtin: false,
+      is_phonetic: false,
+    }));
+    return [...PREVIEW_BUILTIN_LAYOUTS, ...customSummaries];
+  }
+  return invoke<LayoutSummary[]>("list_layouts");
+}
+
+export async function getLayoutDefinition(
+  layoutId: string,
+): Promise<LayoutDefinition> {
+  if (!isTauriRuntime()) {
+    const custom = previewCustomLayouts[layoutId.trim().toLowerCase()];
+    if (custom) return clone(custom);
+    const builtin = getPreviewLayoutDefinition(layoutId);
+    if (builtin) return clone(builtin);
+    throw new Error(`Layout '${layoutId}' not found`);
+  }
+  return invoke<LayoutDefinition>("get_layout_definition", { layoutId });
+}
+
+export async function importAvrolayoutXml(
+  fileName: string,
+  xmlContent: string,
+): Promise<LayoutSummary> {
+  if (!isTauriRuntime()) {
+    const def = parseAvroLayoutXmlPreview(fileName, xmlContent);
+    if (PREVIEW_BUILTIN_LAYOUTS.some((b) => b.id === def.id)) {
+      throw new Error(
+        `cannot overwrite built-in layout '${def.id}'; choose a distinct file name`,
+      );
+    }
+    previewCustomLayouts[def.id] = def;
+    return {
+      id: def.id,
+      name: def.metadata.name || def.id,
+      version: def.metadata.version,
+      developer: def.metadata.developer,
+      comment: def.metadata.comment,
+      is_builtin: false,
+      is_phonetic: false,
+    };
+  }
+  return invoke<LayoutSummary>("import_avrolayout_xml", {
+    fileName,
+    xmlContent,
+  });
+}
+
+const PREVIEW_PHONETIC_SAMPLES: Record<string, CandidateItem[]> = {
+  ami: [
+    { text: "আমি", source: "Phonetic", score: 100 },
+    { text: "আমী", source: "Dictionary", score: 85 },
+    { text: "অমি", source: "Dictionary", score: 70 },
+  ],
+  arun: [
+    { text: "অরুণ", source: "Phonetic", score: 100 },
+    { text: "আরুন", source: "Dictionary", score: 82 },
+  ],
+  bangla: [
+    { text: "বাংলা", source: "Phonetic", score: 100 },
+    { text: "বাঙলা", source: "Dictionary", score: 78 },
+  ],
+  bangladesh: [
+    { text: "বাংলাদেশ", source: "AutoCorrect", score: 100 },
+  ],
+  tumi: [{ text: "তুমি", source: "Phonetic", score: 100 }],
+  sonar: [{ text: "সোনার", source: "Phonetic", score: 100 }],
+  desh: [{ text: "দেশ", source: "Phonetic", score: 100 }],
+};
+
+export async function previewPhonetic(input: string): Promise<CandidateItem[]> {
+  if (!isTauriRuntime()) {
+    const trimmed = input.trim().toLowerCase();
+    if (!trimmed) return [];
+    const sample = PREVIEW_PHONETIC_SAMPLES[trimmed];
+    if (sample) return clone(sample);
+    const acMatch = previewAutocorrectEntries.find(
+      (e) => e.key.toLowerCase() === trimmed,
+    );
+    if (acMatch) {
+      return [
+        { text: acMatch.replacement, source: "AutoCorrect", score: 100 },
+        { text: input, source: "Raw", score: 10 },
+      ];
+    }
+    return [
+      { text: input, source: "Phonetic", score: 90 },
+      { text: input, source: "Raw", score: 10 },
+    ];
+  }
+  return invoke<CandidateItem[]>("preview_phonetic", { input });
+}
+
+const VALID_HOTKEY_KEYS = new Set([
+  "SPACE",
+  "TAB",
+  "ENTER",
+  "ESC",
+  "ESCAPE",
+  "BACKSPACE",
+  "INSERT",
+  "DELETE",
+  "HOME",
+  "END",
+  "PAGEUP",
+  "PAGEDOWN",
+  "UP",
+  "DOWN",
+  "LEFT",
+  "RIGHT",
+  "CAPSLOCK",
+  "SCROLLLOCK",
+  "PAUSE",
+  "PRINTSCREEN",
+  "`",
+  ";",
+  "=",
+  ",",
+  "-",
+  ".",
+  "/",
+  "[",
+  "\\",
+  "]",
+  "'",
+]);
+
+function normalizeHotkeyTokenPreview(token: string): string | null {
+  const upper = token.trim().toUpperCase();
+  if (/^[A-Z0-9]$/.test(upper)) return upper;
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(upper)) return upper;
+  if (VALID_HOTKEY_KEYS.has(upper)) {
+    if (upper === "ESCAPE") return "Esc";
+    if (upper.length <= 1) return upper;
+    return upper.charAt(0) + upper.slice(1).toLowerCase();
+  }
+  return null;
+}
+
+export async function validateHotkey(binding: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    const tokens = binding
+      .split("+")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error("Shortcut binding cannot be empty.");
+    }
+    let ctrl = false;
+    let shift = false;
+    let alt = false;
+    let win = false;
+    let keyName: string | null = null;
+    for (const token of tokens) {
+      const low = token.toLowerCase();
+      if (low === "ctrl" || low === "control") ctrl = true;
+      else if (low === "shift") shift = true;
+      else if (low === "alt") alt = true;
+      else if (low === "win" || low === "meta" || low === "super") win = true;
+      else if (keyName === null) {
+        keyName = normalizeHotkeyTokenPreview(token);
+        if (!keyName) {
+          throw new Error(
+            `Invalid hotkey binding "${binding}". Use modifiers (Ctrl, Shift, Alt, Win) plus a valid key.`,
+          );
+        }
+      } else {
+        throw new Error(
+          `Invalid hotkey binding "${binding}": multiple primary keys specified.`,
+        );
+      }
+    }
+    if (!keyName) {
+      throw new Error(
+        `Invalid hotkey binding "${binding}": missing primary key.`,
+      );
+    }
+    const parts: string[] = [];
+    if (ctrl) parts.push("Ctrl");
+    if (shift) parts.push("Shift");
+    if (alt) parts.push("Alt");
+    if (win) parts.push("Win");
+    parts.push(keyName);
+    return parts.join("+");
+  }
+  return invoke<string>("validate_hotkey", { binding });
+}
+
+export async function searchAutocorrect(
+  query: string,
+  limit = 50,
+): Promise<AutoCorrectEntry[]> {
+  if (!isTauriRuntime()) {
+    if (limit <= 0) return [];
+    const q = query.trim().toLowerCase();
+    if (!q) return clone(previewAutocorrectEntries.slice(0, limit));
+    const prefix = previewAutocorrectEntries.filter((e) =>
+      e.key.toLowerCase().startsWith(q),
+    );
+    const other = previewAutocorrectEntries.filter(
+      (e) =>
+        !e.key.toLowerCase().startsWith(q) &&
+        (e.key.toLowerCase().includes(q) ||
+          e.replacement.toLowerCase().includes(q)),
+    );
+    return clone([...prefix, ...other].slice(0, limit));
+  }
+  return invoke<AutoCorrectEntry[]>("search_autocorrect", { query, limit });
+}
+
+export async function upsertAutocorrectEntry(
+  key: string,
+  replacement: string,
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    const cleanKey = key.trim();
+    const cleanReplacement = replacement.trim();
+    if (!cleanKey || cleanKey.startsWith("/") || /\s/.test(cleanKey)) {
+      throw new Error(
+        "autocorrect key must be non-empty, must not contain whitespace, and cannot start with '/'",
+      );
+    }
+    if (!cleanReplacement || /[\r\n]/.test(cleanReplacement)) {
+      throw new Error(
+        "autocorrect replacement must be non-empty and single-line",
+      );
+    }
+    const idx = previewAutocorrectEntries.findIndex((e) => e.key === cleanKey);
+    if (idx >= 0) {
+      previewAutocorrectEntries[idx] = {
+        key: cleanKey,
+        replacement: cleanReplacement,
+      };
+    } else {
+      previewAutocorrectEntries.push({
+        key: cleanKey,
+        replacement: cleanReplacement,
+      });
+      previewAutocorrectEntries.sort((a, b) => a.key.localeCompare(b.key));
+    }
+    return;
+  }
+  return invoke<void>("upsert_autocorrect_entry", { key, replacement });
+}
+
+export async function removeAutocorrectEntry(key: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const cleanKey = key.trim();
+    const prevLen = previewAutocorrectEntries.length;
+    previewAutocorrectEntries = previewAutocorrectEntries.filter(
+      (e) => e.key !== cleanKey,
+    );
+    return previewAutocorrectEntries.length !== prevLen;
+  }
+  return invoke<boolean>("remove_autocorrect_entry", { key });
+}
+
+export async function listPersonalWords(): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    return [...previewPersonalWords].sort();
+  }
+  return invoke<string[]>("list_personal_words");
+}
+
+export async function addPersonalWord(word: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const clean = word.trim();
+    if (!clean) {
+      throw new Error("Personal word cannot be empty.");
+    }
+    if (previewPersonalWords.includes(clean)) return false;
+    previewPersonalWords.push(clean);
+    previewPersonalWords.sort();
+    return true;
+  }
+  return invoke<boolean>("add_personal_word", { word });
+}
+
+export async function removePersonalWord(word: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const clean = word.trim();
+    const prevLen = previewPersonalWords.length;
+    previewPersonalWords = previewPersonalWords.filter((w) => w !== clean);
+    return previewPersonalWords.length !== prevLen;
+  }
+  return invoke<boolean>("remove_personal_word", { word });
+}
+
+const PREVIEW_UNICODE_TO_BIJOY_SAMPLES: [string, string][] = [
+  ["আমি বাংলায় গান গাই", "Avwg evsjvq Mvb MvB"],
+  ["আমি", "Avwg"],
+  ["বাংলা", "evsjv"],
+  ["অরুণ", "AiæY"],
+  ["।", "|"],
+];
+
+export async function convertUnicodeToBijoy(text: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    let out = text;
+    for (const [uni, bij] of PREVIEW_UNICODE_TO_BIJOY_SAMPLES) {
+      out = out.split(uni).join(bij);
+    }
+    return out;
+  }
+  return invoke<string>("convert_unicode_to_bijoy", { text });
+}
+
+export async function convertBijoyToUnicode(text: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    let out = text;
+    for (const [uni, bij] of PREVIEW_UNICODE_TO_BIJOY_SAMPLES) {
+      out = out.split(bij).join(uni);
+    }
+    return out;
+  }
+  return invoke<string>("convert_bijoy_to_unicode", { text });
+}
+
+export async function checkSpelling(text: string): Promise<SpellCheckReport> {
+  if (!isTauriRuntime()) {
+    const matches = Array.from(text.matchAll(/[\u0980-\u09EF\u09F0\u09F1]+/g));
+    const personalSet = new Set(previewPersonalWords);
+    const misspelled: MisspelledToken[] = [];
+    for (const m of matches) {
+      const word = m[0];
+      if (!word || word === "।" || word === "॥") continue;
+      if (!PREVIEW_KNOWN_WORDS.has(word) && !personalSet.has(word)) {
+        const start = m.index ?? 0;
+        misspelled.push({
+          word,
+          start_char: start,
+          end_char: start + word.length,
+          suggestions: ["বাংলা", "অরুণ", "আমি"].slice(0, 3),
+        });
+      }
+    }
+    return {
+      total_tokens: matches.length,
+      misspelled,
+    };
+  }
+  return invoke<SpellCheckReport>("check_spelling", { text });
+}
+
+export async function getDiagnosticInfo(): Promise<DiagnosticInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      version: "0.1.0",
+      platform: "windows",
+      config_path: "%APPDATA%\\arun\\config.toml",
+      learning_db_path: "%LOCALAPPDATA%\\arun\\learning.db",
+      personal_dict_path: "%LOCALAPPDATA%\\arun\\personal_dict.txt",
+      layouts_dir: "%APPDATA%\\arun\\layouts",
+      models_dir: "%LOCALAPPDATA%\\arun\\models",
+      dictionary_word_count: 148200,
+    };
+  }
+  return invoke<DiagnosticInfo>("get_diagnostic_info");
 }

@@ -947,3 +947,347 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
     );
   });
 });
+
+
+describe("ARUN Phase 6 Complete Settings Studio (All 11 Sections)", () => {
+  beforeEach(() => {
+    resetPreviewStoreForTests();
+    vi.clearAllMocks();
+    window.history.replaceState({}, "", "/");
+    delete (window as Window & { __TAURI_INTERNALS__?: unknown })
+      .__TAURI_INTERNALS__;
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState({}, "", "/");
+    delete (window as Window & { __TAURI_INTERNALS__?: unknown })
+      .__TAURI_INTERNALS__;
+  });
+
+  it("removes all Phase 6 badges from SidebarNav and renders real controls across all 11 tabs", async () => {
+    render(<App />);
+    await screen.findByText("System Readiness");
+
+    const nav = screen.getByRole("navigation");
+    expect(within(nav).queryByText("Phase 6")).not.toBeInTheDocument();
+
+    const sections: Array<{ label: RegExp; testId: string }> = [
+      { label: /General/i, testId: "general-settings-view" },
+      { label: /Phonetic Typing/i, testId: "phonetic-settings-view" },
+      { label: /Keyboard Layouts/i, testId: "layouts-settings-view" },
+      { label: /Next-Word Prediction/i, testId: "prediction-settings-view" },
+      { label: /Voice Typing/i, testId: "voice-settings-view" },
+      { label: /Appearance Studio/i, testId: "appearance-settings-view" },
+      { label: /Shortcuts/i, testId: "shortcuts-settings-view" },
+      { label: /Dictionary/i, testId: "dictionary-view" },
+      { label: /Tools/i, testId: "tools-view" },
+      { label: /About ARUN/i, testId: "about-view" },
+    ];
+
+    for (const section of sections) {
+      fireEvent.click(within(nav).getByRole("button", { name: section.label }));
+      expect(await screen.findByTestId(section.testId)).toBeInTheDocument();
+      expect(
+        screen.queryByText(/Scheduled for Phase 6/i),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  it("configures General settings and toggles overlays in preview mode", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /General/i }));
+
+    expect(
+      await screen.findByTestId("general-settings-view"),
+    ).toBeInTheDocument();
+
+    const startSwitch = screen.getByRole("switch", {
+      name: /Start ARUN with Windows/i,
+    });
+    expect(startSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(startSwitch);
+    await waitFor(() => {
+      expect(startSwitch).toHaveAttribute("aria-checked", "true");
+    });
+
+    const trayRadio = screen.getByRole("radio", { name: /System Tray Only/i });
+    fireEvent.click(trayRadio);
+    await waitFor(() => {
+      expect(trayRadio).toHaveAttribute("aria-checked", "true");
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Show Floating Top Bar/i }),
+    );
+    expect(
+      await screen.findByTestId("general-overlay-notice"),
+    ).toHaveTextContent("Floating Top Bar shown.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Bottom Center" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("general-overlay-notice")).toHaveTextContent(
+        "docked to bottom-center",
+      );
+    });
+  });
+
+  it("updates Phonetic options and previews live candidates in Live Phonetic Tester", async () => {
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Phonetic Typing/i }),
+    );
+
+    expect(
+      await screen.findByTestId("phonetic-settings-view"),
+    ).toBeInTheDocument();
+
+    const testerResults = screen.getByTestId("phonetic-tester-results");
+    await waitFor(() => {
+      expect(testerResults).toHaveTextContent("আমি");
+    });
+
+    const testerInput = screen.getByLabelText("Romanized Bangla Input");
+    fireEvent.change(testerInput, { target: { value: "bangladesh" } });
+    await waitFor(() => {
+      expect(testerResults).toHaveTextContent("বাংলাদেশ");
+    });
+
+    const smartQuotesSwitch = screen.getByRole("switch", {
+      name: /Smart Typographic Quotes/i,
+    });
+    fireEvent.click(smartQuotesSwitch);
+    await waitFor(() => {
+      expect(smartQuotesSwitch).toHaveAttribute("aria-checked", "true");
+    });
+  });
+
+  it("browses Keyboard Layouts, previews modifier layers, and imports .avrolayout XML", async () => {
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Keyboard Layouts/i }),
+    );
+
+    expect(
+      await screen.findByTestId("layouts-settings-view"),
+    ).toBeInTheDocument();
+
+    // Activate Probhat and check keymap preview
+    const probhatCard = await screen.findByTestId("layout-card-probhat");
+    fireEvent.click(
+      within(probhatCard).getByRole("button", { name: "Activate" }),
+    );
+    const keymapPreview = screen.getByTestId("layout-keymap-preview");
+    await waitFor(() => {
+      expect(keymapPreview).toHaveTextContent("া");
+    });
+
+    // Switch preview layer to Shift -> অ
+    fireEvent.click(screen.getByRole("radio", { name: "Shift" }));
+    expect(keymapPreview).toHaveTextContent("অ");
+
+    // Import custom .avrolayout XML
+    const xmlInput = screen.getByLabelText("Paste .avrolayout XML content");
+    fireEvent.change(xmlInput, {
+      target: {
+        value: `<Layout>
+          <AvroKeyboardVersion>5</AvroKeyboardVersion>
+          <LayoutName>Sunrise Custom</LayoutName>
+          <LayoutVersion>1.0</LayoutVersion>
+          <DeveloperName>Tester</DeveloperName>
+          <KeyData><Key_A_Normal>অ</Key_A_Normal></KeyData>
+        </Layout>`,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Import Layout XML/i }));
+
+    expect(await screen.findByTestId("layout-import-status")).toHaveTextContent(
+      'Imported layout "Sunrise Custom"',
+    );
+    expect(
+      screen.getByTestId("layout-card-custom_layout"),
+    ).toBeInTheDocument();
+  });
+
+  it("configures Appearance Studio controls, updates CSS root attributes, and restores defaults", async () => {
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Appearance Studio/i }),
+    );
+
+    expect(
+      await screen.findByTestId("appearance-settings-view"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.mode).toBe("dark");
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Accent Bengal Emerald" }),
+    );
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--arun-accent"),
+      ).toBe("#10B981");
+    });
+
+    const reducedMotionSwitch = screen.getByRole("switch", {
+      name: /Reduced Motion/i,
+    });
+    fireEvent.click(reducedMotionSwitch);
+    await waitFor(() => {
+      expect(document.documentElement.dataset.reducedMotion).toBe("true");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Restore Defaults/i }));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.mode).toBe("system");
+      expect(document.documentElement.dataset.reducedMotion).toBe("false");
+    });
+  });
+
+  it("validates Shortcuts via validate_hotkey, detects duplicates, and persists canonical bindings", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Shortcuts/i }));
+
+    expect(
+      await screen.findByTestId("shortcuts-settings-view"),
+    ).toBeInTheDocument();
+
+    const langInput = screen.getByLabelText("Toggle Bangla / English");
+    const oskInput = screen.getByLabelText("Toggle On-Screen Keyboard");
+
+    // Trigger duplicate error
+    fireEvent.change(oskInput, { target: { value: "f12" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Shortcuts/i }));
+
+    expect(
+      await screen.findByTestId("shortcut-error-on_screen_keyboard"),
+    ).toHaveTextContent(/Duplicate shortcut/i);
+
+    // Fix duplicate with lowercase canonicalizable binding
+    fireEvent.change(langInput, { target: { value: "ctrl+alt+b" } });
+    fireEvent.change(oskInput, { target: { value: "ctrl+shift+k" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Shortcuts/i }));
+
+    await waitFor(() => {
+      expect(langInput).toHaveValue("Ctrl+Alt+B");
+      expect(oskInput).toHaveValue("Ctrl+Shift+K");
+    });
+  });
+
+  it("manages AutoCorrect entries and Personal Bangla words in DictionaryView", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Dictionary/i }));
+
+    expect(await screen.findByTestId("dictionary-view")).toBeInTheDocument();
+
+    // Add AutoCorrect entry
+    fireEvent.change(screen.getByLabelText("AutoCorrect key"), {
+      target: { value: "kobita" },
+    });
+    fireEvent.change(screen.getByLabelText("AutoCorrect replacement"), {
+      target: { value: "কবিতা" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const acList = screen.getByTestId("autocorrect-list");
+    await waitFor(() => {
+      expect(acList).toHaveTextContent("kobita");
+      expect(acList).toHaveTextContent("কবিতা");
+    });
+
+    // Search AutoCorrect
+    fireEvent.change(screen.getByLabelText("Search AutoCorrect entries"), {
+      target: { value: "kobita" },
+    });
+    await waitFor(() => {
+      expect(acList).toHaveTextContent("kobita");
+    });
+
+    // Delete AutoCorrect entry
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete autocorrect kobita" }),
+    );
+    await waitFor(() => {
+      expect(acList).not.toHaveTextContent("kobita");
+    });
+
+    // Add & Remove Personal Word
+    fireEvent.change(screen.getByLabelText("Personal Bangla word"), {
+      target: { value: "রবীন্দ্রনাথ" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Add Word/i }));
+
+    const personalList = screen.getByTestId("personal-words-list");
+    await waitFor(() => {
+      expect(personalList).toHaveTextContent("রবীন্দ্রনাথ");
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove রবীন্দ্রনাথ" }),
+    );
+    await waitFor(() => {
+      expect(personalList).not.toHaveTextContent("রবীন্দ্রনাথ");
+    });
+  });
+
+  it("converts Unicode <-> Bijoy and checks Bangla spelling with suggestions & Add to Dictionary in ToolsView", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Tools/i }));
+
+    expect(await screen.findByTestId("tools-view")).toBeInTheDocument();
+
+    // Unicode -> Bijoy conversion
+    fireEvent.click(screen.getByRole("button", { name: /Convert Now/i }));
+    const outputBox = screen.getByLabelText("Bijoy ANSI Output");
+    await waitFor(() => {
+      expect(outputBox).toHaveValue("Avwg evsjvq Mvb MvB");
+    });
+
+    // Swap back to Bijoy -> Unicode
+    fireEvent.click(screen.getByRole("button", { name: /Swap/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("converter-direction-label")).toHaveTextContent(
+        "Bijoy ANSI → Unicode",
+      );
+      expect(screen.getByLabelText("Unicode Bangla Output")).toHaveValue(
+        "আমি বাংলায় গান গাই",
+      );
+    });
+
+    // Spell check -> detects misspelled বাংলদেশ
+    fireEvent.click(screen.getByRole("button", { name: /Check Spelling/i }));
+    const misspelledCard = await screen.findByTestId(
+      "misspelled-token-বাংলদেশ",
+    );
+    expect(misspelledCard).toBeInTheDocument();
+
+    // Add misspelled word to personal dictionary -> re-checks & clears error
+    fireEvent.click(
+      within(misspelledCard).getByRole("button", {
+        name: /Add to Personal Dictionary/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("spell-check-report")).toHaveTextContent(
+        "No spelling issues found",
+      );
+    });
+  });
+
+  it("renders About ARUN with diagnostics, shortcuts cheat sheet, and MPL 2.0 / OFL 1.0 attribution", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /About ARUN/i }));
+
+    const aboutView = await screen.findByTestId("about-view");
+    expect(aboutView).toHaveTextContent("Bangla Typing, Reimagined");
+    expect(await screen.findByTestId("about-diagnostics")).toHaveTextContent(
+      "config.toml",
+    );
+    expect(aboutView).toHaveTextContent("MPL 2.0");
+    expect(aboutView).toHaveTextContent("OFL 1.0");
+  });
+});

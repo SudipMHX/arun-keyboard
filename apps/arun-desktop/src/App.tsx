@@ -1,18 +1,31 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { AboutView } from "./components/AboutView";
+import { AppearanceSettingsView } from "./components/AppearanceSettingsView";
 import { CandidatePopup } from "./components/CandidatePopup";
+import { DictionaryView } from "./components/DictionaryView";
+import { FloatingTopBar } from "./components/FloatingTopBar";
+import { GeneralSettingsView } from "./components/GeneralSettingsView";
+import { LayoutsSettingsView } from "./components/LayoutsSettingsView";
+import { OnScreenKeyboard } from "./components/OnScreenKeyboard";
+import { PhoneticSettingsView } from "./components/PhoneticSettingsView";
 import { PredictionSettingsView } from "./components/PredictionSettingsView";
 import { QuickSettingsCard } from "./components/QuickSettingsCard";
 import { ReadinessGrid } from "./components/ReadinessGrid";
+import { ShortcutsSettingsView } from "./components/ShortcutsSettingsView";
 import { SidebarNav } from "./components/SidebarNav";
 import { StudioHeader } from "./components/StudioHeader";
+import { ToolsView } from "./components/ToolsView";
 import { VoicePill } from "./components/VoicePill";
 import { VoiceSettingsView } from "./components/VoiceSettingsView";
 import {
   applyDocumentAppearance,
   isCandidateWindow,
+  isOskWindow,
+  isTopBarWindow,
   isVoiceWindow,
 } from "./lib/appearance";
+import { PREVIEW_BUILTIN_LAYOUTS } from "./lib/keyboardLayout";
 import {
   clearLearnedHistory,
   getAppInfo,
@@ -21,6 +34,7 @@ import {
   getPredictionStats,
   getTypingStatus,
   isTauriRuntime,
+  listLayouts,
   resetConfig,
   setInputMode,
   setLearningPaused,
@@ -29,7 +43,9 @@ import {
   subscribeHookEnvironmentChanged,
   subscribeTypingStatusChanged,
   subscribeVoiceStatusChanged,
+  toggleOsk,
   toggleOutputEncoding,
+  toggleTopbar,
   toggleTypingLanguage,
   updateConfig,
 } from "./lib/tauri";
@@ -40,6 +56,7 @@ import {
   createDefaultPredictionStats,
   type HookEnvironmentStatus,
   type InputMethodMode,
+  type LayoutSummary,
   type PredictionStats,
   type StudioSectionId,
   type TypingPreviewMode,
@@ -50,52 +67,6 @@ interface FeedbackBanner {
   kind: "success" | "error";
   message: string;
 }
-
-const SECTION_DESCRIPTIONS: Record<
-  Exclude<StudioSectionId, "dashboard" | "prediction" | "voice">,
-  { title: string; summary: string }
-> = {
-  general: {
-    title: "General",
-    summary:
-      "Startup behavior, Windows launch preference, system tray docking, and update checks will be configured here in Phase 6.",
-  },
-  phonetic: {
-    title: "Phonetic Typing",
-    summary:
-      "Full Avro-compatible phonetic preferences, candidate ranking mode, smart quotes, and Jo+Nukta rules will live here in Phase 6.",
-  },
-  layouts: {
-    title: "Keyboard Layouts",
-    summary:
-      "Interactive layout browser, .avrolayout importer, and modern/old-style Kar ordering controls will be wired here in Phase 6.",
-  },
-  appearance: {
-    title: "Appearance Studio",
-    summary:
-      "All 13 design languages, per-window overrides, blur/radius sliders, and theme presets will be unlocked in Phase 6.1.",
-  },
-  shortcuts: {
-    title: "Shortcuts",
-    summary:
-      "Customizable global hotkeys for Bangla/English switching, encoding toggle, voice pill, and on-screen keyboard.",
-  },
-  dictionary: {
-    title: "Dictionary",
-    summary:
-      "Unified AutoCorrect editor, personal dictionary manager, and conflict resolution workspace.",
-  },
-  tools: {
-    title: "Tools",
-    summary:
-      "Integrated Unicode <-> Bijoy converter and Bangla spell checker utilities.",
-  },
-  about: {
-    title: "About ARUN",
-    summary:
-      "Version details, open-source MPL 2.0 attribution, and diagnostic log location.",
-  },
-};
 
 function MainStudioApp() {
   const [activeSection, setActiveSection] =
@@ -116,6 +87,9 @@ function MainStudioApp() {
     output_encoding: "Unicode",
     voice_state: "Idle",
   });
+  const [layouts, setLayouts] = useState<LayoutSummary[]>(
+    PREVIEW_BUILTIN_LAYOUTS,
+  );
   const [hookStatus, setHookStatus] = useState<HookEnvironmentStatus>({
     hook_installed: false,
     target_elevated: false,
@@ -143,12 +117,14 @@ function MainStudioApp() {
           loadedStatus,
           loadedHookStatus,
           loadedPredictionStats,
+          loadedLayouts,
         ] = await Promise.all([
           getAppInfo(),
           getConfig(),
           getTypingStatus(),
           getHookStatus(),
           getPredictionStats(),
+          listLayouts().catch(() => PREVIEW_BUILTIN_LAYOUTS),
         ]);
 
         if (!active) return;
@@ -157,6 +133,9 @@ function MainStudioApp() {
         setTypingStatus(loadedStatus);
         setHookStatus(loadedHookStatus);
         setPredictionStats(loadedPredictionStats);
+        if (Array.isArray(loadedLayouts) && loadedLayouts.length > 0) {
+          setLayouts(loadedLayouts);
+        }
         applyDocumentAppearance(loadedConfig);
 
         const [unlistenConfig, unlistenStatus, unlistenHook, unlistenVoice] =
@@ -451,6 +430,46 @@ function MainStudioApp() {
     }
   }
 
+  async function handleToggleTopbar() {
+    try {
+      const visible = await toggleTopbar();
+      setFeedback({
+        kind: "success",
+        message: visible
+          ? "Floating Top Bar shown."
+          : "Floating Top Bar hidden.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to toggle Floating Top Bar.",
+      });
+    }
+  }
+
+  async function handleToggleOsk() {
+    try {
+      const visible = await toggleOsk();
+      setFeedback({
+        kind: "success",
+        message: visible
+          ? "On-Screen Keyboard shown."
+          : "On-Screen Keyboard hidden.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to toggle On-Screen Keyboard.",
+      });
+    }
+  }
+
   return (
     <div className="mx-auto flex h-full max-w-6xl gap-4 p-4">
       <SidebarNav
@@ -462,6 +481,7 @@ function MainStudioApp() {
         <StudioHeader
           appInfo={appInfo}
           typingStatus={typingStatus}
+          layouts={layouts}
           isTauriHost={tauriHost}
           isUpdating={isUpdating || isLoading}
           onToggleLanguage={() => void handleToggleLanguage()}
@@ -524,8 +544,36 @@ function MainStudioApp() {
               }
               onClearLearnedHistory={() => void handleClearLearnedHistory()}
               onOpenPredictionSettings={() => setActiveSection("prediction")}
+              onToggleTopbar={() => void handleToggleTopbar()}
+              onToggleOsk={() => void handleToggleOsk()}
             />
           </>
+        ) : activeSection === "general" ? (
+          <GeneralSettingsView
+            config={config}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+          />
+        ) : activeSection === "phonetic" ? (
+          <PhoneticSettingsView
+            config={config}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+          />
+        ) : activeSection === "layouts" ? (
+          <LayoutsSettingsView
+            config={config}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+            onChangeInputMode={(mode) => void handleChangeInputMode(mode)}
+            onLayoutsChanged={setLayouts}
+          />
         ) : activeSection === "prediction" ? (
           <PredictionSettingsView
             config={config}
@@ -547,30 +595,29 @@ function MainStudioApp() {
               void handleUpdateConfig(next, label)
             }
           />
+        ) : activeSection === "appearance" ? (
+          <AppearanceSettingsView
+            config={config}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+            onResetConfig={() => void handleResetConfig()}
+          />
+        ) : activeSection === "shortcuts" ? (
+          <ShortcutsSettingsView
+            config={config}
+            isSaving={isUpdating}
+            onUpdateConfig={(next, label) =>
+              void handleUpdateConfig(next, label)
+            }
+          />
+        ) : activeSection === "dictionary" ? (
+          <DictionaryView />
+        ) : activeSection === "tools" ? (
+          <ToolsView />
         ) : (
-          <section className="arun-glass flex flex-1 flex-col justify-between rounded-2xl p-6">
-            <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--arun-accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--arun-accent)]">
-                <Sparkles className="h-3.5 w-3.5" />
-                Scheduled for Phase 6
-              </div>
-              <h2 className="mt-3 text-lg font-bold text-[var(--arun-text-primary)]">
-                {SECTION_DESCRIPTIONS[activeSection].title}
-              </h2>
-              <p className="mt-1.5 max-w-xl text-sm text-[var(--arun-text-secondary)]">
-                {SECTION_DESCRIPTIONS[activeSection].summary}
-              </p>
-            </div>
-            <div className="mt-6">
-              <button
-                type="button"
-                onClick={() => setActiveSection("dashboard")}
-                className="arun-accent-pill rounded-xl px-4 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)]"
-              >
-                Return to Dashboard
-              </button>
-            </div>
-          </section>
+          <AboutView appInfo={appInfo} config={config} />
         )}
       </main>
     </div>
@@ -583,6 +630,12 @@ export function App() {
   }
   if (isVoiceWindow()) {
     return <VoicePill />;
+  }
+  if (isTopBarWindow()) {
+    return <FloatingTopBar />;
+  }
+  if (isOskWindow()) {
+    return <OnScreenKeyboard />;
   }
   return <MainStudioApp />;
 }

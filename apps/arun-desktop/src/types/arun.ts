@@ -208,6 +208,135 @@ export interface ShortcutsConfig {
   on_screen_keyboard: string;
 }
 
+export type TopBarDock =
+  | "top-center"
+  | "top-left"
+  | "top-right"
+  | "bottom-center";
+
+export type KeyCode =
+  | "Oem3"
+  | "Digit1"
+  | "Digit2"
+  | "Digit3"
+  | "Digit4"
+  | "Digit5"
+  | "Digit6"
+  | "Digit7"
+  | "Digit8"
+  | "Digit9"
+  | "Digit0"
+  | "Minus"
+  | "Plus"
+  | "Q"
+  | "W"
+  | "E"
+  | "R"
+  | "T"
+  | "Y"
+  | "U"
+  | "I"
+  | "O"
+  | "P"
+  | "Oem4"
+  | "Oem6"
+  | "Oem5"
+  | "A"
+  | "S"
+  | "D"
+  | "F"
+  | "G"
+  | "H"
+  | "J"
+  | "K"
+  | "L"
+  | "Oem1"
+  | "Oem7"
+  | "Z"
+  | "X"
+  | "C"
+  | "V"
+  | "B"
+  | "N"
+  | "M"
+  | "Comma"
+  | "Period"
+  | "Oem2"
+  | "Num0"
+  | "Num1"
+  | "Num2"
+  | "Num3"
+  | "Num4"
+  | "Num5"
+  | "Num6"
+  | "Num7"
+  | "Num8"
+  | "Num9"
+  | "NumAdd"
+  | "NumDecimal"
+  | "NumDivide"
+  | "NumMultiply"
+  | "NumSubtract";
+
+export interface KeySlot {
+  normal: string | null;
+  shift: string | null;
+  alt_gr: string | null;
+  shift_alt_gr: string | null;
+}
+
+export interface LayoutMetadata {
+  name: string;
+  version: string;
+  developer: string;
+  comment: string;
+  avro_version: number;
+}
+
+export interface LayoutSummary {
+  id: string;
+  name: string;
+  version: string;
+  developer: string;
+  comment: string;
+  is_builtin: boolean;
+  is_phonetic: boolean;
+}
+
+export interface LayoutDefinition {
+  id: string;
+  metadata: LayoutMetadata;
+  keys: Partial<Record<KeyCode, KeySlot>>;
+}
+
+export interface AutoCorrectEntry {
+  key: string;
+  replacement: string;
+}
+
+export interface MisspelledToken {
+  word: string;
+  start_char: number;
+  end_char: number;
+  suggestions: string[];
+}
+
+export interface SpellCheckReport {
+  total_tokens: number;
+  misspelled: MisspelledToken[];
+}
+
+export interface DiagnosticInfo {
+  version: string;
+  platform: string;
+  config_path: string;
+  learning_db_path: string | null;
+  personal_dict_path: string | null;
+  layouts_dir: string;
+  models_dir: string;
+  dictionary_word_count: number;
+}
+
 export interface ArunConfig {
   general: GeneralConfig;
   phonetic: PhoneticConfig;
@@ -238,6 +367,9 @@ export function formatInputModeLabel(mode: InputMethodMode): string {
   const id = mode.FixedLayout.id;
   if (id === "probhat") return "Probhat";
   if (id === "national") return "National (Jatiya)";
+  if (id === "munir_optima") return "Munir Optima";
+  if (id === "avro_easy") return "Avro Easy";
+  if (id === "bornona") return "Bornona";
   return id;
 }
 
