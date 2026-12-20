@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./themes.css";
 
 @layer base {
   html,
@@ -30,20 +31,20 @@
 
 .arun-glass {
   background-color: var(--arun-bg-surface);
-  border: 1px solid var(--arun-border);
-  box-shadow: var(--arun-shadow), inset 0 1px 0 var(--arun-highlight);
+  border: var(--arun-border-width, 1px) solid var(--arun-border);
+  box-shadow: var(--arun-shadow), var(--arun-glass-highlight, inset 0 1px 0 var(--arun-highlight));
   backdrop-filter: blur(var(--arun-blur));
   -webkit-backdrop-filter: blur(var(--arun-blur));
   transition:
-    background-color var(--arun-motion-normal) ease,
-    border-color var(--arun-motion-fast) ease,
-    box-shadow var(--arun-motion-normal) ease;
+    background-color var(--arun-motion-normal) var(--arun-motion-curve, ease),
+    border-color var(--arun-motion-fast) var(--arun-motion-curve, ease),
+    box-shadow var(--arun-motion-normal) var(--arun-motion-curve, ease);
 }
 
 .arun-accent-pill {
   background: var(--arun-accent-gradient);
-  color: #ffffff;
-  box-shadow: 0 6px 18px -6px rgba(255, 107, 53, 0.55);
+  color: var(--arun-pill-text, #ffffff);
+  box-shadow: var(--arun-pill-shadow, 0 6px 18px -6px rgba(255, 107, 53, 0.55));
 }
 
 /* Transparent WebView2 surface for floating overlay windows */
@@ -71,8 +72,8 @@
 .arun-topbar-surface,
 .arun-osk-surface {
   background-color: var(--arun-popup-bg);
-  border: 1px solid var(--arun-border-strong);
-  box-shadow: var(--arun-popup-shadow), inset 0 1px 0 var(--arun-highlight);
+  border: var(--arun-border-width, 1px) solid var(--arun-border-strong);
+  box-shadow: var(--arun-popup-shadow), var(--arun-glass-highlight, inset 0 1px 0 var(--arun-highlight));
 }
 
 :root[data-reduced-motion="true"] *,

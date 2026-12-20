@@ -1,9 +1,11 @@
-/* ARUN Sunrise Glass (liquid-glass) Design Tokens */
+/* ARUN Sunrise Glass (liquid-glass) Base Design Tokens */
 :root {
   --arun-accent: #ff6b35;
   --arun-accent-2: #f59e0b;
   --arun-accent-soft: rgba(255, 107, 53, 0.14);
   --arun-accent-gradient: linear-gradient(135deg, #ff6b35 0%, #f59e0b 100%);
+  --arun-pill-text: #ffffff;
+  --arun-pill-shadow: 0 6px 18px -6px rgba(255, 107, 53, 0.55);
 
   --arun-font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   --arun-font-bangla: "Kalpurush", "Noto Sans Bengali", "Nirmala UI", "Vrinda", sans-serif;
@@ -13,8 +15,11 @@
   --arun-radius-md: 12px;
   --arun-radius-lg: 16px;
   --arun-blur: 14px;
+  --arun-border-width: 1px;
+  --arun-surface-opacity: 0.86;
   --arun-motion-fast: 140ms;
   --arun-motion-normal: 220ms;
+  --arun-motion-curve: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Warm Ivory light palette (default) */
   --arun-bg-canvas: #fffbf7;
@@ -32,6 +37,7 @@
   --arun-border: rgba(120, 113, 108, 0.18);
   --arun-border-strong: rgba(255, 107, 53, 0.35);
   --arun-highlight: rgba(255, 255, 255, 0.85);
+  --arun-glass-highlight: inset 0 1px 0 var(--arun-highlight);
   --arun-shadow: 0 10px 30px -12px rgba(28, 25, 23, 0.14), 0 2px 6px -1px rgba(28, 25, 23, 0.06);
 
   --arun-status-ok: #15803d;
@@ -106,24 +112,4 @@
   --arun-ambient-glow:
     radial-gradient(640px 320px at 12% -6%, rgba(255, 107, 53, 0.16), transparent 70%),
     radial-gradient(520px 280px at 92% 4%, rgba(245, 158, 11, 0.12), transparent 72%);
-}
-
-:root[data-low-perf="true"],
-:root[data-no-transparency="true"] {
-  --arun-blur: 0px;
-  --arun-bg-surface: var(--arun-bg-solid);
-  --arun-popup-bg: var(--arun-bg-solid);
-  --arun-ambient-glow: none;
-}
-
-:root[data-reduced-motion="true"] {
-  --arun-motion-fast: 0ms;
-  --arun-motion-normal: 0ms;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --arun-motion-fast: 0ms;
-    --arun-motion-normal: 0ms;
-  }
 }

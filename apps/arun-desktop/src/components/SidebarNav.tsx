@@ -12,6 +12,7 @@ import {
   Sparkles,
   Wrench,
 } from "lucide-react";
+import { getThemeDisplayName } from "../themes/registry";
 import type { StudioSectionId } from "../types/arun";
 
 interface StudioNavItem {
@@ -38,9 +39,15 @@ const STUDIO_SECTIONS: StudioNavItem[] = [
 interface SidebarNavProps {
   activeSection: StudioSectionId;
   onSelectSection: (section: StudioSectionId) => void;
+  activeThemeId?: string;
 }
 
-export function SidebarNav({ activeSection, onSelectSection }: SidebarNavProps) {
+export function SidebarNav({
+  activeSection,
+  onSelectSection,
+  activeThemeId = "liquid-glass",
+}: SidebarNavProps) {
+  const activeThemeName = getThemeDisplayName(activeThemeId);
   return (
     <aside
       aria-label="Settings Studio Navigation"
@@ -84,8 +91,11 @@ export function SidebarNav({ activeSection, onSelectSection }: SidebarNavProps) 
       </nav>
 
       <div className="mt-3 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-3 py-2.5 text-xs text-[var(--arun-text-muted)]">
-        <p className="font-semibold text-[var(--arun-text-secondary)]">
-          Theme: Sunrise Glass
+        <p
+          data-testid="sidebar-active-theme"
+          className="font-semibold text-[var(--arun-text-secondary)]"
+        >
+          Theme: {activeThemeName}
         </p>
         <p className="mt-0.5">অরুণ : ARUN Desktop</p>
       </div>

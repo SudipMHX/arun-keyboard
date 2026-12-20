@@ -162,7 +162,7 @@ export function VoicePill() {
         if (!active) return;
         setPillState(initialStatus);
         setConfig(initialConfig);
-        applyDocumentAppearance(initialConfig);
+        applyDocumentAppearance(initialConfig, "Voice");
 
         const [unlistenStatus, unlistenEvent, unlistenConfig] =
           await Promise.all([
@@ -177,7 +177,7 @@ export function VoicePill() {
             subscribeConfigUpdated((nextConfig) => {
               if (!active) return;
               setConfig(nextConfig);
-              applyDocumentAppearance(nextConfig);
+              applyDocumentAppearance(nextConfig, "Voice");
             }),
           ]);
 

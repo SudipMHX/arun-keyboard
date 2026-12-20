@@ -78,7 +78,7 @@ export function OnScreenKeyboard() {
         if (layoutList.length > 0) {
           setLayouts(layoutList);
         }
-        applyDocumentAppearance(config);
+        applyDocumentAppearance(config, "OnScreenKeyboard");
 
         const [unlistenStatus, unlistenConfig] = await Promise.all([
           subscribeTypingStatusChanged((nextStatus) => {
@@ -87,7 +87,7 @@ export function OnScreenKeyboard() {
           }),
           subscribeConfigUpdated((nextConfig) => {
             if (!active) return;
-            applyDocumentAppearance(nextConfig);
+            applyDocumentAppearance(nextConfig, "OnScreenKeyboard");
           }),
         ]);
 

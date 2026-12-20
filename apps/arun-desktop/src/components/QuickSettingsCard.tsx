@@ -1,4 +1,5 @@
 import { Database, Keyboard, PanelTop, RotateCcw, Sliders, Trash2 } from "lucide-react";
+import { getThemeDisplayName } from "../themes/registry";
 import {
   type ArunConfig,
   type ColorMode,
@@ -302,7 +303,7 @@ export function QuickSettingsCard({
               Appearance Color Mode
             </span>
             <p className="text-xs text-[var(--arun-text-muted)]">
-              Switch Sunrise Glass between System, Light, or Dark
+              Switch {getThemeDisplayName(config.appearance.active_theme)} between System, Light, or Dark
             </p>
           </div>
           <div
