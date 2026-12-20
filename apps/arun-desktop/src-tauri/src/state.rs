@@ -726,7 +726,7 @@ impl AppState {
         self.hook.shutdown();
     }
 
-    fn sync_live_filter(&self, config: &ArunConfig, status: &TypingStatus) {
+    pub(crate) fn sync_live_filter(&self, config: &ArunConfig, status: &TypingStatus) {
         if let Some(runtime) = self
             .live_runtime
             .lock()

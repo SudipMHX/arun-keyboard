@@ -529,6 +529,7 @@ pub fn submit_voice_transcript(
             .candidate_state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = popup.clone();
+        state.sync_live_filter(&state.get_config(), &state.get_typing_status());
         if let Some(app_handle) = app {
             let _ = app_handle.emit(EVENT_CANDIDATES_UPDATED, popup);
         }
