@@ -4,7 +4,7 @@ use arun_core::{ArunConfig, InputMethodMode, TypingPreviewMode};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
-    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, TypingStatus,
+    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PredictionStats, TypingStatus,
     EVENT_CONFIG_UPDATED, EVENT_TYPING_STATUS_CHANGED,
 };
 use crate::tray::update_tray_tooltip;
@@ -125,4 +125,34 @@ pub fn dismiss_candidate(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub fn get_hook_status(state: State<'_, AppState>) -> HookEnvironmentStatus {
     state.get_hook_status()
+}
+
+/// Selects and commits next-word prediction `index` (+ trailing space).
+#[tauri::command]
+pub fn select_prediction(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+    state.select_prediction(index)
+}
+
+/// Clears all locally learned unigrams, bigrams, and trigrams and returns updated stats.
+#[tauri::command]
+pub fn clear_learned_history(state: State<'_, AppState>) -> Result<PredictionStats, String> {
+    state.clear_learned_history()
+}
+
+/// Returns aggregated local learning counts, predictor memory footprint, and settings.
+#[tauri::command]
+pub fn get_prediction_stats(state: State<'_, AppState>) -> Result<PredictionStats, String> {
+    state.get_prediction_stats()
+}
+
+/// Toggles `prediction.learning_paused`, persists config atomically, and broadcasts the update.
+#[tauri::command]
+pub fn set_learning_paused(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    paused: bool,
+) -> Result<ArunConfig, String> {
+    let updated = state.set_learning_paused(paused)?;
+    let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
+    Ok(updated)
 }

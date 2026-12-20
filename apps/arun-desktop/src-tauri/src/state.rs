@@ -13,7 +13,7 @@ use arun_layouts::{
     load_builtin_by_id, LayoutDefinition, LayoutEngine, LayoutMetadata, LayoutOptions, LayoutStyle,
 };
 use arun_phonetic::{PhoneticMode, PhoneticOptions, PhoneticSession};
-use arun_predict::LearningStore;
+use arun_predict::{LearningStore, NextWordPredictor};
 use arun_voice::VoiceController;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -64,6 +64,14 @@ pub struct TypingStatus {
     pub voice_state: VoiceState,
 }
 
+/// Presentation mode of the floating candidate/prediction popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PopupMode {
+    #[default]
+    Composition,
+    Prediction,
+}
+
 /// Live candidate popup payload emitted via `arun://candidates-updated` and `get_candidate_state`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CandidatePopupState {
@@ -71,9 +79,25 @@ pub struct CandidatePopupState {
     pub raw_input: String,
     pub selected_index: usize,
     pub candidates: Vec<CandidateItem>,
+    pub popup_mode: PopupMode,
+    pub predictions: Vec<CandidateItem>,
+    pub context_word: Option<String>,
     pub caret_available: bool,
     pub target_elevated: bool,
     pub target_process: Option<String>,
+}
+
+/// Aggregated local learning, memory footprint, and prediction settings snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PredictionStats {
+    pub word_count: u64,
+    pub bigram_count: u64,
+    pub trigram_count: u64,
+    pub memory_bytes: usize,
+    pub learning_paused: bool,
+    pub learn_locally: bool,
+    pub enabled: bool,
+    pub max_suggestions: usize,
 }
 
 /// Live Win32 hook & foreground target status emitted via `arun://hook-environment-changed`.
@@ -95,6 +119,7 @@ pub struct AppState {
     pub phonetic: Mutex<PhoneticSession>,
     pub layout_engine: Mutex<LayoutEngine>,
     pub learning_store: Mutex<LearningStore>,
+    pub predictor: Mutex<NextWordPredictor>,
     pub candidate_state: RwLock<CandidatePopupState>,
     pub hook_status: RwLock<HookEnvironmentStatus>,
     pub ime_composition: Mutex<ImeCompositionState>,
@@ -125,6 +150,18 @@ impl AppState {
         }
         .map_err(|e| e.to_string())?;
 
+        let mut predictor = NextWordPredictor::new();
+        if let Ok(user_words) = learning_store.all_user_words() {
+            let synced: Vec<(String, u32)> = user_words
+                .into_iter()
+                .map(|(word, freq)| (word, freq.min(u64::from(u32::MAX)) as u32))
+                .collect();
+            predictor.sync_user_words(&synced);
+        }
+        for word in phonetic.personal_dict().words() {
+            predictor.add_user_word(word);
+        }
+
         Ok(Self {
             config: RwLock::new(config),
             config_path,
@@ -134,6 +171,7 @@ impl AppState {
             phonetic: Mutex::new(phonetic),
             layout_engine: Mutex::new(layout_engine),
             learning_store: Mutex::new(learning_store),
+            predictor: Mutex::new(predictor),
             candidate_state: RwLock::new(CandidatePopupState::default()),
             hook_status: RwLock::new(HookEnvironmentStatus::default()),
             ime_composition: Mutex::new(ImeCompositionState::default()),
@@ -393,7 +431,22 @@ impl AppState {
             .phonetic
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let actions = ime.process_select_candidate(index, &mut phonetic, &status, &config)?;
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let predictor = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actions = ime.process_select_candidate(
+            index,
+            &mut phonetic,
+            &learning,
+            &status,
+            &config,
+            &predictor,
+        )?;
         for action in actions {
             if let ImeOutputAction::CandidatesChanged(popup) = action {
                 *self
@@ -403,6 +456,140 @@ impl AppState {
             }
         }
         Ok(())
+    }
+
+    /// Selects and commits prediction `index` via the live IME worker (if running) or locally in unit tests.
+    pub fn select_prediction(&self, index: usize) -> Result<(), String> {
+        let runtime_guard = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(runtime) = runtime_guard.as_ref() {
+            return runtime.select_prediction(index);
+        }
+        drop(runtime_guard);
+
+        let config = self.get_config();
+        let status = self.get_typing_status();
+        let mut ime = self
+            .ime_composition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut phonetic = self
+            .phonetic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut layout = self
+            .layout_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut predictor = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actions = ime.process_select_prediction(
+            index,
+            &mut phonetic,
+            &mut layout,
+            &learning,
+            &status,
+            &config,
+            &mut predictor,
+        )?;
+        for action in actions {
+            if let ImeOutputAction::CandidatesChanged(popup) = action {
+                *self
+                    .candidate_state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = popup;
+            }
+        }
+        Ok(())
+    }
+
+    /// Clears all learned unigrams, bigrams, and trigrams from SQLite and resets the in-memory predictor.
+    pub fn clear_learned_history(&self) -> Result<PredictionStats, String> {
+        let runtime_guard = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(runtime) = runtime_guard.as_ref() {
+            runtime.clear_learned_history()?;
+            drop(runtime_guard);
+            return self.get_prediction_stats();
+        }
+        drop(runtime_guard);
+
+        let status = self.get_typing_status();
+        {
+            let mut ime = self
+                .ime_composition
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let phonetic = self
+                .phonetic
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let learning = self
+                .learning_store
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut predictor = self
+                .predictor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            predictor
+                .clear_learned(&learning)
+                .map_err(|e| e.to_string())?;
+            let actions = ime.clear_learned_context(&phonetic, &status);
+            for action in actions {
+                if let ImeOutputAction::CandidatesChanged(popup) = action {
+                    *self
+                        .candidate_state
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = popup;
+                }
+            }
+        }
+
+        self.get_prediction_stats()
+    }
+
+    /// Returns current learned n-gram counts, predictor memory footprint, and privacy settings.
+    pub fn get_prediction_stats(&self) -> Result<PredictionStats, String> {
+        let learned = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .learned_stats()
+            .map_err(|e| e.to_string())?;
+        let mem = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .memory_usage_bytes();
+        let cfg = self.get_config();
+        Ok(PredictionStats {
+            word_count: learned.word_count,
+            bigram_count: learned.bigram_count,
+            trigram_count: learned.trigram_count,
+            memory_bytes: mem.total_bytes,
+            learning_paused: cfg.prediction.learning_paused,
+            learn_locally: cfg.prediction.learn_locally,
+            enabled: cfg.prediction.enabled,
+            max_suggestions: cfg.prediction.max_suggestions,
+        })
+    }
+
+    /// Updates `prediction.learning_paused` and persists the configuration atomically.
+    pub fn set_learning_paused(&self, paused: bool) -> Result<ArunConfig, String> {
+        let mut cfg = self.get_config();
+        cfg.prediction.learning_paused = paused;
+        self.update_config(cfg)
     }
 
     /// Commits the active candidate via the live IME worker (if running) or locally in unit tests.
@@ -434,8 +621,18 @@ impl AppState {
             .learning_store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let actions =
-            ime.process_commit_candidate(&mut phonetic, &mut layout, &learning, &status, &config);
+        let mut predictor = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actions = ime.process_commit_candidate(
+            &mut phonetic,
+            &mut layout,
+            &learning,
+            &status,
+            &config,
+            &mut predictor,
+        );
         for action in actions {
             if let ImeOutputAction::CandidatesChanged(popup) = action {
                 *self

@@ -54,6 +54,7 @@ pub struct HookFilterState {
     intercept_enabled: AtomicBool,
     is_composing: AtomicBool,
     preview_visible: AtomicBool,
+    prediction_count: AtomicU8,
     tab_browsing: AtomicBool,
     numpad_bangla: AtomicBool,
     pending_keys: AtomicUsize,
@@ -80,6 +81,7 @@ impl HookFilterState {
             intercept_enabled: AtomicBool::new(intercept_enabled),
             is_composing: AtomicBool::new(false),
             preview_visible: AtomicBool::new(false),
+            prediction_count: AtomicU8::new(0),
             tab_browsing: AtomicBool::new(tab_browsing),
             numpad_bangla: AtomicBool::new(numpad_bangla),
             pending_keys: AtomicUsize::new(0),
@@ -114,6 +116,14 @@ impl HookFilterState {
 
     pub fn preview_visible(&self) -> bool {
         self.preview_visible.load(Ordering::Acquire)
+    }
+
+    pub fn set_prediction_count(&self, count: u8) {
+        self.prediction_count.store(count.min(5), Ordering::Release);
+    }
+
+    pub fn prediction_count(&self) -> u8 {
+        self.prediction_count.load(Ordering::Acquire)
     }
 
     pub fn set_tab_browsing(&self, enabled: bool) {
@@ -245,7 +255,7 @@ impl HookFilterState {
             return HookFilterOutcome::PassThrough;
         }
 
-        let should_swallow = self.should_swallow_key_down(event.vk_code);
+        let should_swallow = self.should_swallow_event(event);
         if should_swallow {
             self.swallowed_vks[vk_idx].store(true, Ordering::Release);
             self.increment_pending_keys();
@@ -285,15 +295,42 @@ impl HookFilterState {
         None
     }
 
-    fn should_swallow_key_down(&self, vk_code: u32) -> bool {
-        if is_printable_bangla_vk(vk_code, self.numpad_bangla.load(Ordering::Acquire)) {
-            return true;
-        }
-
+    fn should_swallow_event(&self, event: &KeyEvent) -> bool {
+        let vk_code = event.vk_code;
         let composing = self.is_composing.load(Ordering::Acquire)
             || self.pending_keys.load(Ordering::Acquire) > 0;
         let preview = self.preview_visible.load(Ordering::Acquire);
         let tab_browse = self.tab_browsing.load(Ordering::Acquire);
+        let pred_count = self.prediction_count.load(Ordering::Acquire);
+
+        if !composing && pred_count > 0 {
+            if !event.shift
+                && !event.ctrl
+                && !event.alt
+                && !event.alt_gr
+                && (0x31..=0x35).contains(&vk_code)
+                && ((vk_code - 0x30) as u8) <= pred_count
+            {
+                return true;
+            }
+
+            if vk_code == u32::from(VK_UP.0)
+                || vk_code == u32::from(VK_DOWN.0)
+                || vk_code == u32::from(VK_LEFT.0)
+                || vk_code == u32::from(VK_RIGHT.0)
+                || vk_code == u32::from(VK_TAB.0)
+                || vk_code == u32::from(VK_RETURN.0)
+                || vk_code == u32::from(VK_ESCAPE.0)
+                || vk_code == u32::from(VK_BACK.0)
+                || vk_code == u32::from(VK_SPACE.0)
+            {
+                return true;
+            }
+        }
+
+        if is_printable_bangla_vk(vk_code, self.numpad_bangla.load(Ordering::Acquire)) {
+            return true;
+        }
 
         match vk_code {
             vk if vk == u32::from(VK_BACK.0)
@@ -696,7 +733,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             let ptr = ACTIVE_HOOK.load(Ordering::Acquire);
             if !ptr.is_null() {
                 let shared = &*ptr;
-                if shared.filter.is_composing() {
+                if shared.filter.is_composing() || shared.filter.prediction_count() > 0 {
                     let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                     let target = WindowFromPoint(info.pt);
                     let root = if !target.0.is_null() {
