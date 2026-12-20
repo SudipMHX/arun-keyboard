@@ -1,10 +1,11 @@
 //! Tauri 2 IPC commands exposed to the ARUN React frontend.
 
-use arun_core::{ArunConfig, InputMethodMode};
+use arun_core::{ArunConfig, InputMethodMode, TypingPreviewMode};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
-    AppInfo, AppState, TypingStatus, EVENT_CONFIG_UPDATED, EVENT_TYPING_STATUS_CHANGED,
+    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, TypingStatus,
+    EVENT_CONFIG_UPDATED, EVENT_TYPING_STATUS_CHANGED,
 };
 use crate::tray::update_tray_tooltip;
 
@@ -72,4 +73,56 @@ pub fn set_input_mode(
     let _ = app.emit(EVENT_TYPING_STATUS_CHANGED, &status);
     update_tray_tooltip(&app, &status);
     status
+}
+
+/// Toggles output character encoding (`Unicode` <-> `BijoyAnsi`) and emits status event.
+#[tauri::command]
+pub fn toggle_output_encoding(state: State<'_, AppState>, app: AppHandle) -> TypingStatus {
+    let status = state.toggle_output_encoding();
+    let _ = app.emit(EVENT_TYPING_STATUS_CHANGED, &status);
+    update_tray_tooltip(&app, &status);
+    status
+}
+
+/// Sets the active [`TypingPreviewMode`] (`ClassicPreview` or `LiveInline`) and emits status event.
+#[tauri::command]
+pub fn set_preview_mode(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    mode: TypingPreviewMode,
+) -> TypingStatus {
+    let status = state.set_preview_mode(mode);
+    let _ = app.emit(EVENT_TYPING_STATUS_CHANGED, &status);
+    update_tray_tooltip(&app, &status);
+    status
+}
+
+/// Returns the current candidate popup state snapshot.
+#[tauri::command]
+pub fn get_candidate_state(state: State<'_, AppState>) -> CandidatePopupState {
+    state.get_candidate_state()
+}
+
+/// Selects candidate `index` in the active phonetic composition and applies its live text delta.
+#[tauri::command]
+pub fn select_candidate(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+    state.select_candidate(index)
+}
+
+/// Commits the active phonetic candidate and hides the candidate popup.
+#[tauri::command]
+pub fn commit_candidate(state: State<'_, AppState>) -> Result<(), String> {
+    state.commit_candidate()
+}
+
+/// Dismisses/cancels the candidate popup and resets active composition.
+#[tauri::command]
+pub fn dismiss_candidate(state: State<'_, AppState>) -> Result<(), String> {
+    state.dismiss_candidate()
+}
+
+/// Returns the live hook and foreground target environment status.
+#[tauri::command]
+pub fn get_hook_status(state: State<'_, AppState>) -> HookEnvironmentStatus {
+    state.get_hook_status()
 }

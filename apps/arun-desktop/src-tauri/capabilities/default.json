@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal capabilities for ARUN main window",
-  "windows": ["main"],
+  "description": "Minimal capabilities for ARUN windows",
+  "windows": ["main", "candidate"],
   "permissions": [
     "core:default"
   ]
