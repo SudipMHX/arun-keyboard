@@ -5,21 +5,32 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use arun_core::{
-    ArunConfig, ConfigStore, InputMethodMode, OutputEncoding, TypingLanguage, TypingPreviewMode,
-    VoiceState,
+    ArunConfig, CandidateItem, ConfigStore, InputMethodMode, OutputEncoding, TypingLanguage,
+    TypingPreviewMode, VoiceState,
 };
 use arun_hook::{HookConfig, HookController};
-use arun_layouts::{LayoutDefinition, LayoutEngine, LayoutMetadata, LayoutStyle};
+use arun_layouts::{
+    load_builtin_by_id, LayoutDefinition, LayoutEngine, LayoutMetadata, LayoutOptions, LayoutStyle,
+};
 use arun_phonetic::{PhoneticMode, PhoneticOptions, PhoneticSession};
 use arun_predict::LearningStore;
 use arun_voice::VoiceController;
 use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+
+use crate::ime_worker::{start_live_runtime, ImeCompositionState, ImeOutputAction, LiveImeRuntime};
 
 /// Event emitted when `ArunConfig` is updated or reset.
 pub const EVENT_CONFIG_UPDATED: &str = "arun://config-updated";
 
 /// Event emitted when [`TypingStatus`] changes (language, input mode, preview, etc.).
 pub const EVENT_TYPING_STATUS_CHANGED: &str = "arun://typing-status-changed";
+
+/// Event emitted when candidate popup items, selection, or visibility change.
+pub const EVENT_CANDIDATES_UPDATED: &str = "arun://candidates-updated";
+
+/// Event emitted when foreground hook/elevation/caret environment metadata changes.
+pub const EVENT_HOOK_ENVIRONMENT_CHANGED: &str = "arun://hook-environment-changed";
 
 /// Static & readiness metadata returned by `get_app_info`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +64,27 @@ pub struct TypingStatus {
     pub voice_state: VoiceState,
 }
 
+/// Live candidate popup payload emitted via `arun://candidates-updated` and `get_candidate_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CandidatePopupState {
+    pub visible: bool,
+    pub raw_input: String,
+    pub selected_index: usize,
+    pub candidates: Vec<CandidateItem>,
+    pub caret_available: bool,
+    pub target_elevated: bool,
+    pub target_process: Option<String>,
+}
+
+/// Live Win32 hook & foreground target status emitted via `arun://hook-environment-changed`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HookEnvironmentStatus {
+    pub hook_installed: bool,
+    pub target_elevated: bool,
+    pub target_process: Option<String>,
+    pub caret_available: bool,
+}
+
 /// Shared desktop host state managed by Tauri 2.
 pub struct AppState {
     pub config: RwLock<ArunConfig>,
@@ -63,6 +95,10 @@ pub struct AppState {
     pub phonetic: Mutex<PhoneticSession>,
     pub layout_engine: Mutex<LayoutEngine>,
     pub learning_store: Mutex<LearningStore>,
+    pub candidate_state: RwLock<CandidatePopupState>,
+    pub hook_status: RwLock<HookEnvironmentStatus>,
+    pub ime_composition: Mutex<ImeCompositionState>,
+    live_runtime: Mutex<Option<LiveImeRuntime>>,
 }
 
 impl AppState {
@@ -98,6 +134,10 @@ impl AppState {
             phonetic: Mutex::new(phonetic),
             layout_engine: Mutex::new(layout_engine),
             learning_store: Mutex::new(learning_store),
+            candidate_state: RwLock::new(CandidatePopupState::default()),
+            hook_status: RwLock::new(HookEnvironmentStatus::default()),
+            ime_composition: Mutex::new(ImeCompositionState::default()),
+            live_runtime: Mutex::new(None),
         })
     }
 
@@ -178,6 +218,8 @@ impl AppState {
             *config_guard = new_config.clone();
         }
 
+        self.sync_live_filter(&new_config, &updated_status);
+
         tracing::info!("configuration updated and persisted");
         Ok(new_config)
     }
@@ -221,6 +263,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .reset();
+        self.sync_live_filter(&cfg, &updated_status);
 
         tracing::info!(language = ?updated_status.language, "typing language toggled");
         updated_status
@@ -252,13 +295,239 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .reset();
 
-        let mut status = self
-            .typing_status
-            .write()
+        let updated = {
+            let mut status = self
+                .typing_status
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            status.input_mode = mode;
+            status.clone()
+        };
+        self.hook.update_config(hook_config_from(&cfg, &updated));
+        self.sync_live_filter(&cfg, &updated);
+        tracing::info!(input_mode = ?updated.input_mode, "input mode updated");
+        updated
+    }
+
+    /// Toggles output character encoding (`Unicode` <-> `BijoyAnsi`).
+    pub fn toggle_output_encoding(&self) -> TypingStatus {
+        let updated = {
+            let mut status = self
+                .typing_status
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            status.output_encoding = match status.output_encoding {
+                OutputEncoding::Unicode => OutputEncoding::BijoyAnsi,
+                OutputEncoding::BijoyAnsi => OutputEncoding::Unicode,
+            };
+            status.clone()
+        };
+
+        let cfg = self.get_config();
+        self.hook.update_config(hook_config_from(&cfg, &updated));
+        self.sync_live_filter(&cfg, &updated);
+        tracing::info!(output_encoding = ?updated.output_encoding, "output encoding toggled");
+        updated
+    }
+
+    /// Sets [`TypingPreviewMode`] (`ClassicPreview` or `LiveInline`) and updates hook config.
+    pub fn set_preview_mode(&self, mode: TypingPreviewMode) -> TypingStatus {
+        {
+            let mut config_guard = self
+                .config
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            config_guard.phonetic.show_preview_window = mode == TypingPreviewMode::ClassicPreview;
+        }
+
+        let updated = {
+            let mut status = self
+                .typing_status
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            status.preview_mode = mode;
+            status.clone()
+        };
+
+        let cfg = self.get_config();
+        self.hook.update_config(hook_config_from(&cfg, &updated));
+        self.sync_live_filter(&cfg, &updated);
+        tracing::info!(preview_mode = ?updated.preview_mode, "preview mode updated");
+        updated
+    }
+
+    /// Returns the latest [`CandidatePopupState`] snapshot.
+    pub fn get_candidate_state(&self) -> CandidatePopupState {
+        self.candidate_state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Returns the latest [`HookEnvironmentStatus`] snapshot.
+    pub fn get_hook_status(&self) -> HookEnvironmentStatus {
+        self.hook_status
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Selects candidate `index` via the live IME worker (if running) or locally in unit tests.
+    pub fn select_candidate(&self, index: usize) -> Result<(), String> {
+        let runtime_guard = self
+            .live_runtime
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        status.input_mode = mode;
-        tracing::info!(input_mode = ?status.input_mode, "input mode updated");
-        status.clone()
+        if let Some(runtime) = runtime_guard.as_ref() {
+            return runtime.select_candidate(index);
+        }
+        drop(runtime_guard);
+
+        let config = self.get_config();
+        let status = self.get_typing_status();
+        let mut ime = self
+            .ime_composition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut phonetic = self
+            .phonetic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actions = ime.process_select_candidate(index, &mut phonetic, &status, &config)?;
+        for action in actions {
+            if let ImeOutputAction::CandidatesChanged(popup) = action {
+                *self
+                    .candidate_state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = popup;
+            }
+        }
+        Ok(())
+    }
+
+    /// Commits the active candidate via the live IME worker (if running) or locally in unit tests.
+    pub fn commit_candidate(&self) -> Result<(), String> {
+        let runtime_guard = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(runtime) = runtime_guard.as_ref() {
+            return runtime.commit_candidate();
+        }
+        drop(runtime_guard);
+
+        let config = self.get_config();
+        let status = self.get_typing_status();
+        let mut ime = self
+            .ime_composition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut phonetic = self
+            .phonetic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut layout = self
+            .layout_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actions =
+            ime.process_commit_candidate(&mut phonetic, &mut layout, &learning, &status, &config);
+        for action in actions {
+            if let ImeOutputAction::CandidatesChanged(popup) = action {
+                *self
+                    .candidate_state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = popup;
+            }
+        }
+        Ok(())
+    }
+
+    /// Dismisses/cancels active composition via the live IME worker (if running) or locally.
+    pub fn dismiss_candidate(&self) -> Result<(), String> {
+        let runtime_guard = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(runtime) = runtime_guard.as_ref() {
+            return runtime.dismiss_candidate();
+        }
+        drop(runtime_guard);
+
+        let status = self.get_typing_status();
+        let mut ime = self
+            .ime_composition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut phonetic = self
+            .phonetic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut layout = self
+            .layout_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actions = ime.process_dismiss_candidate(&mut phonetic, &mut layout, &status);
+        for action in actions {
+            if let ImeOutputAction::CandidatesChanged(popup) = action {
+                *self
+                    .candidate_state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = popup;
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the live Win32 keyboard/mouse hooks, non-activating candidate overlay, and IME worker.
+    ///
+    /// Called only from Tauri `setup()` during real desktop execution (never in unit tests).
+    pub fn start_live_hooks(&self, app_handle: AppHandle) -> Result<(), String> {
+        let mut guard = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_some() {
+            return Ok(());
+        }
+        let runtime = start_live_runtime(app_handle)?;
+        *guard = Some(runtime);
+        Ok(())
+    }
+
+    /// Cleanly tears down the live Win32 hooks, worker thread, and controller state.
+    pub fn shutdown_live_hooks(&self) {
+        if let Some(mut runtime) = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            runtime.shutdown();
+        }
+        {
+            let mut status = self
+                .hook_status
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            status.hook_installed = false;
+        }
+        self.hook.shutdown();
+    }
+
+    fn sync_live_filter(&self, config: &ArunConfig, status: &TypingStatus) {
+        if let Some(runtime) = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            runtime.sync_filter(config, status);
+        }
     }
 
     /// Returns the initialized SQLite table names (verifies [`LearningStore`] wiring).
@@ -334,27 +603,48 @@ fn layout_style_from(config: &ArunConfig) -> LayoutStyle {
     }
 }
 
-fn build_layout_engine(config: &ArunConfig) -> LayoutEngine {
-    let layout_id = config.layouts.active_layout_id.trim();
-    let id = if layout_id.is_empty() {
-        "avrophonetic".to_owned()
-    } else {
-        layout_id.to_owned()
-    };
+fn layout_options_from(config: &ArunConfig) -> LayoutOptions {
+    LayoutOptions {
+        style: layout_style_from(config),
+        old_style_reph: config.layouts.old_style_reph,
+        vowel_formatting: config.layouts.vowel_formatting,
+        fix_chandrabindu: config.layouts.fix_chandrabindu,
+        numpad_bangla: config.layouts.numpad_bangla,
+    }
+}
 
-    let definition = LayoutDefinition {
-        id: id.clone(),
+fn empty_layout_definition(id: &str) -> LayoutDefinition {
+    LayoutDefinition {
+        id: id.to_owned(),
         metadata: LayoutMetadata {
-            name: id,
+            name: id.to_owned(),
             version: "1.0".into(),
             developer: "ARUN".into(),
             comment: String::new(),
             avro_version: 5,
         },
         keys: BTreeMap::new(),
+    }
+}
+
+fn build_layout_engine(config: &ArunConfig) -> LayoutEngine {
+    let layout_id = config.layouts.active_layout_id.trim();
+    let id = if layout_id.is_empty() {
+        "avrophonetic"
+    } else {
+        layout_id
     };
 
-    let mut engine = LayoutEngine::new(definition, layout_style_from(config));
+    let definition = if id.eq_ignore_ascii_case("avrophonetic") {
+        empty_layout_definition(id)
+    } else {
+        load_builtin_by_id(id).unwrap_or_else(|err| {
+            tracing::warn!(layout_id = id, error = %err, "unknown fixed layout, falling back to empty definition");
+            empty_layout_definition(id)
+        })
+    };
+
+    let mut engine = LayoutEngine::with_options(definition, layout_options_from(config));
     engine.set_numpad_bangla(config.layouts.numpad_bangla);
     engine
 }

@@ -66,7 +66,7 @@ pub fn setup_tray(app: &App, initial_status: &TypingStatus) -> tauri::Result<()>
                 show_main_window(app_handle);
             }
             MENU_ID_EXIT => {
-                app_handle.state::<AppState>().hook.shutdown();
+                app_handle.state::<AppState>().shutdown_live_hooks();
                 app_handle.exit(0);
             }
             _ => {}

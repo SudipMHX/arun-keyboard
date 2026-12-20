@@ -1,13 +1,23 @@
-import { Activity, Cpu, Mic, ShieldCheck } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Cpu,
+  Crosshair,
+  Mic,
+  Monitor,
+  ShieldCheck,
+} from "lucide-react";
 import {
   type AppInfo,
   formatInputModeLabel,
+  type HookEnvironmentStatus,
   type TypingStatus,
 } from "../types/arun";
 
 interface ReadinessGridProps {
   appInfo: AppInfo;
   typingStatus: TypingStatus;
+  hookStatus: HookEnvironmentStatus;
 }
 
 function StatusBadge({
@@ -32,9 +42,41 @@ function StatusBadge({
   );
 }
 
-export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
+export function ReadinessGrid({
+  appInfo,
+  typingStatus,
+  hookStatus,
+}: ReadinessGridProps) {
+  const hookLive = hookStatus.hook_installed;
+
   return (
-    <section aria-label="System Readiness and Live Status">
+    <section
+      aria-label="System Readiness and Live Status"
+      className="flex flex-col gap-4"
+    >
+      {hookStatus.target_elevated && (
+        <div
+          role="alert"
+          data-testid="uipi-elevation-warning"
+          className="flex items-start gap-3 rounded-2xl border border-[var(--arun-status-warn)]/35 bg-[var(--arun-status-warn-bg)] px-4 py-3 text-xs text-[var(--arun-status-warn)]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-bold">
+              Elevated target window detected
+              {hookStatus.target_process
+                ? ` (${hookStatus.target_process})`
+                : ""}
+            </p>
+            <p className="mt-0.5 opacity-90">
+              Windows UIPI restricts standard desktop apps from injecting
+              Bangla keystrokes into elevated/Administrator windows. Focus a
+              standard application or run ARUN with matching privileges.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <article className="arun-glass rounded-2xl p-5">
           <div className="flex items-start justify-between gap-3">
@@ -47,7 +89,7 @@ export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
                   System Readiness
                 </h2>
                 <p className="text-xs text-[var(--arun-text-muted)]">
-                  Native Windows & subsystem diagnostics
+                  Win32 hook, caret & foreground target diagnostics
                 </p>
               </div>
             </div>
@@ -62,10 +104,10 @@ export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Keyboard Hook
               </dt>
-              <dd className="mt-1.5">
+              <dd className="mt-1.5" data-testid="hook-installed-status">
                 <StatusBadge
-                  ready={appInfo.hook_ready}
-                  readyText="Ready"
+                  ready={hookLive || appInfo.hook_ready}
+                  readyText={hookLive ? "Installed" : "Ready"}
                   pendingText="Standby"
                 />
               </dd>
@@ -86,20 +128,38 @@ export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
             </div>
 
             <div className="rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-3 py-2.5">
-              <dt className="text-xs font-medium text-[var(--arun-text-muted)]">
-                Platform
+              <dt className="flex items-center gap-1.5 text-xs font-medium text-[var(--arun-text-muted)]">
+                <Monitor className="h-3.5 w-3.5" />
+                Focused Target
               </dt>
-              <dd className="mt-0.5 font-semibold capitalize text-[var(--arun-text-primary)]">
-                {appInfo.platform}
+              <dd
+                data-testid="hook-target-process"
+                className="font-mono-code mt-0.5 truncate text-xs font-semibold text-[var(--arun-text-primary)]"
+                title={hookStatus.target_process ?? "No foreground target"}
+              >
+                {hookStatus.target_process ?? "No active target"}
               </dd>
             </div>
 
             <div className="rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-3 py-2.5">
-              <dt className="text-xs font-medium text-[var(--arun-text-muted)]">
-                Identity
+              <dt className="flex items-center gap-1.5 text-xs font-medium text-[var(--arun-text-muted)]">
+                <Crosshair className="h-3.5 w-3.5" />
+                Caret & Elevation
               </dt>
-              <dd className="font-bangla mt-0.5 font-semibold text-[var(--arun-text-primary)]">
-                {appInfo.bangla_name} ({appInfo.name})
+              <dd
+                data-testid="hook-caret-status"
+                className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--arun-text-primary)]"
+              >
+                <span>
+                  {hookStatus.caret_available
+                    ? "Native Caret"
+                    : "Window Fallback"}
+                </span>
+                {hookStatus.target_elevated && (
+                  <span className="rounded bg-[var(--arun-status-warn-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--arun-status-warn)]">
+                    UIPI
+                  </span>
+                )}
               </dd>
             </div>
           </dl>
@@ -145,7 +205,10 @@ export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
               <dt className="text-xs font-medium text-[var(--arun-text-muted)]">
                 Preview Mode
               </dt>
-              <dd className="mt-0.5 font-semibold text-[var(--arun-text-primary)]">
+              <dd
+                data-testid="active-preview-mode"
+                className="mt-0.5 font-semibold text-[var(--arun-text-primary)]"
+              >
                 {typingStatus.preview_mode === "ClassicPreview"
                   ? "Classic Preview"
                   : "Live Inline"}
@@ -156,7 +219,10 @@ export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
               <dt className="text-xs font-medium text-[var(--arun-text-muted)]">
                 Output Encoding
               </dt>
-              <dd className="mt-0.5 font-semibold text-[var(--arun-text-primary)]">
+              <dd
+                data-testid="active-output-encoding"
+                className="mt-0.5 font-semibold text-[var(--arun-text-primary)]"
+              >
                 {typingStatus.output_encoding === "Unicode"
                   ? "Unicode (UTF-8)"
                   : "Bijoy ANSI"}
@@ -165,10 +231,10 @@ export function ReadinessGrid({ appInfo, typingStatus }: ReadinessGridProps) {
 
             <div className="rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-3 py-2.5">
               <dt className="text-xs font-medium text-[var(--arun-text-muted)]">
-                Voice State
+                Platform
               </dt>
-              <dd className="mt-0.5 font-semibold text-[var(--arun-text-primary)]">
-                {typingStatus.voice_state}
+              <dd className="mt-0.5 font-semibold capitalize text-[var(--arun-text-primary)]">
+                {appInfo.platform} · {typingStatus.voice_state}
               </dd>
             </div>
           </dl>
