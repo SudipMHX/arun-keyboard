@@ -90,6 +90,12 @@
       "icons/128x128.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "resources": {
+      "../../../assets/dictionaries/Database.db3": "assets/dictionaries/Database.db3",
+      "../../../assets/dictionaries/autodict.dct": "assets/dictionaries/autodict.dct",
+      "../../../assets/dictionaries/LICENSE.txt": "assets/dictionaries/LICENSE.txt",
+      "../../../assets/layouts/LICENSE.txt": "assets/layouts/LICENSE.txt"
+    }
   }
 }

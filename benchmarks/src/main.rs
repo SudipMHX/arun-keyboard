@@ -9,13 +9,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arun_core::{
-    bijoy_to_unicode, unicode_to_bijoy, ArunConfig, InputMethodMode, OutputEncoding,
-    TypingLanguage, TypingPreviewMode, VoiceState,
+    bijoy_to_unicode, unicode_to_bijoy, AppearanceConfig, ArunConfig, InputMethodMode,
+    OutputEncoding, TypingLanguage, TypingPreviewMode, VoiceState,
 };
+use arun_desktop_lib::desktop_services::ThemePresetPackage;
 use arun_desktop_lib::ime_worker::{ImeCompositionState, ImeOutputAction};
 use arun_desktop_lib::state::TypingStatus;
 use arun_hook::{build_delta_plan, HookFilterState, HotkeyBinding, HotkeySet, KeyEvent};
-use arun_layouts::{load_builtin, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle, Modifiers};
+use arun_layouts::{
+    load_builtin, parse_avrolayout_xml, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle,
+    Modifiers,
+};
 use arun_phonetic::{AutoCorrectDict, PhoneticOptions, PhoneticParser, PhoneticSession};
 use arun_predict::{
     LearningStore, NextWordPredictor, PhoneticSearchEngine, PredictionContext, PrivacyGuard,
@@ -693,6 +697,116 @@ fn main() {
     print_row(
         "IME post-commit prediction refresh (Space)",
         &post_commit_stats,
+        true,
+    );
+
+    // 9. Phase 5/6/6.1/7 End-to-End Critical Paths & Stress Profiling
+    println!("\n=== Phase 5/6/6.1/7 Critical Paths & Stress Benchmarks ===");
+
+    // 9a. 1,000-word Unicode <-> Bijoy document conversion
+    let large_bangla_doc = [
+        "আমি",
+        "বাংলাদেশ",
+        "ভালোবাসি",
+        "অরুণ",
+        "স্বাধীনতা",
+        "বিজ্ঞান",
+        "ক্ষমা",
+        "দৃশ্য",
+        "উৎস",
+        "প্রভাত",
+    ]
+    .repeat(100)
+    .join(" ");
+    let large_bijoy_doc = unicode_to_bijoy(&large_bangla_doc);
+    let large_u2b_stats = bench(2, 15, || {
+        black_box(unicode_to_bijoy(black_box(&large_bangla_doc)).len());
+    });
+    print_row("unicode_to_bijoy (1,000-word doc)", &large_u2b_stats, false);
+
+    let large_b2u_stats = bench(2, 15, || {
+        black_box(bijoy_to_unicode(black_box(&large_bijoy_doc)).len());
+    });
+    print_row("bijoy_to_unicode (1,000-word doc)", &large_b2u_stats, false);
+
+    // 9b. Real .avrolayout XML parse (probhat.avrolayout)
+    let probhat_xml_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("assets")
+        .join("layouts")
+        .join("probhat.avrolayout");
+    let probhat_xml = std::fs::read_to_string(&probhat_xml_path).expect("read probhat.avrolayout");
+    let xml_parse_stats = bench(20, 200, || {
+        let def = parse_avrolayout_xml("probhat", black_box(&probhat_xml)).expect("parse xml");
+        black_box(def.keys.len());
+    });
+    print_row(
+        "parse_avrolayout_xml (probhat.avrolayout)",
+        &xml_parse_stats,
+        true,
+    );
+
+    // 9c. ThemePresetPackage JSON serialize + deserialize + validate
+    let theme_pkg = ThemePresetPackage {
+        schema_version: 1,
+        name: "Sunrise Audit".into(),
+        appearance: AppearanceConfig::default(),
+    };
+    let theme_json = serde_json::to_string_pretty(&theme_pkg).expect("serialize theme pkg");
+    let theme_validate_stats = bench(100, 1000, || {
+        let parsed: ThemePresetPackage =
+            serde_json::from_str(black_box(&theme_json)).expect("parse theme pkg");
+        parsed.appearance.validate().expect("validate appearance");
+        black_box(parsed.schema_version);
+    });
+    print_row(
+        "ThemePresetPackage parse + validate",
+        &theme_validate_stats,
+        true,
+    );
+
+    // 9d. LearningStore 10,000-row SQLite integrity & query latency under load
+    let stress_store = LearningStore::open_in_memory().expect("open stress store");
+    let stress_start = Instant::now();
+    for i in 0..10_000i64 {
+        let w = format!("শব্দ{}", i % 500);
+        let p1 = format!("পূর্ব{}", i % 50);
+        let p2 = format!("আগে{}", i % 10);
+        stress_store
+            .record_sequence(Some(&p2), Some(&p1), &w, 1_700_000_000 + i)
+            .expect("record stress sequence");
+    }
+    let stress_write_ms = stress_start.elapsed().as_secs_f64() * 1_000.0;
+    let stress_stats_row = stress_store.learned_stats().expect("learned_stats");
+    println!(
+        "LearningStore 10k inserts: {:.2} ms (words={}, bigrams={}, trigrams={})",
+        stress_write_ms,
+        stress_stats_row.word_count,
+        stress_stats_row.bigram_count,
+        stress_stats_row.trigram_count
+    );
+
+    let stress_trigram_stats = bench(20, 200, || {
+        let hits = stress_store
+            .suggest_trigrams(black_box("আগে1"), black_box("পূর্ব1"), 5)
+            .expect("suggest_trigrams");
+        black_box(hits.len());
+    });
+    print_row(
+        "LearningStore 10k-row suggest_trigrams",
+        &stress_trigram_stats,
+        true,
+    );
+
+    let stress_prefix_stats = bench(20, 200, || {
+        let hits = stress_store
+            .prefix_user_words(black_box("শব্দ1"), 5)
+            .expect("prefix_user_words");
+        black_box(hits.len());
+    });
+    print_row(
+        "LearningStore 10k-row prefix_user_words",
+        &stress_prefix_stats,
         true,
     );
 }

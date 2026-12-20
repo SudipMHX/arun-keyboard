@@ -14,3 +14,4 @@ arun-layouts = { path = "../crates/arun-layouts" }
 arun-predict = { path = "../crates/arun-predict" }
 arun-hook = { path = "../crates/arun-hook" }
 arun-desktop = { path = "../apps/arun-desktop/src-tauri" }
+serde_json = "1.0"
