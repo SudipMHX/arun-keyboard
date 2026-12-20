@@ -1,14 +1,18 @@
 //! Tauri 2 IPC commands exposed to the ARUN React frontend.
 
-use arun_core::{ArunConfig, InputMethodMode, TypingPreviewMode};
+use arun_core::{ArunConfig, CandidateItem, InputMethodMode, TypingPreviewMode};
+use arun_layouts::LayoutDefinition;
 use arun_voice::AudioDeviceInfo;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::desktop_services::{
+    self, AutoCorrectEntryDto, DiagnosticInfo, LayoutSummary, SpellCheckReport,
+};
 use crate::state::{
     AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PredictionStats, TypingStatus,
     EVENT_CONFIG_UPDATED, EVENT_TYPING_STATUS_CHANGED,
 };
-use crate::tray::update_tray_tooltip;
+use crate::tray::{self, update_tray_tooltip};
 use crate::voice_runtime::{
     self, VoicePillState, VoiceProviderSummary, EVENT_VOICE_STATUS_CHANGED,
 };
@@ -243,4 +247,198 @@ pub fn report_voice_error(
 #[tauri::command]
 pub fn dismiss_voice_error(state: State<'_, AppState>, app: AppHandle) -> VoicePillState {
     voice_runtime::dismiss_voice_error(&state, Some(&app))
+}
+
+/// Shows the floating TopBar overlay without stealing focus.
+#[tauri::command]
+pub fn show_topbar(state: State<'_, AppState>, app: AppHandle) {
+    desktop_services::show_topbar_window(&app, &state);
+}
+
+/// Hides the floating TopBar overlay without altering focus.
+#[tauri::command]
+pub fn hide_topbar(state: State<'_, AppState>, app: AppHandle) {
+    desktop_services::hide_topbar_window(&app, &state);
+}
+
+/// Toggles the floating TopBar overlay without stealing focus and returns the new visible state.
+#[tauri::command]
+pub fn toggle_topbar(state: State<'_, AppState>, app: AppHandle) -> bool {
+    desktop_services::toggle_topbar_window(&app, &state)
+}
+
+/// Positions the floating TopBar at physical `(x, y)` clamped to monitor work area.
+#[tauri::command]
+pub fn set_topbar_position(state: State<'_, AppState>, app: AppHandle, x: i32, y: i32) {
+    desktop_services::set_topbar_position_window(&app, &state, x, y);
+}
+
+/// Drags the floating TopBar by `(dx, dy)` physical pixels clamped to monitor work area.
+#[tauri::command]
+pub fn move_topbar_by(state: State<'_, AppState>, app: AppHandle, dx: i32, dy: i32) {
+    desktop_services::move_topbar_by_window(&app, &state, dx, dy);
+}
+
+/// Docks the floating TopBar to `"top-center"`, `"top-left"`, `"top-right"`, or `"bottom-center"`.
+#[tauri::command]
+pub fn dock_topbar(state: State<'_, AppState>, app: AppHandle, dock: String) {
+    let show = state
+        .topbar_visible
+        .load(std::sync::atomic::Ordering::Acquire);
+    desktop_services::dock_topbar_window(&app, &state, &dock, show);
+}
+
+/// Shows the On-Screen Keyboard overlay without stealing focus.
+#[tauri::command]
+pub fn show_osk(state: State<'_, AppState>, app: AppHandle) {
+    desktop_services::show_osk_window(&app, &state);
+}
+
+/// Hides the On-Screen Keyboard overlay without altering focus.
+#[tauri::command]
+pub fn hide_osk(state: State<'_, AppState>, app: AppHandle) {
+    desktop_services::hide_osk_window(&app, &state);
+}
+
+/// Toggles the On-Screen Keyboard overlay without stealing focus and returns the new visible state.
+#[tauri::command]
+pub fn toggle_osk(state: State<'_, AppState>, app: AppHandle) -> bool {
+    desktop_services::toggle_osk_window(&app, &state)
+}
+
+/// Injects text from the On-Screen Keyboard after password-field check, active composition commit,
+/// and output encoding conversion.
+#[tauri::command]
+pub fn osk_inject_text(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    text: String,
+) -> Result<(), String> {
+    desktop_services::process_osk_inject_text(&state, Some(&app), &text).map(|_| ())
+}
+
+/// Sends a virtual key (`"backspace"`, `"space"`, `"enter"`, `"tab"`) from the On-Screen Keyboard.
+#[tauri::command]
+pub fn osk_send_key(state: State<'_, AppState>, app: AppHandle, key: String) -> Result<(), String> {
+    desktop_services::process_osk_send_key(&state, Some(&app), &key).map(|_| ())
+}
+
+/// Shows and focuses the main Settings Studio window.
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    tray::show_main_window(&app);
+}
+
+/// Hides the main Settings Studio window.
+#[tauri::command]
+pub fn hide_main_window(app: AppHandle) {
+    desktop_services::hide_main_window(&app);
+}
+
+/// Lists `"avrophonetic"`, all 5 built-in fixed layouts, and imported custom layouts.
+#[tauri::command]
+pub fn list_layouts(state: State<'_, AppState>) -> Vec<LayoutSummary> {
+    desktop_services::list_layouts(&state)
+}
+
+/// Returns the parsed [`LayoutDefinition`] for `layout_id`.
+#[tauri::command]
+pub fn get_layout_definition(
+    state: State<'_, AppState>,
+    layout_id: String,
+) -> Result<LayoutDefinition, String> {
+    desktop_services::get_layout_definition(&state, &layout_id)
+}
+
+/// Validates and imports an `.avrolayout` XML layout safely into `config_dir/layouts/`.
+#[tauri::command]
+pub fn import_avrolayout_xml(
+    state: State<'_, AppState>,
+    file_name: String,
+    xml_content: String,
+) -> Result<LayoutSummary, String> {
+    desktop_services::import_avrolayout_xml(&state, &file_name, &xml_content)
+}
+
+/// Performs non-mutating phonetic transliteration and candidate generation for `input`.
+#[tauri::command]
+pub fn preview_phonetic(state: State<'_, AppState>, input: String) -> Vec<CandidateItem> {
+    desktop_services::preview_phonetic(&state, &input)
+}
+
+/// Validates a global shortcut binding string and returns its canonical representation.
+#[tauri::command]
+pub fn validate_hotkey(binding: String) -> Result<String, String> {
+    desktop_services::validate_hotkey(&binding)
+}
+
+/// Searches the active autocorrect dictionary by key or replacement.
+#[tauri::command]
+pub fn search_autocorrect(
+    state: State<'_, AppState>,
+    query: String,
+    limit: usize,
+) -> Vec<AutoCorrectEntryDto> {
+    desktop_services::search_autocorrect(&state, &query, limit)
+}
+
+/// Adds or updates a custom autocorrect entry and persists it atomically.
+#[tauri::command]
+pub fn upsert_autocorrect_entry(
+    state: State<'_, AppState>,
+    key: String,
+    replacement: String,
+) -> Result<(), String> {
+    desktop_services::upsert_autocorrect_entry(&state, &key, &replacement)
+}
+
+/// Removes an autocorrect entry and persists custom updates if modified.
+#[tauri::command]
+pub fn remove_autocorrect_entry(state: State<'_, AppState>, key: String) -> Result<bool, String> {
+    desktop_services::remove_autocorrect_entry(&state, &key)
+}
+
+/// Lists all words stored in the user's personal Bangla dictionary.
+#[tauri::command]
+pub fn list_personal_words(state: State<'_, AppState>) -> Vec<String> {
+    desktop_services::list_personal_words(&state)
+}
+
+/// Adds a Bangla word to the personal dictionary, predictor, and spell custom dictionary.
+#[tauri::command]
+pub fn add_personal_word(state: State<'_, AppState>, word: String) -> Result<bool, String> {
+    desktop_services::add_personal_word(&state, &word)
+}
+
+/// Removes a Bangla word from the personal dictionary, predictor, and spell custom dictionary.
+#[tauri::command]
+pub fn remove_personal_word(state: State<'_, AppState>, word: String) -> Result<bool, String> {
+    desktop_services::remove_personal_word(&state, &word)
+}
+
+/// Converts Unicode Bangla text to legacy Bijoy ANSI encoding.
+#[tauri::command]
+pub fn convert_unicode_to_bijoy(text: String) -> String {
+    desktop_services::convert_unicode_to_bijoy(&text)
+}
+
+/// Converts legacy Bijoy ANSI text to Unicode Bangla.
+#[tauri::command]
+pub fn convert_bijoy_to_unicode(text: String) -> String {
+    desktop_services::convert_bijoy_to_unicode(&text)
+}
+
+/// Checks Bangla spelling across `text` and returns misspelled tokens with ranked suggestions.
+#[tauri::command]
+pub fn check_spelling(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<SpellCheckReport, String> {
+    desktop_services::check_spelling(&state, &text)
+}
+
+/// Returns application diagnostics, paths, and loaded dictionary word count.
+#[tauri::command]
+pub fn get_diagnostic_info(state: State<'_, AppState>) -> DiagnosticInfo {
+    desktop_services::get_diagnostic_info(&state)
 }

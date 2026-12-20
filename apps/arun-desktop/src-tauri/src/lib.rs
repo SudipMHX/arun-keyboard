@@ -1,12 +1,16 @@
 //! Tauri 2 host library for অরুণ : ARUN.
 
 pub mod commands;
+pub mod desktop_services;
 pub mod ime_worker;
 pub mod state;
 pub mod tray;
 pub mod voice_runtime;
 
 use anyhow::Context;
+pub use desktop_services::{
+    AutoCorrectEntryDto, DiagnosticInfo, LayoutSummary, MisspelledTokenDto, SpellCheckReport,
+};
 pub use state::{
     AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PopupMode, PredictionStats,
     TypingStatus, EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED, EVENT_HOOK_ENVIRONMENT_CHANGED,
@@ -85,6 +89,34 @@ pub fn run() {
             commands::submit_voice_transcript,
             commands::report_voice_error,
             commands::dismiss_voice_error,
+            commands::show_topbar,
+            commands::hide_topbar,
+            commands::toggle_topbar,
+            commands::set_topbar_position,
+            commands::move_topbar_by,
+            commands::dock_topbar,
+            commands::show_osk,
+            commands::hide_osk,
+            commands::toggle_osk,
+            commands::osk_inject_text,
+            commands::osk_send_key,
+            commands::show_main_window,
+            commands::hide_main_window,
+            commands::list_layouts,
+            commands::get_layout_definition,
+            commands::import_avrolayout_xml,
+            commands::preview_phonetic,
+            commands::validate_hotkey,
+            commands::search_autocorrect,
+            commands::upsert_autocorrect_entry,
+            commands::remove_autocorrect_entry,
+            commands::list_personal_words,
+            commands::add_personal_word,
+            commands::remove_personal_word,
+            commands::convert_unicode_to_bijoy,
+            commands::convert_bijoy_to_unicode,
+            commands::check_spelling,
+            commands::get_diagnostic_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while building অরুণ : ARUN");
@@ -1308,5 +1340,371 @@ mod tests {
             decide_voice_hotkey(false, false, VoiceState::Idle),
             VoiceHotkeyDecision::NoOp
         );
+    }
+
+    #[test]
+    fn phase6_layouts_listing_definition_and_secure_avrolayout_import() {
+        let dir = temp_test_dir("phase6_layouts");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let layouts = desktop_services::list_layouts(&state);
+        assert_eq!(layouts.len(), 6);
+        assert!(layouts[0].is_phonetic);
+        assert_eq!(layouts[0].id, "avrophonetic");
+        for id in [
+            "probhat",
+            "national",
+            "munir_optima",
+            "avro_easy",
+            "bornona",
+        ] {
+            assert!(
+                layouts
+                    .iter()
+                    .any(|l| l.id == id && l.is_builtin && !l.is_phonetic),
+                "missing builtin layout {id}"
+            );
+        }
+
+        let probhat = desktop_services::get_layout_definition(&state, "probhat").unwrap();
+        assert_eq!(probhat.id, "probhat");
+        assert!(!probhat.keys.is_empty());
+
+        // Reject path traversal & XXE DTD payloads BEFORE writing anything
+        let traversal = desktop_services::import_avrolayout_xml(
+            &state,
+            "../evil.avrolayout",
+            "<Layout><AvroKeyboardVersion>5</AvroKeyboardVersion><LayoutName>Evil</LayoutName><KeyData></KeyData></Layout>",
+        );
+        assert!(traversal.is_err());
+
+        let xxe_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Layout [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<Layout><AvroKeyboardVersion>5</AvroKeyboardVersion><LayoutName>&xxe;</LayoutName><KeyData></KeyData></Layout>"#;
+        let xxe_res =
+            desktop_services::import_avrolayout_xml(&state, "xxe_test.avrolayout", xxe_xml);
+        assert!(xxe_res.is_err());
+        assert!(!state.layouts_dir.join("xxe_test.avrolayout").exists());
+
+        // Reject overwriting built-in layout
+        let builtin_collision = desktop_services::import_avrolayout_xml(
+            &state,
+            "probhat.avrolayout",
+            "<Layout><AvroKeyboardVersion>5</AvroKeyboardVersion><LayoutName>Fake</LayoutName><KeyData></KeyData></Layout>",
+        );
+        assert!(builtin_collision.is_err());
+
+        // Valid custom layout import persists and loads into list_layouts + build_layout_engine
+        let custom_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Layout>
+  <AvroKeyboardVersion>5</AvroKeyboardVersion>
+  <LayoutName><![CDATA[My Custom Bangla]]></LayoutName>
+  <LayoutVersion><![CDATA[1.2]]></LayoutVersion>
+  <DeveloperName><![CDATA[ARUN Tester]]></DeveloperName>
+  <DeveloperComment><![CDATA[Phase 6 custom layout]]></DeveloperComment>
+  <KeyData>
+    <Key_K_Normal><![CDATA[ক]]></Key_K_Normal>
+  </KeyData>
+</Layout>"#;
+        let imported =
+            desktop_services::import_avrolayout_xml(&state, "My Custom!.avrolayout", custom_xml)
+                .unwrap();
+        assert_eq!(imported.id, "my_custom");
+        assert_eq!(imported.name, "My Custom Bangla");
+        assert!(!imported.is_builtin);
+        assert!(!imported.is_phonetic);
+        assert!(state.layouts_dir.join("my_custom.avrolayout").is_file());
+
+        let updated_layouts = desktop_services::list_layouts(&state);
+        assert_eq!(updated_layouts.len(), 7);
+        assert!(updated_layouts
+            .iter()
+            .any(|l| l.id == "my_custom" && !l.is_builtin));
+
+        let loaded_custom = desktop_services::get_layout_definition(&state, "my_custom").unwrap();
+        assert_eq!(loaded_custom.metadata.name, "My Custom Bangla");
+
+        let status = state.set_input_mode(InputMethodMode::FixedLayout {
+            id: "my_custom".into(),
+        });
+        assert_eq!(
+            status.input_mode,
+            InputMethodMode::FixedLayout {
+                id: "my_custom".into()
+            }
+        );
+        let mapped = state
+            .layout_engine
+            .lock()
+            .unwrap()
+            .process_key(arun_layouts::KeyCode::K, arun_layouts::Modifiers::default());
+        assert_eq!(
+            mapped,
+            Some(arun_core::TextEditDelta {
+                backspaces: 0,
+                insert: "ক".into(),
+            })
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_phonetic_preview_is_non_mutating_and_validate_hotkey_canonicalizes() {
+        let dir = temp_test_dir("phase6_preview_hotkey");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        // Start active composition in live session to verify preview_phonetic never mutates it
+        {
+            let mut phonetic = state.phonetic.lock().unwrap();
+            phonetic.push_char('k').unwrap();
+            assert_eq!(phonetic.raw_buffer(), "k");
+        }
+
+        let candidates = desktop_services::preview_phonetic(&state, "amar");
+        assert!(!candidates.is_empty());
+        assert!(candidates.iter().any(|c| c.text == "আমার"));
+        assert!(desktop_services::preview_phonetic(&state, "").is_empty());
+
+        // Live composition buffer remained untouched
+        assert_eq!(state.phonetic.lock().unwrap().raw_buffer(), "k");
+
+        assert_eq!(
+            desktop_services::validate_hotkey(" ctrl + shift + k ").unwrap(),
+            "Ctrl+Shift+K"
+        );
+        assert_eq!(desktop_services::validate_hotkey("f12").unwrap(), "F12");
+        assert_eq!(
+            desktop_services::validate_hotkey("shift+f12").unwrap(),
+            "Shift+F12"
+        );
+        assert!(desktop_services::validate_hotkey("").is_err());
+        assert!(desktop_services::validate_hotkey("Ctrl+").is_err());
+        assert!(desktop_services::validate_hotkey("Ctrl+InvalidKey").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_autocorrect_and_personal_dictionary_persist_and_sync() {
+        let dir = temp_test_dir("phase6_dicts");
+        let config_path = dir.join("config.json");
+        let db_path = dir.join("data").join("learning.db");
+        let state = AppState::initialize(config_path.clone(), Some(&db_path)).unwrap();
+
+        // AutoCorrect bundled autodict.dct loaded if workspace asset exists; upsert custom entry
+        desktop_services::upsert_autocorrect_entry(&state, "aruntest", "arun").unwrap();
+        let search_hits = desktop_services::search_autocorrect(&state, "aruntest", 10);
+        assert!(search_hits
+            .iter()
+            .any(|e| e.key == "aruntest" && e.replacement == "arun"));
+        assert!(state.autocorrect_custom_path.is_file());
+
+        // Reject invalid autocorrect key with whitespace
+        assert!(desktop_services::upsert_autocorrect_entry(&state, "bad key", "ok").is_err());
+
+        // Personal dictionary add/remove persists to data_dir/personal_dict.txt and syncs
+        let inserted = desktop_services::add_personal_word(&state, "অরুণবাংলা").unwrap();
+        assert!(inserted);
+        assert!(!desktop_services::add_personal_word(&state, "অরুণবাংলা").unwrap());
+        assert_eq!(
+            desktop_services::list_personal_words(&state),
+            vec!["অরুণবাংলা".to_string()]
+        );
+        assert!(state.predictor.lock().unwrap().contains_word("অরুণবাংলা"));
+        assert!(state.custom_spell_dict.lock().unwrap().contains("অরুণবাংলা"));
+        assert!(dir.join("data").join("personal_dict.txt").is_file());
+
+        // Reload AppState from disk to verify persistence of custom autocorrect & personal dict
+        drop(state);
+        let reloaded = AppState::initialize(config_path, Some(&db_path)).unwrap();
+        assert!(
+            desktop_services::search_autocorrect(&reloaded, "aruntest", 10)
+                .iter()
+                .any(|e| e.key == "aruntest")
+        );
+        assert_eq!(
+            desktop_services::list_personal_words(&reloaded),
+            vec!["অরুণবাংলা".to_string()]
+        );
+        assert!(reloaded.predictor.lock().unwrap().contains_word("অরুণবাংলা"));
+        assert!(reloaded
+            .custom_spell_dict
+            .lock()
+            .unwrap()
+            .contains("অরুণবাংলা"));
+
+        // Remove entries and verify cleanup
+        assert!(desktop_services::remove_autocorrect_entry(&reloaded, "aruntest").unwrap());
+        assert!(!desktop_services::remove_autocorrect_entry(&reloaded, "aruntest").unwrap());
+        assert!(desktop_services::remove_personal_word(&reloaded, "অরুণবাংলা").unwrap());
+        assert!(desktop_services::list_personal_words(&reloaded).is_empty());
+        assert!(!reloaded
+            .custom_spell_dict
+            .lock()
+            .unwrap()
+            .contains("অরুণবাংলা"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_tools_bijoy_conversion_and_spell_check_work() {
+        let dir = temp_test_dir("phase6_tools");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let bijoy = desktop_services::convert_unicode_to_bijoy("বাংলা");
+        assert!(!bijoy.is_empty());
+        assert_eq!(desktop_services::convert_bijoy_to_unicode(&bijoy), "বাংলা");
+
+        let sample_dict =
+            std::sync::Arc::new(arun_predict::WordDictionary::from_words_and_suffixes(
+                &["আমি", "বাংলা", "ভালোবাসি"],
+                &[("er", "ের")],
+            ));
+        state.set_word_dictionary(sample_dict);
+
+        // Add custom word via personal dictionary and verify spell checker respects it
+        desktop_services::add_personal_word(&state, "অরুণকি").unwrap();
+
+        let report = desktop_services::check_spelling(&state, "আমি বাংলা ভালোবাসি ভূল অরুণকি।").unwrap();
+        assert_eq!(report.total_tokens, 5);
+        assert_eq!(report.misspelled.len(), 1);
+        assert_eq!(report.misspelled[0].word, "ভূল");
+        assert_eq!(report.misspelled[0].start_char, 19);
+        assert_eq!(report.misspelled[0].end_char, 22);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_osk_injection_tray_labels_and_diagnostic_info() {
+        let dir = temp_test_dir("phase6_osk_diag");
+        let db_path = dir.join("data").join("learning.db");
+        let state = AppState::initialize(dir.join("config.json"), Some(&db_path)).unwrap();
+
+        // Tray tooltip & active status label reflect active language
+        let status_bn = state.get_typing_status();
+        assert_eq!(
+            tray::format_tray_tooltip(&status_bn),
+            "অরুণ : ARUN — বাংলা Mode"
+        );
+        assert_eq!(tray::format_tray_status_label(&status_bn), "● বাংলা Active");
+
+        let status_en = state.toggle_typing_language();
+        assert_eq!(
+            tray::format_tray_tooltip(&status_en),
+            "অরুণ : ARUN — English Mode"
+        );
+        assert_eq!(
+            tray::format_tray_status_label(&status_en),
+            "● English Active"
+        );
+        let _ = state.toggle_typing_language();
+
+        // OSK injection commits active phonetic composition and encodes Unicode / Bijoy
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+            let status = state.get_typing_status();
+            let cfg = state.get_config();
+            let ev = arun_hook::KeyEvent {
+                vk_code: 0x4B, // 'k' -> 'ক'
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &ev,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(!phonetic.raw_buffer().is_empty());
+        }
+
+        let delta_unicode = desktop_services::process_osk_inject_text(&state, None, "বাংলা").unwrap();
+        assert_eq!(delta_unicode.insert, "বাংলা");
+        assert!(state.phonetic.lock().unwrap().raw_buffer().is_empty());
+
+        let _ = state.toggle_output_encoding();
+        let delta_bijoy = desktop_services::process_osk_inject_text(&state, None, "বাংলা").unwrap();
+        assert_eq!(delta_bijoy.insert, arun_core::unicode_to_bijoy("বাংলা"));
+
+        // OSK key mapping validation
+        assert_eq!(
+            desktop_services::process_osk_send_key(&state, None, "backspace").unwrap(),
+            0x08
+        );
+        assert_eq!(
+            desktop_services::process_osk_send_key(&state, None, "space").unwrap(),
+            0x20
+        );
+        assert_eq!(
+            desktop_services::process_osk_send_key(&state, None, "enter").unwrap(),
+            0x0D
+        );
+        assert_eq!(
+            desktop_services::process_osk_send_key(&state, None, "tab").unwrap(),
+            0x09
+        );
+        assert!(desktop_services::process_osk_send_key(&state, None, "escape").is_err());
+
+        // Password-field guard blocks OSK text injection
+        state.ime_composition.lock().unwrap().is_password_field = true;
+        assert!(desktop_services::process_osk_inject_text(&state, None, "অ").is_err());
+
+        // Dock position helper clamps cleanly to work area
+        assert_eq!(
+            desktop_services::compute_dock_position("top-center", 560, 56, (0, 0, 1920, 1040), 12),
+            (680, 12)
+        );
+        assert_eq!(
+            desktop_services::compute_dock_position("top-left", 560, 56, (0, 0, 1920, 1040), 12),
+            (12, 12)
+        );
+        assert_eq!(
+            desktop_services::compute_dock_position("top-right", 560, 56, (0, 0, 1920, 1040), 12),
+            (1348, 12)
+        );
+        assert_eq!(
+            desktop_services::compute_dock_position(
+                "bottom-center",
+                560,
+                56,
+                (0, 0, 1920, 1040),
+                12
+            ),
+            (680, 972)
+        );
+
+        // Diagnostic info reports all paths and dictionary count
+        let sample_dict = std::sync::Arc::new(
+            arun_predict::WordDictionary::from_words_and_suffixes(&["অরুণ", "বাংলা"], &[]),
+        );
+        state.set_word_dictionary(sample_dict);
+        let diag = desktop_services::get_diagnostic_info(&state);
+        assert_eq!(diag.platform, std::env::consts::OS);
+        assert!(diag.config_path.ends_with("config.json"));
+        assert!(diag
+            .learning_db_path
+            .as_deref()
+            .unwrap()
+            .ends_with("learning.db"));
+        assert!(diag
+            .personal_dict_path
+            .as_deref()
+            .unwrap()
+            .ends_with("personal_dict.txt"));
+        assert!(diag.layouts_dir.ends_with("layouts"));
+        assert!(!diag.models_dir.is_empty());
+        assert_eq!(diag.dictionary_word_count, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

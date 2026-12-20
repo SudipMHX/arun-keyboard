@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Minimal capabilities for ARUN windows",
-  "windows": ["main", "candidate", "voice"],
+  "windows": ["main", "candidate", "voice", "topbar", "osk"],
   "permissions": [
     "core:default"
   ]

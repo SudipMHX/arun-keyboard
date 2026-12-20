@@ -1330,10 +1330,20 @@ pub fn start_live_runtime(app_handle: AppHandle) -> Result<LiveImeRuntime, Strin
     let candidate_hwnd = resolve_window_hwnd(&app_handle, "candidate");
     let voice_hwnd = resolve_window_hwnd(&app_handle, "voice");
     let main_hwnd = resolve_window_hwnd(&app_handle, "main");
+    let topbar_hwnd = resolve_window_hwnd(&app_handle, "topbar");
+    let osk_hwnd = resolve_window_hwnd(&app_handle, "osk");
     filter.register_arun_hwnd(candidate_hwnd);
     filter.register_arun_hwnd(voice_hwnd);
     filter.register_arun_hwnd(main_hwnd);
+    filter.register_arun_hwnd(topbar_hwnd);
+    filter.register_arun_hwnd(osk_hwnd);
     state.voice_runtime.set_voice_hwnd(voice_hwnd);
+    state
+        .topbar_hwnd
+        .store(topbar_hwnd, std::sync::atomic::Ordering::Release);
+    state
+        .osk_hwnd
+        .store(osk_hwnd, std::sync::atomic::Ordering::Release);
 
     #[cfg(windows)]
     if candidate_hwnd != 0 {
@@ -1347,6 +1357,24 @@ pub fn start_live_runtime(app_handle: AppHandle) -> Result<LiveImeRuntime, Strin
         if let Err(err) = arun_hook::window::configure_non_activating_overlay(voice_hwnd) {
             tracing::warn!(error = %err, "failed to configure non-activating voice overlay");
         }
+    }
+
+    #[cfg(windows)]
+    if topbar_hwnd != 0 {
+        if let Err(err) = arun_hook::window::configure_non_activating_overlay(topbar_hwnd) {
+            tracing::warn!(error = %err, "failed to configure non-activating topbar overlay");
+        }
+    }
+
+    #[cfg(windows)]
+    if osk_hwnd != 0 {
+        if let Err(err) = arun_hook::window::configure_non_activating_overlay(osk_hwnd) {
+            tracing::warn!(error = %err, "failed to configure non-activating osk overlay");
+        }
+    }
+
+    if config.general.default_ui_mode == "top-bar" {
+        crate::desktop_services::dock_topbar_window(&app_handle, &state, "top-center", true);
     }
 
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMessage>();
@@ -1486,7 +1514,9 @@ fn load_dictionaries_into_state(app_handle: &AppHandle) {
             Ok(dict) => {
                 let stats = dict.stats();
                 tracing::info!(words = stats.total_words, "loaded Bangla dictionary");
-                Some(PhoneticSearchEngine::new(Arc::new(dict)))
+                let shared = Arc::new(dict);
+                state.set_word_dictionary(Arc::clone(&shared));
+                Some(PhoneticSearchEngine::new(shared))
             }
             Err(err) => {
                 tracing::warn!(error = %err, "failed to load Database.db3");
@@ -1494,12 +1524,21 @@ fn load_dictionaries_into_state(app_handle: &AppHandle) {
             }
         });
 
+    let custom_autocorrect = state
+        .custom_autocorrect
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+
     let personal_words: Vec<String> = {
         let mut phonetic = state
             .phonetic
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(dict) = autocorrect {
+        if let Some(mut dict) = autocorrect {
+            for (k, v) in custom_autocorrect.entries() {
+                dict.add_entry(k, v);
+            }
             *phonetic.autocorrect_mut() = dict;
         }
         if let Some(engine) = search_engine {
@@ -2067,7 +2106,7 @@ fn handle_hotkey_action(
             tracing::debug!("voice typing hotkey pressed (Phase 4 integration)");
         }
         HotkeyAction::OnScreenKeyboard => {
-            tracing::debug!("on-screen keyboard hotkey pressed (Phase 5 integration)");
+            crate::desktop_services::toggle_osk_window(app_handle, state);
         }
     }
 }
