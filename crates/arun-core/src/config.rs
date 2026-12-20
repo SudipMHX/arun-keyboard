@@ -70,6 +70,29 @@ fn is_safe_font_name(value: &str) -> bool {
             .any(|ch| ch.is_control() || matches!(ch, ';' | '{' | '}' | '<' | '>' | '"' | '\''))
 }
 
+fn is_valid_cloud_endpoint(value: &str) -> bool {
+    if value.chars().any(|ch| ch.is_control()) {
+        return false;
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().any(|ch| ch.is_whitespace()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://") {
+        return !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with(':');
+    }
+    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return rest.is_empty() || rest.starts_with(':') || rest.starts_with('/');
+        }
+    }
+    false
+}
+
 /// Root configuration for অরুণ : ARUN.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -93,6 +116,23 @@ pub struct ArunConfig {
 impl ArunConfig {
     /// Validates configuration invariants and value bounds.
     pub fn validate(&self) -> Result<()> {
+        if !matches!(self.general.default_ui_mode.as_str(), "top-bar" | "tray") {
+            return Err(ArunError::Validation(format!(
+                "general.default_ui_mode must be \"top-bar\" or \"tray\" (got {:?})",
+                self.general.default_ui_mode
+            )));
+        }
+
+        if !matches!(
+            self.phonetic.mode.as_str(),
+            "char-and-dict" | "dictionary" | "only-char"
+        ) {
+            return Err(ArunError::Validation(format!(
+                "phonetic.mode must be \"char-and-dict\", \"dictionary\", or \"only-char\" (got {:?})",
+                self.phonetic.mode
+            )));
+        }
+
         if self.prediction.max_suggestions > 5 {
             return Err(ArunError::Validation(format!(
                 "prediction.max_suggestions must be <= 5 (got {})",
@@ -100,7 +140,43 @@ impl ArunConfig {
             )));
         }
 
+        if self.prediction.excluded_apps.len() > 256 {
+            return Err(ArunError::Validation(format!(
+                "prediction.excluded_apps must contain at most 256 entries (got {})",
+                self.prediction.excluded_apps.len()
+            )));
+        }
+
+        for (idx, app) in self.prediction.excluded_apps.iter().enumerate() {
+            let trimmed = app.trim();
+            if trimmed.is_empty()
+                || app.chars().count() > 128
+                || app.chars().any(|ch| ch.is_control())
+            {
+                return Err(ArunError::Validation(format!(
+                    "prediction.excluded_apps[{idx}] must be non-empty, <= 128 chars, and contain no control characters (got {app:?})"
+                )));
+            }
+        }
+
         self.appearance.validate()?;
+
+        if !matches!(
+            self.voice.provider.as_str(),
+            "web-speech" | "local-whisper" | "sherpa-onnx" | "cloud-whisper"
+        ) {
+            return Err(ArunError::Validation(format!(
+                "voice.provider must be \"web-speech\", \"local-whisper\", \"sherpa-onnx\", or \"cloud-whisper\" (got {:?})",
+                self.voice.provider
+            )));
+        }
+
+        if !is_valid_cloud_endpoint(&self.voice.cloud_endpoint) {
+            return Err(ArunError::Validation(format!(
+                "voice.cloud_endpoint must be empty, https://..., or a loopback http:// URL without whitespace or control chars (got {:?})",
+                self.voice.cloud_endpoint
+            )));
+        }
 
         if !(500..=10_000).contains(&self.voice.silence_timeout_ms) {
             return Err(ArunError::Validation(format!(
@@ -676,5 +752,105 @@ mod tests {
         // JSON with transparency > 255 fails u8 deserialization.
         let overflow_json = r#"{"appearance":{"transparency":300}}"#;
         assert!(serde_json::from_str::<ArunConfig>(overflow_json).is_err());
+    }
+
+    #[test]
+    fn validation_enforces_ui_mode_phonetic_mode_voice_provider_endpoint_and_excluded_apps() {
+        // Valid variants pass.
+        for ui_mode in ["top-bar", "tray"] {
+            let mut cfg = ArunConfig::default();
+            cfg.general.default_ui_mode = ui_mode.into();
+            assert!(cfg.validate().is_ok(), "ui_mode {ui_mode} should pass");
+        }
+        for mode in ["char-and-dict", "dictionary", "only-char"] {
+            let mut cfg = ArunConfig::default();
+            cfg.phonetic.mode = mode.into();
+            assert!(cfg.validate().is_ok(), "phonetic mode {mode} should pass");
+        }
+        for provider in [
+            "web-speech",
+            "local-whisper",
+            "sherpa-onnx",
+            "cloud-whisper",
+        ] {
+            let mut cfg = ArunConfig::default();
+            cfg.voice.provider = provider.into();
+            assert!(cfg.validate().is_ok(), "provider {provider} should pass");
+        }
+        for endpoint in [
+            "",
+            "   ",
+            "https://api.openai.com/v1/audio/transcriptions",
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:11434/transcribe",
+            "http://[::1]:8000/v1",
+        ] {
+            let mut cfg = ArunConfig::default();
+            cfg.voice.cloud_endpoint = endpoint.into();
+            assert!(cfg.validate().is_ok(), "endpoint {endpoint:?} should pass");
+        }
+
+        // Invalid general.default_ui_mode
+        let mut bad_ui = ArunConfig::default();
+        bad_ui.general.default_ui_mode = "floating".into();
+        assert!(matches!(bad_ui.validate(), Err(ArunError::Validation(_))));
+
+        // Invalid phonetic.mode
+        let mut bad_phonetic = ArunConfig::default();
+        bad_phonetic.phonetic.mode = "auto".into();
+        assert!(matches!(
+            bad_phonetic.validate(),
+            Err(ArunError::Validation(_))
+        ));
+
+        // Invalid voice.provider
+        let mut bad_provider = ArunConfig::default();
+        bad_provider.voice.provider = "deepgram".into();
+        assert!(matches!(
+            bad_provider.validate(),
+            Err(ArunError::Validation(_))
+        ));
+
+        // Invalid voice.cloud_endpoint cases
+        for bad_endpoint in [
+            "http://example.com/v1",
+            "ftp://example.com/v1",
+            "https://",
+            "https://api.example.com/v1 with space",
+            "https://api.example.com/v1\n",
+            "https://api.example.com/v1\nfoo",
+            "http://localhost.evil.com/v1",
+            "http://127.0.0.1.evil.com/v1",
+            "javascript:alert(1)",
+        ] {
+            let mut cfg = ArunConfig::default();
+            cfg.voice.cloud_endpoint = bad_endpoint.into();
+            assert!(
+                matches!(cfg.validate(), Err(ArunError::Validation(_))),
+                "endpoint {bad_endpoint:?} should fail"
+            );
+        }
+
+        // excluded_apps bounds
+        let mut ok_excluded = ArunConfig::default();
+        ok_excluded.prediction.excluded_apps = (0..256).map(|i| format!("app{i}.exe")).collect();
+        assert!(ok_excluded.validate().is_ok());
+
+        let mut too_many_excluded = ArunConfig::default();
+        too_many_excluded.prediction.excluded_apps =
+            (0..257).map(|i| format!("app{i}.exe")).collect();
+        assert!(matches!(
+            too_many_excluded.validate(),
+            Err(ArunError::Validation(_))
+        ));
+
+        for bad_app in ["", "   ", "bad\0app.exe", &"x".repeat(129)] {
+            let mut cfg = ArunConfig::default();
+            cfg.prediction.excluded_apps = vec![bad_app.into()];
+            assert!(
+                matches!(cfg.validate(), Err(ArunError::Validation(_))),
+                "excluded app {bad_app:?} should fail"
+            );
+        }
     }
 }
