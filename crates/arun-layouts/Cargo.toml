@@ -1,0 +1,12 @@
+[package]
+name = "arun-layouts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fixed Bangla keyboard layouts and .avrolayout XML parser for ARUN"
+
+[dependencies]
+arun-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "arun-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pluggable Bangla/English voice capture and speech recognition for ARUN"
+
+[dependencies]
+arun-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
