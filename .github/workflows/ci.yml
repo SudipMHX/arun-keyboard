@@ -40,6 +40,8 @@ jobs:
         run: cargo test --workspace
       - name: Run integration & regression tests
         run: cargo test --manifest-path tests/Cargo.toml
+      - name: Check benchmarks compile
+        run: cargo check --manifest-path benchmarks/Cargo.toml
 
   frontend:
     name: Frontend (React + TypeScript)

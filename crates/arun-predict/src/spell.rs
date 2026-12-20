@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arun_core::{is_kar, is_vowel, ANUSVARA, HASANTA, KHANDATTA, NUKTA, ZWJ, ZWNJ};
@@ -18,6 +20,7 @@ const CUSTOM_DICT_HEADER: &str =
     "// Custom Bangla Dictionary for Avro Spell Checker (Do not remove this line)";
 const MANUAL_WEIGHT: usize = 1;
 const PHONETIC_WEIGHT: usize = 9;
+static CUSTOM_DICT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Replaces decomposed Nukta sequences (`ব+়`, `ড+়`, `ঢ+়`, `য+়`) with their
 /// canonical precomposed Unicode Bangla characters (`র`, `ড়`, `ঢ়`, `য়`).
@@ -381,23 +384,52 @@ impl CustomDictionary {
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> Result<(), PredictorError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                PredictorError::InvalidInput(format!(
-                    "failed to create dir {}: {err}",
-                    parent.display()
-                ))
-            })?;
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    PredictorError::InvalidInput(format!(
+                        "failed to create dir {}: {err}",
+                        parent.display()
+                    ))
+                })?;
+            }
         }
-        let tmp = path.with_extension("dat.tmp");
-        fs::write(&tmp, self.to_string_formatted()).map_err(|err| {
-            PredictorError::InvalidInput(format!("failed to write {}: {err}", tmp.display()))
-        })?;
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        let seq = CUSTOM_DICT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("custom-dict");
+        let tmp_name = format!(".{file_name}.{}.{seq}.tmp", std::process::id());
+        let tmp_path = match path.parent() {
+            Some(parent) => parent.join(tmp_name),
+            None => Path::new(&tmp_name).to_path_buf(),
+        };
+
+        let content = self.to_string_formatted();
+        let write_res = (|| -> std::io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(PredictorError::InvalidInput(format!(
+                "failed to write {}: {err}",
+                tmp_path.display()
+            )));
         }
-        fs::rename(&tmp, path).map_err(|err| {
-            PredictorError::InvalidInput(format!("failed to rename {}: {err}", path.display()))
-        })?;
+
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(PredictorError::InvalidInput(format!(
+                "failed to rename {}: {err}",
+                path.display()
+            )));
+        }
         Ok(())
     }
 
