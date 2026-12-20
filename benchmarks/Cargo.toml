@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "arun-benchmarks"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+arun-core = { path = "../crates/arun-core" }
+arun-phonetic = { path = "../crates/arun-phonetic" }
+arun-layouts = { path = "../crates/arun-layouts" }
+arun-predict = { path = "../crates/arun-predict" }
