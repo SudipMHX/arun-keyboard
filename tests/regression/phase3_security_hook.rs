@@ -14,7 +14,7 @@ use arun_hook::{
 };
 use arun_layouts::{load_builtin, BuiltInLayout, LayoutEngine, LayoutStyle};
 use arun_phonetic::{AutoCorrectDict, PersonalDictionary, PhoneticOptions, PhoneticSession};
-use arun_predict::LearningStore;
+use arun_predict::{LearningStore, NextWordPredictor};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -280,6 +280,7 @@ fn privacy_suppression_blocks_learning_and_candidate_saving_on_password_and_excl
     let probhat = load_builtin(BuiltInLayout::Probhat).expect("load probhat");
     let mut layout = LayoutEngine::new(probhat, LayoutStyle::Modern);
     let learning = LearningStore::open_in_memory().expect("open learning store");
+    let mut predictor = NextWordPredictor::new();
 
     // Case 1: Password field inside an otherwise allowed app (notepad.exe)
     ime.is_password_field = true;
@@ -297,10 +298,12 @@ fn privacy_suppression_blocks_learning_and_candidate_saving_on_password_and_excl
             &learning,
             &status,
             &config,
+            &mut predictor,
         );
     }
     if ime.candidates.len() > 1 {
-        let _ = ime.process_select_candidate(1, &mut phonetic, &status, &config);
+        let _ =
+            ime.process_select_candidate(1, &mut phonetic, &learning, &status, &config, &predictor);
     }
     let _ = ime.process_key(
         &KeyEvent {
@@ -313,6 +316,7 @@ fn privacy_suppression_blocks_learning_and_candidate_saving_on_password_and_excl
         &learning,
         &status,
         &config,
+        &mut predictor,
     );
 
     assert_eq!(learning.word_frequency("আমি").unwrap(), 0);
@@ -337,10 +341,12 @@ fn privacy_suppression_blocks_learning_and_candidate_saving_on_password_and_excl
             &learning,
             &status,
             &config,
+            &mut predictor,
         );
     }
     if ime.candidates.len() > 1 {
-        let _ = ime.process_select_candidate(1, &mut phonetic, &status, &config);
+        let _ =
+            ime.process_select_candidate(1, &mut phonetic, &learning, &status, &config, &predictor);
     }
     let _ = ime.process_key(
         &KeyEvent {
@@ -353,6 +359,7 @@ fn privacy_suppression_blocks_learning_and_candidate_saving_on_password_and_excl
         &learning,
         &status,
         &config,
+        &mut predictor,
     );
 
     assert_eq!(learning.word_frequency("আমি").unwrap(), 0);
@@ -390,6 +397,7 @@ fn injector_and_ime_handle_extended_navigation_keys_and_utf16_surrogate_pairs() 
     let probhat = load_builtin(BuiltInLayout::Probhat).expect("load probhat");
     let mut layout = LayoutEngine::new(probhat, LayoutStyle::Modern);
     let learning = LearningStore::open_in_memory().expect("open learning store");
+    let mut predictor = NextWordPredictor::new();
     let config = ArunConfig::default();
     let status = TypingStatus {
         language: TypingLanguage::Bangla,
@@ -411,6 +419,7 @@ fn injector_and_ime_handle_extended_navigation_keys_and_utf16_surrogate_pairs() 
             &learning,
             &status,
             &config,
+            &mut predictor,
         );
         let actions = ime.process_key(
             &KeyEvent {
@@ -423,6 +432,7 @@ fn injector_and_ime_handle_extended_navigation_keys_and_utf16_surrogate_pairs() 
             &learning,
             &status,
             &config,
+            &mut predictor,
         );
         assert!(matches!(
             actions.as_slice(),
