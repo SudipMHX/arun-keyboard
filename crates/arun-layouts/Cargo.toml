@@ -7,6 +7,7 @@ description = "Fixed Bangla keyboard layouts and .avrolayout XML parser for ARUN
 
 [dependencies]
 arun-core.workspace = true
+quick-xml.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

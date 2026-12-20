@@ -141,7 +141,105 @@ pub enum KeyCode {
     NumSubtract,
 }
 
+/// Selector for one of the four modifier slots in [`KeySlot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotKind {
+    Normal,
+    Shift,
+    AltGr,
+    ShiftAltGr,
+}
+
 impl KeyCode {
+    /// Parses an `.avrolayout` v5 `<KeyData>` child tag name (e.g. `"Key_OEM3_Normal"`, `"Num1"`)
+    /// into `(KeyCode, SlotKind)`.
+    pub fn from_xml_tag(tag: &str) -> Option<(Self, SlotKind)> {
+        if let Some(key) = match tag {
+            "Num0" => Some(Self::Num0),
+            "Num1" => Some(Self::Num1),
+            "Num2" => Some(Self::Num2),
+            "Num3" => Some(Self::Num3),
+            "Num4" => Some(Self::Num4),
+            "Num5" => Some(Self::Num5),
+            "Num6" => Some(Self::Num6),
+            "Num7" => Some(Self::Num7),
+            "Num8" => Some(Self::Num8),
+            "Num9" => Some(Self::Num9),
+            "NumAdd" => Some(Self::NumAdd),
+            "NumDecimal" => Some(Self::NumDecimal),
+            "NumDivide" => Some(Self::NumDivide),
+            "NumMultiply" => Some(Self::NumMultiply),
+            "NumSubtract" => Some(Self::NumSubtract),
+            _ => None,
+        } {
+            return Some((key, SlotKind::Normal));
+        }
+
+        let (stem, slot) = if let Some(s) = tag.strip_suffix("_ShiftAltGr") {
+            (s, SlotKind::ShiftAltGr)
+        } else if let Some(s) = tag.strip_suffix("_AltGr") {
+            (s, SlotKind::AltGr)
+        } else if let Some(s) = tag.strip_suffix("_Shift") {
+            (s, SlotKind::Shift)
+        } else {
+            let s = tag.strip_suffix("_Normal")?;
+            (s, SlotKind::Normal)
+        };
+
+        let key = match stem {
+            "Key_OEM3" => Self::Oem3,
+            "Key_1" => Self::Digit1,
+            "Key_2" => Self::Digit2,
+            "Key_3" => Self::Digit3,
+            "Key_4" => Self::Digit4,
+            "Key_5" => Self::Digit5,
+            "Key_6" => Self::Digit6,
+            "Key_7" => Self::Digit7,
+            "Key_8" => Self::Digit8,
+            "Key_9" => Self::Digit9,
+            "Key_0" => Self::Digit0,
+            "Key_MINUS" => Self::Minus,
+            "Key_PLUS" => Self::Plus,
+            "Key_Q" => Self::Q,
+            "Key_W" => Self::W,
+            "Key_E" => Self::E,
+            "Key_R" => Self::R,
+            "Key_T" => Self::T,
+            "Key_Y" => Self::Y,
+            "Key_U" => Self::U,
+            "Key_I" => Self::I,
+            "Key_O" => Self::O,
+            "Key_P" => Self::P,
+            "Key_OEM4" => Self::Oem4,
+            "Key_OEM6" => Self::Oem6,
+            "Key_OEM5" => Self::Oem5,
+            "Key_A" => Self::A,
+            "Key_S" => Self::S,
+            "Key_D" => Self::D,
+            "Key_F" => Self::F,
+            "Key_G" => Self::G,
+            "Key_H" => Self::H,
+            "Key_J" => Self::J,
+            "Key_K" => Self::K,
+            "Key_L" => Self::L,
+            "Key_OEM1" => Self::Oem1,
+            "Key_OEM7" => Self::Oem7,
+            "Key_Z" => Self::Z,
+            "Key_X" => Self::X,
+            "Key_C" => Self::C,
+            "Key_V" => Self::V,
+            "Key_B" => Self::B,
+            "Key_N" => Self::N,
+            "Key_M" => Self::M,
+            "Key_COMMA" => Self::Comma,
+            "Key_PERIOD" => Self::Period,
+            "Key_OEM2" => Self::Oem2,
+            _ => return None,
+        };
+
+        Some((key, slot))
+    }
+
     /// Returns `true` if this key belongs to the numeric keypad.
     pub fn is_numpad(self) -> bool {
         matches!(
