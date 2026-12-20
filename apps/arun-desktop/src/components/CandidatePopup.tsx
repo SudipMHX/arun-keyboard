@@ -1,0 +1,283 @@
+import { useEffect, useState, type KeyboardEvent } from "react";
+import { AlertTriangle, Crosshair, Sparkles } from "lucide-react";
+import {
+  applyDocumentAppearance,
+  setCandidateWindowSurface,
+} from "../lib/appearance";
+import {
+  commitCandidate,
+  dismissCandidate,
+  getCandidateState,
+  getConfig,
+  selectCandidate,
+  subscribeCandidatesUpdated,
+  subscribeConfigUpdated,
+} from "../lib/tauri";
+import type { CandidatePopupState, CandidateSource } from "../types/arun";
+
+const MAX_VISIBLE_CANDIDATES = 8;
+
+const EMPTY_POPUP_STATE: CandidatePopupState = {
+  visible: false,
+  raw_input: "",
+  selected_index: 0,
+  candidates: [],
+  caret_available: true,
+  target_elevated: false,
+  target_process: null,
+};
+
+function formatSourceLabel(source: CandidateSource): string {
+  return source;
+}
+
+export function CandidatePopup() {
+  const [popupState, setPopupState] =
+    useState<CandidatePopupState>(EMPTY_POPUP_STATE);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setCandidateWindowSurface(true);
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    async function bootstrap() {
+      try {
+        const [initialPopup, initialConfig] = await Promise.all([
+          getCandidateState(),
+          getConfig(),
+        ]);
+        if (!active) return;
+        setPopupState(initialPopup);
+        applyDocumentAppearance(initialConfig);
+
+        const [unlistenCandidates, unlistenConfig] = await Promise.all([
+          subscribeCandidatesUpdated((nextState) => {
+            if (!active) return;
+            setPopupState(nextState);
+          }),
+          subscribeConfigUpdated((nextConfig) => {
+            if (!active) return;
+            applyDocumentAppearance(nextConfig);
+          }),
+        ]);
+
+        if (!active) {
+          unlistenCandidates();
+          unlistenConfig();
+          return;
+        }
+        unlisteners.push(unlistenCandidates, unlistenConfig);
+      } catch {
+        // Keep popup resilient if IPC is unavailable during early startup
+      }
+    }
+
+    void bootstrap();
+
+    return () => {
+      active = false;
+      setCandidateWindowSurface(false);
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, []);
+
+  const visibleCandidates = popupState.candidates.slice(
+    0,
+    MAX_VISIBLE_CANDIDATES,
+  );
+  const selectedIndex =
+    visibleCandidates.length > 0
+      ? Math.min(popupState.selected_index, visibleCandidates.length - 1)
+      : 0;
+
+  const hasAutoCorrect =
+    visibleCandidates[selectedIndex]?.source === "AutoCorrect" ||
+    visibleCandidates[0]?.source === "AutoCorrect";
+
+  async function handleSelect(index: number) {
+    setPopupState((prev) => ({ ...prev, selected_index: index }));
+    try {
+      await selectCandidate(index);
+    } catch {
+      // Errors are handled gracefully; Rust hook worker keeps authoritative state
+    }
+  }
+
+  function handleListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!visibleCandidates.length) return;
+
+    if (event.key === "ArrowDown" || event.key === "Tab") {
+      event.preventDefault();
+      const next = (selectedIndex + 1) % visibleCandidates.length;
+      void handleSelect(next);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const prev =
+        (selectedIndex - 1 + visibleCandidates.length) %
+        visibleCandidates.length;
+      void handleSelect(prev);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      void commitCandidate();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      void dismissCandidate();
+    } else if (event.key >= "1" && event.key <= "8") {
+      const idx = Number(event.key) - 1;
+      if (idx < visibleCandidates.length) {
+        event.preventDefault();
+        void handleSelect(idx);
+      }
+    }
+  }
+
+  if (!popupState.visible || visibleCandidates.length === 0) {
+    return (
+      <div
+        data-testid="candidate-popup-hidden"
+        className="h-full w-full bg-transparent"
+        aria-hidden="true"
+      />
+    );
+  }
+
+  const activeDescendantId = `arun-candidate-option-${selectedIndex}`;
+
+  return (
+    <div
+      data-testid="candidate-popup"
+      className="flex h-full w-full items-start justify-start bg-transparent p-1.5 select-none"
+    >
+      <div className="arun-candidate-surface flex w-full flex-col overflow-hidden rounded-xl text-[var(--arun-text-primary)]">
+        {/* Header strip */}
+        <header className="flex items-center justify-between gap-2 border-b border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              className="h-2 w-2 shrink-0 rounded-full bg-[var(--arun-accent)]"
+              aria-hidden="true"
+            />
+            <span
+              data-testid="candidate-raw-input"
+              className="font-mono-code truncate text-xs font-semibold tracking-tight text-[var(--arun-text-primary)]"
+              title={popupState.raw_input}
+            >
+              {popupState.raw_input || "…"}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {hasAutoCorrect && (
+              <span
+                data-testid="autocorrect-badge"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--arun-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--arun-accent)]"
+              >
+                <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                AutoCorrect
+              </span>
+            )}
+            {popupState.target_elevated && (
+              <span
+                data-testid="elevated-warning-badge"
+                title={
+                  popupState.target_process
+                    ? `${popupState.target_process} is elevated (UIPI)`
+                    : "Target window is elevated (UIPI)"
+                }
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--arun-status-warn-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--arun-status-warn)]"
+              >
+                <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
+                Elevated app
+              </span>
+            )}
+            {!popupState.caret_available && (
+              <span
+                data-testid="caret-fallback-badge"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--arun-text-muted)]"
+              >
+                <Crosshair className="h-2.5 w-2.5" aria-hidden="true" />
+                Caret fallback
+              </span>
+            )}
+          </div>
+        </header>
+
+        {/* Candidate Listbox (max 8 items) */}
+        <div
+          role="listbox"
+          tabIndex={0}
+          aria-label="Bangla phonetic candidates"
+          aria-activedescendant={activeDescendantId}
+          onKeyDown={handleListKeyDown}
+          onMouseDown={(event) => event.preventDefault()}
+          className="flex flex-col gap-0.5 p-1 focus:outline-none"
+        >
+          {visibleCandidates.map((item, index) => {
+            const isSelected = index === selectedIndex;
+            const isHovered = hoveredIndex === index && !isSelected;
+
+            return (
+              <button
+                key={`${item.text}-${item.source}-${index}`}
+                id={`arun-candidate-option-${index}`}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setHoveredIndex(index)}
+                onMouseLeave={() => setHoveredIndex(null)}
+                onClick={() => void handleSelect(index)}
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-0.5 text-left ${
+                  isSelected
+                    ? "bg-[var(--arun-accent)] text-white"
+                    : isHovered
+                      ? "bg-[var(--arun-bg-hover)] text-[var(--arun-text-primary)]"
+                      : "bg-transparent text-[var(--arun-text-primary)]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`font-mono-code inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-bold ${
+                      isSelected
+                        ? "bg-white/20 text-white"
+                        : "border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] text-[var(--arun-text-muted)]"
+                    }`}
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="font-bangla truncate text-[15px] leading-snug font-medium">
+                    {item.text}
+                  </span>
+                </span>
+
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    isSelected
+                      ? "bg-white/20 text-white"
+                      : item.source === "AutoCorrect"
+                        ? "bg-[var(--arun-accent-soft)] text-[var(--arun-accent)]"
+                        : "text-[var(--arun-text-muted)]"
+                  }`}
+                >
+                  {formatSourceLabel(item.source)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Footer Micro-hint */}
+        <footer className="flex items-center justify-between border-t border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-2.5 py-1 text-[10px] font-medium text-[var(--arun-text-muted)]">
+          <span>↑↓ / Tab · Space commit · Esc cancel</span>
+          {popupState.target_process && (
+            <span className="font-mono-code max-w-[85px] truncate opacity-80">
+              {popupState.target_process}
+            </span>
+          )}
+        </footer>
+      </div>
+    </div>
+  );
+}

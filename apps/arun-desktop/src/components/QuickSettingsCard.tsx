@@ -1,11 +1,20 @@
 import { RotateCcw, Sliders } from "lucide-react";
-import type { ArunConfig, ColorMode } from "../types/arun";
+import type {
+  ArunConfig,
+  ColorMode,
+  OutputEncoding,
+  TypingPreviewMode,
+  TypingStatus,
+} from "../types/arun";
 
 interface QuickSettingsCardProps {
   config: ArunConfig;
+  typingStatus: TypingStatus;
   isSaving: boolean;
   onUpdateConfig: (nextConfig: ArunConfig, actionLabel: string) => void;
   onResetConfig: () => void;
+  onToggleOutputEncoding: () => void;
+  onChangePreviewMode: (mode: TypingPreviewMode) => void;
 }
 
 interface ToggleRowProps {
@@ -66,11 +75,24 @@ const COLOR_MODES: { value: ColorMode; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
+const PREVIEW_MODES: { value: TypingPreviewMode; label: string }[] = [
+  { value: "ClassicPreview", label: "Classic Preview" },
+  { value: "LiveInline", label: "Live Inline" },
+];
+
+const OUTPUT_ENCODINGS: { value: OutputEncoding; label: string }[] = [
+  { value: "Unicode", label: "Unicode" },
+  { value: "BijoyAnsi", label: "Bijoy ANSI" },
+];
+
 export function QuickSettingsCard({
   config,
+  typingStatus,
   isSaving,
   onUpdateConfig,
   onResetConfig,
+  onToggleOutputEncoding,
+  onChangePreviewMode,
 }: QuickSettingsCardProps) {
   return (
     <section className="arun-glass rounded-2xl p-5" aria-label="Quick Settings">
@@ -84,7 +106,7 @@ export function QuickSettingsCard({
               Quick Settings
             </h2>
             <p className="text-xs text-[var(--arun-text-muted)]">
-              Changes validate and persist atomically to ARUN config
+              Changes validate and persist atomically to ARUN config & live IME
             </p>
           </div>
         </div>
@@ -101,10 +123,92 @@ export function QuickSettingsCard({
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-4 py-3">
+          <div>
+            <span className="block text-sm font-semibold text-[var(--arun-text-primary)]">
+              Output Encoding
+            </span>
+            <p className="text-xs text-[var(--arun-text-muted)]">
+              Switch live output between Unicode UTF-8 and Bijoy ANSI
+            </p>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Output Encoding"
+            className="inline-flex shrink-0 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] p-0.5"
+          >
+            {OUTPUT_ENCODINGS.map((option) => {
+              const selected = typingStatus.output_encoding === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={isSaving}
+                  onClick={() => {
+                    if (!selected) {
+                      onToggleOutputEncoding();
+                    }
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60 ${
+                    selected
+                      ? "arun-accent-pill"
+                      : "text-[var(--arun-text-secondary)] hover:text-[var(--arun-text-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-4 py-3">
+          <div>
+            <span className="block text-sm font-semibold text-[var(--arun-text-primary)]">
+              Phonetic Preview Mode
+            </span>
+            <p className="text-xs text-[var(--arun-text-muted)]">
+              Choose floating candidate popup or direct live inline typing
+            </p>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Phonetic Preview Mode"
+            className="inline-flex shrink-0 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] p-0.5"
+          >
+            {PREVIEW_MODES.map((option) => {
+              const selected = typingStatus.preview_mode === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={isSaving}
+                  onClick={() => {
+                    if (!selected) {
+                      onChangePreviewMode(option.value);
+                    }
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-[var(--arun-accent)] disabled:opacity-60 ${
+                    selected
+                      ? "arun-accent-pill"
+                      : "text-[var(--arun-text-secondary)] hover:text-[var(--arun-text-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <ToggleRow
           id="toggle-preview-window"
           label="Show Phonetic Preview Window"
-          description="Display floating candidate popup near caret (otherwise live inline)"
+          description="Persist floating candidate popup preference in ARUN config"
           checked={config.phonetic.show_preview_window}
           disabled={isSaving}
           onChange={(checked) =>

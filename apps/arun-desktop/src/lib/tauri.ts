@@ -3,13 +3,18 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   type AppInfo,
   type ArunConfig,
+  type CandidatePopupState,
   createDefaultConfig,
+  type HookEnvironmentStatus,
   type InputMethodMode,
+  type TypingPreviewMode,
   type TypingStatus,
 } from "../types/arun";
 
 export const EVENT_CONFIG_UPDATED = "arun://config-updated";
 export const EVENT_TYPING_STATUS_CHANGED = "arun://typing-status-changed";
+export const EVENT_CANDIDATES_UPDATED = "arun://candidates-updated";
+export const EVENT_HOOK_ENVIRONMENT_CHANGED = "arun://hook-environment-changed";
 
 interface TauriWindow extends Window {
   __TAURI_INTERNALS__?: unknown;
@@ -22,6 +27,32 @@ export function isTauriRuntime(): boolean {
   );
 }
 
+function createDefaultPreviewCandidates(): CandidatePopupState {
+  return {
+    visible: true,
+    raw_input: "ami",
+    selected_index: 0,
+    candidates: [
+      { text: "আমি", source: "Phonetic", score: 100 },
+      { text: "আমী", source: "Dictionary", score: 86 },
+      { text: "অমি", source: "Dictionary", score: 72 },
+      { text: "ami", source: "Raw", score: 10 },
+    ],
+    caret_available: true,
+    target_elevated: false,
+    target_process: "notepad.exe",
+  };
+}
+
+function createDefaultPreviewHookStatus(): HookEnvironmentStatus {
+  return {
+    hook_installed: false,
+    target_elevated: false,
+    target_process: null,
+    caret_available: true,
+  };
+}
+
 // Stateful standalone preview store for browser-only `pnpm dev` / unit testing
 // when the Tauri native host is not present.
 let previewConfig: ArunConfig = createDefaultConfig();
@@ -32,9 +63,13 @@ let previewStatus: TypingStatus = {
   output_encoding: "Unicode",
   voice_state: "Idle",
 };
+let previewCandidateState: CandidatePopupState = createDefaultPreviewCandidates();
+let previewHookStatus: HookEnvironmentStatus = createDefaultPreviewHookStatus();
 
 const configListeners = new Set<(config: ArunConfig) => void>();
 const statusListeners = new Set<(status: TypingStatus) => void>();
+const candidateListeners = new Set<(state: CandidatePopupState) => void>();
+const hookStatusListeners = new Set<(status: HookEnvironmentStatus) => void>();
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -54,6 +89,13 @@ function emitPreviewStatus(status: TypingStatus): void {
   }
 }
 
+function emitPreviewCandidates(state: CandidatePopupState): void {
+  const snapshot = clone(state);
+  for (const listener of candidateListeners) {
+    listener(snapshot);
+  }
+}
+
 export function resetPreviewStoreForTests(): void {
   previewConfig = createDefaultConfig();
   previewStatus = {
@@ -63,8 +105,12 @@ export function resetPreviewStoreForTests(): void {
     output_encoding: "Unicode",
     voice_state: "Idle",
   };
+  previewCandidateState = createDefaultPreviewCandidates();
+  previewHookStatus = createDefaultPreviewHookStatus();
   configListeners.clear();
   statusListeners.clear();
+  candidateListeners.clear();
+  hookStatusListeners.clear();
 }
 
 export async function getAppInfo(): Promise<AppInfo> {
@@ -154,6 +200,99 @@ export async function setInputMode(mode: InputMethodMode): Promise<TypingStatus>
   return invoke<TypingStatus>("set_input_mode", { mode });
 }
 
+export async function toggleOutputEncoding(): Promise<TypingStatus> {
+  if (!isTauriRuntime()) {
+    previewStatus = {
+      ...previewStatus,
+      output_encoding:
+        previewStatus.output_encoding === "Unicode" ? "BijoyAnsi" : "Unicode",
+    };
+    emitPreviewStatus(previewStatus);
+    return clone(previewStatus);
+  }
+  return invoke<TypingStatus>("toggle_output_encoding");
+}
+
+export async function setPreviewMode(
+  mode: TypingPreviewMode,
+): Promise<TypingStatus> {
+  if (!isTauriRuntime()) {
+    previewConfig = {
+      ...previewConfig,
+      phonetic: {
+        ...previewConfig.phonetic,
+        show_preview_window: mode === "ClassicPreview",
+      },
+    };
+    previewStatus = {
+      ...previewStatus,
+      preview_mode: mode,
+    };
+    emitPreviewConfig(previewConfig);
+    emitPreviewStatus(previewStatus);
+    return clone(previewStatus);
+  }
+  return invoke<TypingStatus>("set_preview_mode", { mode });
+}
+
+export async function getCandidateState(): Promise<CandidatePopupState> {
+  if (!isTauriRuntime()) {
+    return clone(previewCandidateState);
+  }
+  return invoke<CandidatePopupState>("get_candidate_state");
+}
+
+export async function selectCandidate(index: number): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (index >= 0 && index < previewCandidateState.candidates.length) {
+      previewCandidateState = {
+        ...previewCandidateState,
+        selected_index: index,
+      };
+      emitPreviewCandidates(previewCandidateState);
+    }
+    return;
+  }
+  return invoke<void>("select_candidate", { index });
+}
+
+export async function commitCandidate(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewCandidateState = {
+      ...previewCandidateState,
+      visible: false,
+      raw_input: "",
+      selected_index: 0,
+      candidates: [],
+    };
+    emitPreviewCandidates(previewCandidateState);
+    return;
+  }
+  return invoke<void>("commit_candidate");
+}
+
+export async function dismissCandidate(): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewCandidateState = {
+      ...previewCandidateState,
+      visible: false,
+      raw_input: "",
+      selected_index: 0,
+      candidates: [],
+    };
+    emitPreviewCandidates(previewCandidateState);
+    return;
+  }
+  return invoke<void>("dismiss_candidate");
+}
+
+export async function getHookStatus(): Promise<HookEnvironmentStatus> {
+  if (!isTauriRuntime()) {
+    return clone(previewHookStatus);
+  }
+  return invoke<HookEnvironmentStatus>("get_hook_status");
+}
+
 export async function subscribeConfigUpdated(
   handler: (config: ArunConfig) => void,
 ): Promise<UnlistenFn> {
@@ -180,4 +319,35 @@ export async function subscribeTypingStatusChanged(
   return listen<TypingStatus>(EVENT_TYPING_STATUS_CHANGED, (event) => {
     handler(event.payload);
   });
+}
+
+export async function subscribeCandidatesUpdated(
+  handler: (state: CandidatePopupState) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    candidateListeners.add(handler);
+    return () => {
+      candidateListeners.delete(handler);
+    };
+  }
+  return listen<CandidatePopupState>(EVENT_CANDIDATES_UPDATED, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function subscribeHookEnvironmentChanged(
+  handler: (status: HookEnvironmentStatus) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    hookStatusListeners.add(handler);
+    return () => {
+      hookStatusListeners.delete(handler);
+    };
+  }
+  return listen<HookEnvironmentStatus>(
+    EVENT_HOOK_ENVIRONMENT_CHANGED,
+    (event) => {
+      handler(event.payload);
+    },
+  );
 }
