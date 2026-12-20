@@ -12,6 +12,7 @@ apps/arun-desktop/.vite/
 # Tauri build & generated bundles
 apps/arun-desktop/src-tauri/gen/
 apps/arun-desktop/src-tauri/target/
+/dist-release/
 
 # OS / IDE / Logs
 .DS_Store

@@ -145,6 +145,7 @@ pub struct AppState {
     pub osk_visible: AtomicBool,
     pub topbar_positioned: AtomicBool,
     pub osk_positioned: AtomicBool,
+    pub portable: AtomicBool,
     live_runtime: Mutex<Option<LiveImeRuntime>>,
 }
 
@@ -288,8 +289,20 @@ impl AppState {
             osk_visible: AtomicBool::new(false),
             topbar_positioned: AtomicBool::new(false),
             osk_positioned: AtomicBool::new(false),
+            portable: AtomicBool::new(false),
             live_runtime: Mutex::new(None),
         })
+    }
+
+    /// Records whether the desktop runtime is operating in portable mode.
+    pub fn set_portable(&self, portable: bool) {
+        self.portable
+            .store(portable, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Returns whether the desktop runtime is operating in portable mode.
+    pub fn is_portable(&self) -> bool {
+        self.portable.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Stores the resolved Tauri bundle resource directory for asset lookups.

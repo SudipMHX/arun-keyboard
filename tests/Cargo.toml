@@ -77,3 +77,11 @@ path = "integration/phase7_full_audit.rs"
 [[test]]
 name = "phase7_security_audit"
 path = "regression/phase7_security_audit.rs"
+
+[[test]]
+name = "phase8_release"
+path = "integration/phase8_release.rs"
+
+[[test]]
+name = "phase8_installer_security"
+path = "regression/phase8_installer_security.rs"
