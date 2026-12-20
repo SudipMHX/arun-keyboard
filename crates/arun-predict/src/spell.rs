@@ -20,6 +20,7 @@ const CUSTOM_DICT_HEADER: &str =
     "// Custom Bangla Dictionary for Avro Spell Checker (Do not remove this line)";
 const MANUAL_WEIGHT: usize = 1;
 const PHONETIC_WEIGHT: usize = 9;
+const MAX_SPELL_SUGGEST_CHARS: usize = 64;
 static CUSTOM_DICT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Replaces decomposed Nukta sequences (`ব+়`, `ড+়`, `ঢ+়`, `য+়`) with their
@@ -632,7 +633,7 @@ impl SpellChecker {
     /// Ranked by `ManualWeight * EditDist(word, cand) + PhoneticWeight * EditDist(rev(word), rev(cand))`.
     pub fn suggest_corrections(&self, raw_word: &str) -> Vec<String> {
         let word = unicode_denormalize(raw_word.trim());
-        if word.is_empty() {
+        if word.is_empty() || word.chars().count() > MAX_SPELL_SUGGEST_CHARS {
             return Vec::new();
         }
 
@@ -816,4 +817,28 @@ fn is_ancient_bangla_char(c: char) -> bool {
             | '\u{09F2}'..='\u{09F9}'
             | '\u{09FB}'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggest_corrections_returns_empty_for_oversized_token() {
+        let long_dict_word = "ক".repeat(MAX_SPELL_SUGGEST_CHARS + 1);
+        let dict = Arc::new(WordDictionary::from_words_and_suffixes(
+            &["বাংলাদেশ", "অরুণ", &long_dict_word],
+            &[],
+        ));
+        let checker = SpellChecker::new(dict);
+
+        let huge_token = "অ".repeat(4096);
+        assert!(checker.suggest_corrections(&huge_token).is_empty());
+
+        let just_over_limit = "ক".repeat(MAX_SPELL_SUGGEST_CHARS + 1);
+        assert!(checker.suggest_corrections(&just_over_limit).is_empty());
+
+        // Sanity check: normal short misspelled word still produces suggestions.
+        assert!(!checker.suggest_corrections("অরুন").is_empty());
+    }
 }

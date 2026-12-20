@@ -171,6 +171,15 @@ impl PhoneticSession {
 
     /// Appends a character to the composition buffer and returns the incremental edit delta.
     pub fn push_char(&mut self, ch: char) -> Result<TextEditDelta, PhoneticError> {
+        self.push_char_with_candidates(ch).map(|(delta, _)| delta)
+    }
+
+    /// Appends a character to the composition buffer and returns both the incremental edit delta
+    /// and the ranked candidate list computed for the updated buffer.
+    pub fn push_char_with_candidates(
+        &mut self,
+        ch: char,
+    ) -> Result<(TextEditDelta, Vec<CandidateItem>), PhoneticError> {
         if self.raw_buffer.chars().count() >= MAX_RAW_BUFFER_CHARS {
             return Err(PhoneticError::InvalidInput(format!(
                 "phonetic buffer exceeded {MAX_RAW_BUFFER_CHARS} characters"
@@ -180,27 +189,35 @@ impl PhoneticSession {
         self.raw_buffer.push(ch);
         self.selected_candidate = None;
 
-        let next_preview = self.default_candidate_text(&[]);
+        let candidates = self.candidates_with_extra(&[]);
+        let next_preview = self.select_default_candidate_text(&candidates);
         let delta = compute_edit_delta(&self.committed_preview, &next_preview);
         self.committed_preview = next_preview;
-        Ok(delta)
+        Ok((delta, candidates))
     }
 
     /// Removes the last character from the composition buffer and returns the edit delta.
     pub fn pop_char(&mut self) -> TextEditDelta {
+        self.pop_char_with_candidates().0
+    }
+
+    /// Removes the last character from the composition buffer and returns both the edit delta
+    /// and the ranked candidate list for the remaining buffer.
+    pub fn pop_char_with_candidates(&mut self) -> (TextEditDelta, Vec<CandidateItem>) {
         if self.raw_buffer.pop().is_none() {
-            return TextEditDelta::default();
+            return (TextEditDelta::default(), Vec::new());
         }
         self.selected_candidate = None;
 
-        let next_preview = if self.raw_buffer.is_empty() {
-            String::new()
+        let candidates = if self.raw_buffer.is_empty() {
+            Vec::new()
         } else {
-            self.default_candidate_text(&[])
+            self.candidates_with_extra(&[])
         };
+        let next_preview = self.select_default_candidate_text(&candidates);
         let delta = compute_edit_delta(&self.committed_preview, &next_preview);
         self.committed_preview = next_preview;
-        delta
+        (delta, candidates)
     }
 
     /// Manually selects a candidate for the active composition, returns the edit delta,
@@ -336,8 +353,7 @@ impl PhoneticSession {
         tracing::debug!("phonetic session reset");
     }
 
-    fn default_candidate_text(&self, extra_suggestions: &[String]) -> String {
-        let candidates = self.candidates_with_extra(extra_suggestions);
+    fn select_default_candidate_text(&self, candidates: &[CandidateItem]) -> String {
         if candidates.is_empty() {
             return String::new();
         }
@@ -445,4 +461,108 @@ pub fn escape_special_chars(input: &str) -> String {
                 && c != DARI
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct CountingMockProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl PhoneticSuggestionProvider for CountingMockProvider {
+        fn suggest(&self, raw_middle: &str, _phonetic_bangla: &str) -> Vec<String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            match raw_middle {
+                "a" => vec!["আ".into()],
+                "am" => vec!["আম".into(), "আমার".into()],
+                "ami" => vec!["আমি".into(), "আমির".into()],
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn push_and_pop_with_candidates_match_legacy_methods_and_call_provider_once() {
+        let calls_combined = Arc::new(AtomicUsize::new(0));
+        let calls_legacy = Arc::new(AtomicUsize::new(0));
+
+        let mut combined = PhoneticSession::new(PhoneticOptions {
+            mode: PhoneticMode::Dictionary,
+            ..PhoneticOptions::default()
+        });
+        combined.set_suggestion_provider(Some(Box::new(CountingMockProvider {
+            calls: Arc::clone(&calls_combined),
+        })));
+
+        let mut legacy = PhoneticSession::new(PhoneticOptions {
+            mode: PhoneticMode::Dictionary,
+            ..PhoneticOptions::default()
+        });
+        legacy.set_suggestion_provider(Some(Box::new(CountingMockProvider {
+            calls: Arc::clone(&calls_legacy),
+        })));
+
+        for ch in ['a', 'm', 'i'] {
+            let (delta_combined, cands_combined) = combined
+                .push_char_with_candidates(ch)
+                .expect("push_char_with_candidates should succeed");
+            let delta_legacy = legacy.push_char(ch).expect("push_char should succeed");
+            let cands_legacy = legacy.candidates();
+
+            assert_eq!(delta_combined, delta_legacy);
+            assert_eq!(cands_combined, cands_legacy);
+            assert_eq!(combined.committed_preview(), legacy.committed_preview());
+            assert_eq!(combined.raw_buffer(), legacy.raw_buffer());
+        }
+
+        // Single search per keystroke in combined path vs two per keystroke in legacy + candidates().
+        assert_eq!(calls_combined.load(Ordering::Relaxed), 3);
+        assert_eq!(calls_legacy.load(Ordering::Relaxed), 6);
+
+        // Pop step-by-step all the way to empty, plus one extra pop on empty.
+        for _ in 0..4 {
+            let (delta_combined, cands_combined) = combined.pop_char_with_candidates();
+            let delta_legacy = legacy.pop_char();
+            let cands_legacy = legacy.candidates();
+
+            assert_eq!(delta_combined, delta_legacy);
+            assert_eq!(cands_combined, cands_legacy);
+            assert_eq!(combined.committed_preview(), legacy.committed_preview());
+            assert_eq!(combined.raw_buffer(), legacy.raw_buffer());
+        }
+
+        assert!(combined.raw_buffer().is_empty());
+        assert!(combined.committed_preview().is_empty());
+        assert_eq!(calls_combined.load(Ordering::Relaxed), 5);
+        assert_eq!(calls_legacy.load(Ordering::Relaxed), 10);
+    }
+
+    #[test]
+    fn push_and_pop_with_candidates_respect_saved_preferences_and_autocorrect() {
+        let mut combined = PhoneticSession::new(PhoneticOptions::default());
+        combined.autocorrect_mut().add_entry("ami", "আমি!");
+
+        let mut legacy = PhoneticSession::new(PhoneticOptions::default());
+        legacy.autocorrect_mut().add_entry("ami", "আমি!");
+
+        for ch in ['a', 'm', 'i'] {
+            let (dc, cc) = combined.push_char_with_candidates(ch).unwrap();
+            let dl = legacy.push_char(ch).unwrap();
+            let cl = legacy.candidates();
+            assert_eq!(dc, dl);
+            assert_eq!(cc, cl);
+        }
+
+        assert_eq!(combined.committed_preview(), "আমি!");
+        let (dc_pop, cc_pop) = combined.pop_char_with_candidates();
+        let dl_pop = legacy.pop_char();
+        let cl_pop = legacy.candidates();
+        assert_eq!(dc_pop, dl_pop);
+        assert_eq!(cc_pop, cl_pop);
+    }
 }

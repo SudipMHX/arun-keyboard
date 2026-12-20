@@ -11,9 +11,16 @@ use crate::types::{KeyCode, KeySlot, LayoutDefinition, LayoutMetadata, SlotKind}
 /// Maximum allowed `.avrolayout` XML payload size (10 MiB).
 pub const MAX_LAYOUT_XML_BYTES: usize = 10 * 1024 * 1024;
 
+/// Maximum allowed XML element nesting depth in `.avrolayout` files.
+pub const MAX_XML_DEPTH: usize = 32;
+
+/// Maximum allowed key element nodes under `<KeyData>` in `.avrolayout` files.
+pub const MAX_LAYOUT_KEY_NODES: usize = 1024;
+
 /// Parses an `.avrolayout` XML string (v5, or migrates v4 key names) into a [`LayoutDefinition`].
 ///
-/// Enforces XXE/DTD rejection (`<!DOCTYPE` / `<!ENTITY`) and [`MAX_LAYOUT_XML_BYTES`].
+/// Enforces XXE/DTD rejection (`<!DOCTYPE` / `<!ENTITY`), [`MAX_LAYOUT_XML_BYTES`],
+/// [`MAX_XML_DEPTH`], and [`MAX_LAYOUT_KEY_NODES`].
 pub fn parse_avrolayout_xml(id: &str, xml: &str) -> Result<LayoutDefinition, LayoutError> {
     if xml.len() > MAX_LAYOUT_XML_BYTES {
         return Err(LayoutError::XmlParse(format!(
@@ -41,6 +48,11 @@ pub fn parse_avrolayout_xml(id: &str, xml: &str) -> Result<LayoutDefinition, Lay
             Ok(Event::Start(e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
                 stack.push(tag);
+                if stack.len() > MAX_XML_DEPTH {
+                    return Err(LayoutError::XmlParse(format!(
+                        "XML nesting depth exceeds maximum of {MAX_XML_DEPTH}"
+                    )));
+                }
                 current_cdata.clear();
                 current_text.clear();
                 current_has_cdata = false;
@@ -48,7 +60,7 @@ pub fn parse_avrolayout_xml(id: &str, xml: &str) -> Result<LayoutDefinition, Lay
             Ok(Event::Empty(e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
                 if stack.last().map(String::as_str) == Some("KeyData") {
-                    raw_keys.push((tag, String::new()));
+                    push_raw_key(&mut raw_keys, tag, String::new())?;
                 }
             }
             Ok(Event::CData(e)) => {
@@ -103,7 +115,7 @@ pub fn parse_avrolayout_xml(id: &str, xml: &str) -> Result<LayoutDefinition, Lay
                         _ => {}
                     }
                 } else if parent == Some("KeyData") {
-                    raw_keys.push((tag, value));
+                    push_raw_key(&mut raw_keys, tag, value)?;
                 }
 
                 current_cdata.clear();
@@ -252,5 +264,88 @@ fn decode_entity_token(token: &str) -> Option<String> {
             .and_then(char::from_u32)
             .map(|c| c.to_string()),
         _ => None,
+    }
+}
+
+fn push_raw_key(
+    raw_keys: &mut Vec<(String, String)>,
+    tag: String,
+    value: String,
+) -> Result<(), LayoutError> {
+    raw_keys.push((tag, value));
+    if raw_keys.len() > MAX_LAYOUT_KEY_NODES {
+        return Err(LayoutError::XmlParse(format!(
+            "layout key node count exceeds maximum of {MAX_LAYOUT_KEY_NODES}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrap_layout_xml(body: &str) -> String {
+        format!(
+            "<Layout><AvroKeyboardVersion>5</AvroKeyboardVersion><LayoutName>Test</LayoutName>{body}</Layout>"
+        )
+    }
+
+    #[test]
+    fn rejects_excessive_xml_nesting_depth() {
+        // Depth 32 (Layout -> 31 nested <N> tags) must succeed.
+        let mut ok_body = String::new();
+        for _ in 0..31 {
+            ok_body.push_str("<N>");
+        }
+        for _ in 0..31 {
+            ok_body.push_str("</N>");
+        }
+        let ok_xml = wrap_layout_xml(&ok_body);
+        assert!(parse_avrolayout_xml("depth-ok", &ok_xml).is_ok());
+
+        // Depth 33 (Layout -> 32 nested <N> tags) must fail with XmlParse.
+        let mut bad_body = String::new();
+        for _ in 0..32 {
+            bad_body.push_str("<N>");
+        }
+        for _ in 0..32 {
+            bad_body.push_str("</N>");
+        }
+        let bad_xml = wrap_layout_xml(&bad_body);
+        assert!(matches!(
+            parse_avrolayout_xml("depth-bad", &bad_xml),
+            Err(LayoutError::XmlParse(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_excessive_key_nodes() {
+        let mut ok_keys = String::from("<KeyData>");
+        for _ in 0..MAX_LAYOUT_KEY_NODES {
+            ok_keys.push_str("<Key_A_Normal>ক</Key_A_Normal>");
+        }
+        ok_keys.push_str("</KeyData>");
+        assert!(parse_avrolayout_xml("keys-ok", &wrap_layout_xml(&ok_keys)).is_ok());
+
+        let mut too_many_end_keys = String::from("<KeyData>");
+        for _ in 0..=MAX_LAYOUT_KEY_NODES {
+            too_many_end_keys.push_str("<Key_A_Normal>ক</Key_A_Normal>");
+        }
+        too_many_end_keys.push_str("</KeyData>");
+        assert!(matches!(
+            parse_avrolayout_xml("keys-bad-end", &wrap_layout_xml(&too_many_end_keys)),
+            Err(LayoutError::XmlParse(_))
+        ));
+
+        let mut too_many_empty_keys = String::from("<KeyData>");
+        for _ in 0..=MAX_LAYOUT_KEY_NODES {
+            too_many_empty_keys.push_str("<Key_A_Normal/>");
+        }
+        too_many_empty_keys.push_str("</KeyData>");
+        assert!(matches!(
+            parse_avrolayout_xml("keys-bad-empty", &wrap_layout_xml(&too_many_empty_keys)),
+            Err(LayoutError::XmlParse(_))
+        ));
     }
 }
