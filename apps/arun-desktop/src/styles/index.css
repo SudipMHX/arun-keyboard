@@ -46,6 +46,31 @@
   box-shadow: 0 6px 18px -6px rgba(255, 107, 53, 0.55);
 }
 
+/* Transparent WebView2 surface for floating candidate popup window (?window=candidate) */
+:root[data-window="candidate"],
+:root[data-window="candidate"] body,
+:root[data-window="candidate"] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  overflow: hidden;
+}
+
+/* Lightweight opaque/near-opaque surface with NO backdrop-filter blur for instant low-GPU rendering */
+.arun-candidate-surface {
+  background-color: var(--arun-popup-bg);
+  border: 1px solid var(--arun-border-strong);
+  box-shadow: var(--arun-popup-shadow), inset 0 1px 0 var(--arun-highlight);
+}
+
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

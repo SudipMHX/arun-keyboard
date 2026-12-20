@@ -1,10 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { resetPreviewStoreForTests } from "./lib/tauri";
-import { createDefaultConfig, type ArunConfig, type InputMethodMode, type TypingStatus } from "./types/arun";
+import {
+  createDefaultConfig,
+  type ArunConfig,
+  type HookEnvironmentStatus,
+  type InputMethodMode,
+  type TypingPreviewMode,
+  type TypingStatus,
+} from "./types/arun";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -17,16 +24,18 @@ vi.mock("@tauri-apps/api/event", () => ({
 const mockedInvoke = vi.mocked(invoke);
 const mockedListen = vi.mocked(listen);
 
-describe("ARUN Phase 1 Dashboard Shell", () => {
+describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
   beforeEach(() => {
     resetPreviewStoreForTests();
     vi.clearAllMocks();
+    window.history.replaceState({}, "", "/");
     delete (window as Window & { __TAURI_INTERNALS__?: unknown })
       .__TAURI_INTERNALS__;
   });
 
   afterEach(() => {
     cleanup();
+    window.history.replaceState({}, "", "/");
     delete (window as Window & { __TAURI_INTERNALS__?: unknown })
       .__TAURI_INTERNALS__;
   });
@@ -55,6 +64,12 @@ describe("ARUN Phase 1 Dashboard Shell", () => {
       voice_state: "Idle",
     };
     const config = createDefaultConfig();
+    const hookStatus: HookEnvironmentStatus = {
+      hook_installed: true,
+      target_elevated: false,
+      target_process: "notepad.exe",
+      caret_available: true,
+    };
 
     mockedInvoke.mockImplementation(async (cmd, args) => {
       if (cmd === "get_app_info") {
@@ -69,6 +84,7 @@ describe("ARUN Phase 1 Dashboard Shell", () => {
       }
       if (cmd === "get_config") return config;
       if (cmd === "get_typing_status") return status;
+      if (cmd === "get_hook_status") return hookStatus;
       if (cmd === "toggle_typing_language") {
         status = {
           ...status,
@@ -135,6 +151,12 @@ describe("ARUN Phase 1 Dashboard Shell", () => {
       output_encoding: "Unicode",
       voice_state: "Idle",
     };
+    const hookStatus: HookEnvironmentStatus = {
+      hook_installed: true,
+      target_elevated: false,
+      target_process: "notepad.exe",
+      caret_available: true,
+    };
 
     mockedInvoke.mockImplementation(async (cmd, args) => {
       if (cmd === "get_app_info") {
@@ -149,6 +171,7 @@ describe("ARUN Phase 1 Dashboard Shell", () => {
       }
       if (cmd === "get_config") return currentConfig;
       if (cmd === "get_typing_status") return currentStatus;
+      if (cmd === "get_hook_status") return hookStatus;
       if (cmd === "update_config") {
         const payload = args as { config: ArunConfig };
         currentConfig = payload.config;
@@ -211,5 +234,217 @@ describe("ARUN Phase 1 Dashboard Shell", () => {
     expect(
       screen.getByText("Settings restored to ARUN defaults."),
     ).toBeInTheDocument();
+  });
+
+  it("switches Preview Mode (ClassicPreview <-> LiveInline) and Output Encoding (Unicode <-> BijoyAnsi) via Tauri commands", async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+
+    const currentConfig: ArunConfig = createDefaultConfig();
+    let currentStatus: TypingStatus = {
+      language: "Bangla",
+      input_mode: "Phonetic",
+      preview_mode: "ClassicPreview",
+      output_encoding: "Unicode",
+      voice_state: "Idle",
+    };
+    const hookStatus: HookEnvironmentStatus = {
+      hook_installed: true,
+      target_elevated: false,
+      target_process: "WINWORD.EXE",
+      caret_available: true,
+    };
+
+    mockedInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_app_info") {
+        return {
+          name: "ARUN",
+          bangla_name: "অরুণ",
+          version: "0.1.0",
+          platform: "windows",
+          hook_ready: true,
+          voice_ready: false,
+        };
+      }
+      if (cmd === "get_config") return currentConfig;
+      if (cmd === "get_typing_status") return currentStatus;
+      if (cmd === "get_hook_status") return hookStatus;
+      if (cmd === "toggle_output_encoding") {
+        currentStatus = {
+          ...currentStatus,
+          output_encoding:
+            currentStatus.output_encoding === "Unicode"
+              ? "BijoyAnsi"
+              : "Unicode",
+        };
+        return currentStatus;
+      }
+      if (cmd === "set_preview_mode") {
+        const payload = args as { mode: TypingPreviewMode };
+        currentStatus = {
+          ...currentStatus,
+          preview_mode: payload.mode,
+        };
+        return currentStatus;
+      }
+      return currentStatus;
+    });
+
+    render(<App />);
+
+    const encodingGroup = await screen.findByRole("radiogroup", {
+      name: "Output Encoding",
+    });
+    const unicodeBtn = within(encodingGroup).getByRole("radio", {
+      name: "Unicode",
+    });
+    const bijoyBtn = within(encodingGroup).getByRole("radio", {
+      name: "Bijoy ANSI",
+    });
+
+    expect(unicodeBtn).toHaveAttribute("aria-checked", "true");
+    expect(bijoyBtn).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByTestId("active-output-encoding")).toHaveTextContent(
+      "Unicode (UTF-8)",
+    );
+
+    fireEvent.click(bijoyBtn);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("toggle_output_encoding");
+    });
+    expect(bijoyBtn).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("active-output-encoding")).toHaveTextContent(
+      "Bijoy ANSI",
+    );
+
+    fireEvent.click(unicodeBtn);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledTimes(6);
+    });
+    expect(unicodeBtn).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("active-output-encoding")).toHaveTextContent(
+      "Unicode (UTF-8)",
+    );
+
+    const previewGroup = screen.getByRole("radiogroup", {
+      name: "Phonetic Preview Mode",
+    });
+    const classicBtn = within(previewGroup).getByRole("radio", {
+      name: "Classic Preview",
+    });
+    const liveInlineBtn = within(previewGroup).getByRole("radio", {
+      name: "Live Inline",
+    });
+
+    expect(classicBtn).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("active-preview-mode")).toHaveTextContent(
+      "Classic Preview",
+    );
+
+    fireEvent.click(liveInlineBtn);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("set_preview_mode", {
+        mode: "LiveInline",
+      });
+    });
+    expect(liveInlineBtn).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("active-preview-mode")).toHaveTextContent(
+      "Live Inline",
+    );
+
+    fireEvent.click(classicBtn);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("set_preview_mode", {
+        mode: "ClassicPreview",
+      });
+    });
+    expect(classicBtn).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("active-preview-mode")).toHaveTextContent(
+      "Classic Preview",
+    );
+  });
+
+  it("displays live HookEnvironmentStatus, UIPI elevation warning, and updates on hook-environment-changed event", async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+
+    let hookChangedHandler: ((status: HookEnvironmentStatus) => void) | null =
+      null;
+
+    mockedListen.mockImplementation(async (eventName, handler) => {
+      if (eventName === "arun://hook-environment-changed") {
+        hookChangedHandler = (payload: HookEnvironmentStatus) =>
+          handler({ event: eventName, id: 1, payload });
+      }
+      return () => {};
+    });
+
+    mockedInvoke.mockImplementation(async (cmd) => {
+      if (cmd === "get_app_info") {
+        return {
+          name: "ARUN",
+          bangla_name: "অরুণ",
+          version: "0.1.0",
+          platform: "windows",
+          hook_ready: true,
+          voice_ready: false,
+        };
+      }
+      if (cmd === "get_config") return createDefaultConfig();
+      if (cmd === "get_typing_status") {
+        return {
+          language: "Bangla",
+          input_mode: "Phonetic",
+          preview_mode: "ClassicPreview",
+          output_encoding: "Unicode",
+          voice_state: "Idle",
+        };
+      }
+      if (cmd === "get_hook_status") {
+        return {
+          hook_installed: true,
+          target_elevated: true,
+          target_process: "powershell.exe",
+          caret_available: false,
+        };
+      }
+      return {};
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByTestId("uipi-elevation-warning"),
+    ).toHaveTextContent(/powershell\.exe/);
+    expect(screen.getByTestId("hook-installed-status")).toHaveTextContent(
+      "Installed",
+    );
+    expect(screen.getByTestId("hook-target-process")).toHaveTextContent(
+      "powershell.exe",
+    );
+    expect(screen.getByTestId("hook-caret-status")).toHaveTextContent(
+      "Window Fallback",
+    );
+    expect(screen.getByTestId("hook-caret-status")).toHaveTextContent("UIPI");
+
+    expect(hookChangedHandler).not.toBeNull();
+    hookChangedHandler!({
+      hook_installed: true,
+      target_elevated: false,
+      target_process: "notepad.exe",
+      caret_available: true,
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("uipi-elevation-warning"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("hook-target-process")).toHaveTextContent(
+      "notepad.exe",
+    );
+    expect(screen.getByTestId("hook-caret-status")).toHaveTextContent(
+      "Native Caret",
+    );
   });
 });

@@ -14,6 +14,36 @@ export type OutputEncoding = "Unicode" | "BijoyAnsi";
 
 export type VoiceState = "Idle" | "Listening" | "Processing" | "Error";
 
+export type CandidateSource =
+  | "Phonetic"
+  | "Dictionary"
+  | "AutoCorrect"
+  | "Prediction"
+  | "Raw";
+
+export interface CandidateItem {
+  text: string;
+  source: CandidateSource;
+  score: number;
+}
+
+export interface CandidatePopupState {
+  visible: boolean;
+  raw_input: string;
+  selected_index: number;
+  candidates: CandidateItem[];
+  caret_available: boolean;
+  target_elevated: boolean;
+  target_process: string | null;
+}
+
+export interface HookEnvironmentStatus {
+  hook_installed: boolean;
+  target_elevated: boolean;
+  target_process: string | null;
+  caret_available: boolean;
+}
+
 export type WindowKind =
   | "Main"
   | "TopBar"

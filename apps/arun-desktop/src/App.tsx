@@ -1,18 +1,27 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import { CandidatePopup } from "./components/CandidatePopup";
 import { QuickSettingsCard } from "./components/QuickSettingsCard";
 import { ReadinessGrid } from "./components/ReadinessGrid";
 import { SidebarNav } from "./components/SidebarNav";
 import { StudioHeader } from "./components/StudioHeader";
 import {
+  applyDocumentAppearance,
+  isCandidateWindow,
+} from "./lib/appearance";
+import {
   getAppInfo,
   getConfig,
+  getHookStatus,
   getTypingStatus,
   isTauriRuntime,
   resetConfig,
   setInputMode,
+  setPreviewMode,
   subscribeConfigUpdated,
+  subscribeHookEnvironmentChanged,
   subscribeTypingStatusChanged,
+  toggleOutputEncoding,
   toggleTypingLanguage,
   updateConfig,
 } from "./lib/tauri";
@@ -20,8 +29,10 @@ import {
   type AppInfo,
   type ArunConfig,
   createDefaultConfig,
+  type HookEnvironmentStatus,
   type InputMethodMode,
   type StudioSectionId,
+  type TypingPreviewMode,
   type TypingStatus,
 } from "./types/arun";
 
@@ -86,17 +97,7 @@ const SECTION_DESCRIPTIONS: Record<
   },
 };
 
-function applyDocumentAppearance(config: ArunConfig): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  root.dataset.theme = config.appearance.active_theme || "liquid-glass";
-  root.dataset.mode = config.appearance.color_mode || "system";
-  root.dataset.lowPerf = String(config.appearance.low_performance_mode);
-  root.dataset.noTransparency = String(config.appearance.no_transparency_mode);
-  root.dataset.reducedMotion = String(config.appearance.reduced_motion);
-}
-
-export function App() {
+function MainStudioApp() {
   const [activeSection, setActiveSection] =
     useState<StudioSectionId>("dashboard");
   const [appInfo, setAppInfo] = useState<AppInfo>({
@@ -115,6 +116,12 @@ export function App() {
     output_encoding: "Unicode",
     voice_state: "Idle",
   });
+  const [hookStatus, setHookStatus] = useState<HookEnvironmentStatus>({
+    hook_installed: false,
+    target_elevated: false,
+    target_process: null,
+    caret_available: true,
+  });
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
@@ -127,36 +134,53 @@ export function App() {
 
     async function bootstrap() {
       try {
-        const [loadedInfo, loadedConfig, loadedStatus] = await Promise.all([
-          getAppInfo(),
-          getConfig(),
-          getTypingStatus(),
-        ]);
+        const [loadedInfo, loadedConfig, loadedStatus, loadedHookStatus] =
+          await Promise.all([
+            getAppInfo(),
+            getConfig(),
+            getTypingStatus(),
+            getHookStatus(),
+          ]);
 
         if (!active) return;
         setAppInfo(loadedInfo);
         setConfig(loadedConfig);
         setTypingStatus(loadedStatus);
+        setHookStatus(loadedHookStatus);
         applyDocumentAppearance(loadedConfig);
 
-        const [unlistenConfig, unlistenStatus] = await Promise.all([
-          subscribeConfigUpdated((nextConfig) => {
-            if (!active) return;
-            setConfig(nextConfig);
-            applyDocumentAppearance(nextConfig);
-          }),
-          subscribeTypingStatusChanged((nextStatus) => {
-            if (!active) return;
-            setTypingStatus(nextStatus);
-          }),
-        ]);
+        const [unlistenConfig, unlistenStatus, unlistenHook] =
+          await Promise.all([
+            subscribeConfigUpdated((nextConfig) => {
+              if (!active) return;
+              setConfig(nextConfig);
+              applyDocumentAppearance(nextConfig);
+            }),
+            subscribeTypingStatusChanged((nextStatus) => {
+              if (!active) return;
+              setTypingStatus(nextStatus);
+              setConfig((prev) => ({
+                ...prev,
+                phonetic: {
+                  ...prev.phonetic,
+                  show_preview_window:
+                    nextStatus.preview_mode === "ClassicPreview",
+                },
+              }));
+            }),
+            subscribeHookEnvironmentChanged((nextHookStatus) => {
+              if (!active) return;
+              setHookStatus(nextHookStatus);
+            }),
+          ]);
 
         if (!active) {
           unlistenConfig();
           unlistenStatus();
+          unlistenHook();
           return;
         }
-        unlisteners.push(unlistenConfig, unlistenStatus);
+        unlisteners.push(unlistenConfig, unlistenStatus, unlistenHook);
       } catch (error) {
         if (!active) return;
         setFeedback({
@@ -223,6 +247,65 @@ export function App() {
           error instanceof Error
             ? error.message
             : "Failed to update input mode.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleToggleOutputEncoding() {
+    setIsUpdating(true);
+    try {
+      const nextStatus = await toggleOutputEncoding();
+      setTypingStatus(nextStatus);
+      setFeedback({
+        kind: "success",
+        message: `Output encoding switched to ${
+          nextStatus.output_encoding === "Unicode"
+            ? "Unicode (UTF-8)"
+            : "Bijoy ANSI"
+        }.`,
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to toggle output encoding.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleChangePreviewMode(mode: TypingPreviewMode) {
+    setIsUpdating(true);
+    try {
+      const nextStatus = await setPreviewMode(mode);
+      setTypingStatus(nextStatus);
+      setConfig((prev) => ({
+        ...prev,
+        phonetic: {
+          ...prev.phonetic,
+          show_preview_window: nextStatus.preview_mode === "ClassicPreview",
+        },
+      }));
+      setFeedback({
+        kind: "success",
+        message: `Preview mode switched to ${
+          nextStatus.preview_mode === "ClassicPreview"
+            ? "Classic Preview"
+            : "Live Inline"
+        }.`,
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to change preview mode.",
       });
     } finally {
       setIsUpdating(false);
@@ -332,14 +415,23 @@ export function App() {
           </section>
         ) : activeSection === "dashboard" ? (
           <>
-            <ReadinessGrid appInfo={appInfo} typingStatus={typingStatus} />
+            <ReadinessGrid
+              appInfo={appInfo}
+              typingStatus={typingStatus}
+              hookStatus={hookStatus}
+            />
             <QuickSettingsCard
               config={config}
+              typingStatus={typingStatus}
               isSaving={isUpdating}
               onUpdateConfig={(next, label) =>
                 void handleUpdateConfig(next, label)
               }
               onResetConfig={() => void handleResetConfig()}
+              onToggleOutputEncoding={() => void handleToggleOutputEncoding()}
+              onChangePreviewMode={(mode) =>
+                void handleChangePreviewMode(mode)
+              }
             />
           </>
         ) : (
@@ -370,6 +462,13 @@ export function App() {
       </main>
     </div>
   );
+}
+
+export function App() {
+  if (isCandidateWindow()) {
+    return <CandidatePopup />;
+  }
+  return <MainStudioApp />;
 }
 
 export default App;
