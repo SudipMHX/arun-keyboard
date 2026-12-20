@@ -8,10 +8,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arun_core::{bijoy_to_unicode, unicode_to_bijoy};
+use arun_core::{
+    bijoy_to_unicode, unicode_to_bijoy, ArunConfig, InputMethodMode, OutputEncoding,
+    TypingLanguage, TypingPreviewMode, VoiceState,
+};
+use arun_desktop_lib::ime_worker::{ImeCompositionState, ImeOutputAction};
+use arun_desktop_lib::state::TypingStatus;
+use arun_hook::{build_delta_plan, HookFilterState, HotkeyBinding, HotkeySet, KeyEvent};
 use arun_layouts::{load_builtin, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle, Modifiers};
-use arun_phonetic::{PhoneticOptions, PhoneticParser};
-use arun_predict::{PhoneticSearchEngine, SpellChecker, WordDictionary};
+use arun_phonetic::{AutoCorrectDict, PhoneticOptions, PhoneticParser, PhoneticSession};
+use arun_predict::{LearningStore, PhoneticSearchEngine, SpellChecker, WordDictionary};
 
 const BUDGET_US: f64 = 5_000.0; // < 5 ms keystroke / candidate budget
 
@@ -230,4 +236,229 @@ fn main() {
         });
         print_row(&format!("suggest_corrections('{wrong}')"), &s, false);
     }
+
+    // 7. Phase 3 Win32 Hook Callback Filter & IME Composition + SendInput Plan
+    println!("\n=== Phase 3 Hook Filter & IME Worker Hot Paths ===");
+    let filter = HookFilterState::new(true, true, true);
+    filter.set_hotkeys(&HotkeySet {
+        toggle_language: HotkeyBinding::parse("F12"),
+        toggle_output_encoding: HotkeyBinding::parse("Shift+F12"),
+        voice_typing: HotkeyBinding::parse("Ctrl+Shift+V"),
+        on_screen_keyboard: HotkeyBinding::parse("Ctrl+Shift+K"),
+    });
+
+    let key_a_down = KeyEvent {
+        vk_code: 0x41,
+        key_down: true,
+        ..KeyEvent::default()
+    };
+    let key_a_up = KeyEvent {
+        vk_code: 0x41,
+        key_down: false,
+        ..KeyEvent::default()
+    };
+    let ctrl_c = KeyEvent {
+        vk_code: 0x43,
+        ctrl: true,
+        key_down: true,
+        ..KeyEvent::default()
+    };
+
+    let hook_key_stats = bench(500, 10_000, || {
+        let out = filter.evaluate_key(black_box(&key_a_down));
+        black_box(out);
+        filter.decrement_pending_keys();
+        let out_up = filter.evaluate_key(black_box(&key_a_up));
+        black_box(out_up);
+    });
+    print_row(
+        "HookFilterState::evaluate_key (down+up)",
+        &hook_key_stats,
+        true,
+    );
+
+    let hook_ctrl_stats = bench(500, 10_000, || {
+        let out = filter.evaluate_key(black_box(&ctrl_c));
+        black_box(out);
+    });
+    print_row(
+        "HookFilterState::evaluate_key (Ctrl+C)",
+        &hook_ctrl_stats,
+        true,
+    );
+
+    let config = ArunConfig::default();
+    let learning = LearningStore::open_in_memory().expect("open learning store");
+    let probhat_def = load_builtin(BuiltInLayout::Probhat).expect("load probhat");
+    let mut fixed_layout = LayoutEngine::new(probhat_def.clone(), LayoutStyle::Modern);
+
+    // 7a. Full IME pipeline (Rule-only Phonetic -> Delta -> build_delta_plan)
+    let mut ime_rule = ImeCompositionState::default();
+    let mut phonetic_rule = PhoneticSession::new(PhoneticOptions::default());
+    let phonetic_status = TypingStatus {
+        language: TypingLanguage::Bangla,
+        input_mode: InputMethodMode::Phonetic,
+        preview_mode: TypingPreviewMode::ClassicPreview,
+        output_encoding: OutputEncoding::Unicode,
+        voice_state: VoiceState::Idle,
+    };
+    let word_vks = [0x41u32, 0x4D, 0x49, 0x20]; // "ami "
+    let ime_rule_stats = bench(50, 500, || {
+        for &vk in &word_vks {
+            let ev = KeyEvent {
+                vk_code: vk,
+                key_down: true,
+                ..KeyEvent::default()
+            };
+            let _ = filter.evaluate_key(black_box(&ev));
+            let actions = ime_rule.process_key(
+                &ev,
+                &mut phonetic_rule,
+                &mut fixed_layout,
+                &learning,
+                &phonetic_status,
+                &config,
+            );
+            for act in &actions {
+                if let ImeOutputAction::ApplyDelta(d) = act {
+                    black_box(build_delta_plan(d));
+                }
+            }
+            filter.decrement_pending_keys();
+        }
+    });
+    print_row("IME pipeline (Phonetic rule 'ami ')", &ime_rule_stats, true);
+
+    // 7b. Full IME pipeline with real Database.db3 + autodict.dct
+    let autodict_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("assets")
+        .join("dictionaries")
+        .join("autodict.dct");
+    let autodict = AutoCorrectDict::load_from_file(autodict_path).expect("load autodict.dct");
+    let mut phonetic_db = PhoneticSession::with_dictionaries(
+        PhoneticOptions::default(),
+        autodict,
+        Default::default(),
+    );
+    phonetic_db.set_suggestion_provider(Some(Box::new(search_engine)));
+    let mut ime_db = ImeCompositionState::default();
+    let mut db_layout = LayoutEngine::new(probhat_def, LayoutStyle::Modern);
+
+    let bangla_vks = [0x42u32, 0x41, 0x4E, 0x47, 0x4C, 0x41, 0x20]; // "bangla "
+    let ime_db_stats = bench(5, 30, || {
+        for &vk in &bangla_vks {
+            let ev = KeyEvent {
+                vk_code: vk,
+                key_down: true,
+                ..KeyEvent::default()
+            };
+            let _ = filter.evaluate_key(black_box(&ev));
+            let actions = ime_db.process_key(
+                &ev,
+                &mut phonetic_db,
+                &mut db_layout,
+                &learning,
+                &phonetic_status,
+                &config,
+            );
+            for act in &actions {
+                if let ImeOutputAction::ApplyDelta(d) = act {
+                    black_box(build_delta_plan(d));
+                }
+            }
+            filter.decrement_pending_keys();
+        }
+    });
+    print_row(
+        "IME pipeline (DB.db3 'bangla ' 7 keys)",
+        &ime_db_stats,
+        false,
+    );
+
+    // Multi-keystroke 3-key DB-backed word ('ami' + reset)
+    let ime_ami_db_stats = bench(5, 40, || {
+        for &vk in &[0x41u32, 0x4D, 0x49] {
+            let ev = KeyEvent {
+                vk_code: vk,
+                key_down: true,
+                ..KeyEvent::default()
+            };
+            let _ = filter.evaluate_key(black_box(&ev));
+            let actions = ime_db.process_key(
+                &ev,
+                &mut phonetic_db,
+                &mut db_layout,
+                &learning,
+                &phonetic_status,
+                &config,
+            );
+            for act in &actions {
+                if let ImeOutputAction::ApplyDelta(d) = act {
+                    black_box(build_delta_plan(d));
+                }
+            }
+            filter.decrement_pending_keys();
+        }
+        let _ =
+            ime_db.process_dismiss_candidate(&mut phonetic_db, &mut db_layout, &phonetic_status);
+    });
+    print_row(
+        "IME pipeline (DB.db3 'ami' 3 keys+reset)",
+        &ime_ami_db_stats,
+        false,
+    );
+
+    // Single-keystroke DB-backed IME latency (typing 'i' onto "am" -> "আমি")
+    let mut single_key_samples = Vec::with_capacity(60);
+    for iter in 0..65 {
+        for &vk in &[0x41u32, 0x4D] {
+            let ev = KeyEvent {
+                vk_code: vk,
+                key_down: true,
+                ..KeyEvent::default()
+            };
+            let _ = ime_db.process_key(
+                &ev,
+                &mut phonetic_db,
+                &mut db_layout,
+                &learning,
+                &phonetic_status,
+                &config,
+            );
+        }
+        let ev_i = KeyEvent {
+            vk_code: 0x49,
+            key_down: true,
+            ..KeyEvent::default()
+        };
+        let start = Instant::now();
+        let _ = filter.evaluate_key(black_box(&ev_i));
+        let actions = ime_db.process_key(
+            &ev_i,
+            &mut phonetic_db,
+            &mut db_layout,
+            &learning,
+            &phonetic_status,
+            &config,
+        );
+        for act in &actions {
+            if let ImeOutputAction::ApplyDelta(d) = act {
+                black_box(build_delta_plan(d));
+            }
+        }
+        filter.decrement_pending_keys();
+        let elapsed = start.elapsed();
+        if iter >= 5 {
+            single_key_samples.push(elapsed);
+        }
+        let _ =
+            ime_db.process_dismiss_candidate(&mut phonetic_db, &mut db_layout, &phonetic_status);
+    }
+    let ime_single_db_stats = summarize(single_key_samples);
+    print_row(
+        "IME single-keystroke (DB.db3 'am'+'i')",
+        &ime_single_db_stats,
+        true,
+    );
 }

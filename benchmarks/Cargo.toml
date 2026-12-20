@@ -12,3 +12,5 @@ arun-core = { path = "../crates/arun-core" }
 arun-phonetic = { path = "../crates/arun-phonetic" }
 arun-layouts = { path = "../crates/arun-layouts" }
 arun-predict = { path = "../crates/arun-predict" }
+arun-hook = { path = "../crates/arun-hook" }
+arun-desktop = { path = "../apps/arun-desktop/src-tauri" }
