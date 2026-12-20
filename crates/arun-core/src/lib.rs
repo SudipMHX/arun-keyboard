@@ -15,7 +15,7 @@ pub use bangla::{
 pub use bijoy::{bijoy_to_unicode, unicode_to_bijoy};
 pub use config::{
     AppearanceConfig, ArunConfig, ConfigStore, GeneralConfig, LayoutsConfig, PhoneticConfig,
-    PredictionConfig, ShortcutsConfig, VoiceConfig, WindowAppearanceOverride,
+    PredictionConfig, ShortcutsConfig, VoiceConfig, WindowAppearanceOverride, BUILTIN_THEME_IDS,
 };
 pub use diff::compute_edit_delta;
 pub use error::{ArunError, Result};

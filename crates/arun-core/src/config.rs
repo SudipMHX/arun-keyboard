@@ -13,6 +13,63 @@ use crate::types::WindowKind;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Canonical identifiers of the 13 built-in ARUN design languages.
+pub const BUILTIN_THEME_IDS: [&str; 13] = [
+    "liquid-glass",
+    "windows-fluent",
+    "glassmorphism",
+    "material-expressive",
+    "minimalist-swiss",
+    "aurora-gradient",
+    "neumorphism",
+    "cyberpunk",
+    "macos-inspired",
+    "windows-11-light",
+    "windows-11-dark",
+    "brutalist",
+    "retro-pixel",
+];
+
+const SAFE_BACKGROUND_PRESETS: [&str; 6] = [
+    "",
+    "none",
+    "sunrise-mesh",
+    "warm-paper",
+    "midnight-aurora",
+    "slate-grid",
+];
+
+fn is_valid_theme_slug(slug: &str) -> bool {
+    let trimmed = slug.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 48
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_valid_hex_color(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_custom_background(value: &str) -> bool {
+    let trimmed = value.trim();
+    SAFE_BACKGROUND_PRESETS.contains(&trimmed) || is_valid_hex_color(trimmed)
+}
+
+fn is_safe_font_name(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, ';' | '{' | '}' | '<' | '>' | '"' | '\''))
+}
+
 /// Root configuration for অরুণ : ARUN.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -43,27 +100,7 @@ impl ArunConfig {
             )));
         }
 
-        if !matches!(
-            self.appearance.color_mode.as_str(),
-            "system" | "light" | "dark"
-        ) {
-            return Err(ArunError::Validation(format!(
-                "appearance.color_mode must be \"system\", \"light\", or \"dark\" (got {:?})",
-                self.appearance.color_mode
-            )));
-        }
-
-        if self.appearance.active_theme.trim().is_empty() {
-            return Err(ArunError::Validation(
-                "appearance.active_theme must not be empty".into(),
-            ));
-        }
-
-        if self.appearance.accent_color.trim().is_empty() {
-            return Err(ArunError::Validation(
-                "appearance.accent_color must not be empty".into(),
-            ));
-        }
+        self.appearance.validate()?;
 
         if !(500..=10_000).contains(&self.voice.silence_timeout_ms) {
             return Err(ArunError::Validation(format!(
@@ -248,17 +285,76 @@ impl Default for VoiceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct WindowAppearanceOverride {
+    /// Optional per-window theme preset identifier.
+    pub theme_id: Option<String>,
+    /// Optional per-window color mode (`"system"`, `"light"`, or `"dark"`).
+    pub color_mode: Option<String>,
+    /// Optional per-window accent hex color (`#RRGGBB`).
+    pub accent_color: Option<String>,
     /// Optional opacity override (`0..=255`).
     pub transparency: Option<u8>,
     /// Optional backdrop blur override.
     pub blur_enabled: Option<bool>,
-    /// Optional corner radius override in pixels.
+    /// Optional corner radius override in pixels (`0..=32`).
     pub border_radius: Option<u8>,
     /// Optional drop-shadow intensity override (`0..=100`).
     pub shadow_intensity: Option<u8>,
 }
 
-/// Appearance, Liquid Glass, and accessibility configuration.
+impl WindowAppearanceOverride {
+    /// Validates per-window override bounds and safe CSS/theme values.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(theme_id) = &self.theme_id {
+            if !is_valid_theme_slug(theme_id) {
+                return Err(ArunError::Validation(format!(
+                    "window_overrides.theme_id must be a lowercase slug (got {:?})",
+                    theme_id
+                )));
+            }
+        }
+        if let Some(mode) = &self.color_mode {
+            if !matches!(mode.as_str(), "system" | "light" | "dark") {
+                return Err(ArunError::Validation(format!(
+                    "window_overrides.color_mode must be \"system\", \"light\", or \"dark\" (got {:?})",
+                    mode
+                )));
+            }
+        }
+        if let Some(accent) = &self.accent_color {
+            if !is_valid_hex_color(accent) {
+                return Err(ArunError::Validation(format!(
+                    "window_overrides.accent_color must be a valid hex color (got {:?})",
+                    accent
+                )));
+            }
+        }
+        if let Some(radius) = self.border_radius {
+            if radius > 32 {
+                return Err(ArunError::Validation(format!(
+                    "window_overrides.border_radius must be <= 32 (got {radius})"
+                )));
+            }
+        }
+        if let Some(shadow) = self.shadow_intensity {
+            if shadow > 100 {
+                return Err(ArunError::Validation(format!(
+                    "window_overrides.shadow_intensity must be <= 100 (got {shadow})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_blur_intensity() -> u8 {
+    14
+}
+
+fn default_animation_intensity() -> u8 {
+    70
+}
+
+/// Appearance, 13-theme engine, and accessibility configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
@@ -268,14 +364,23 @@ pub struct AppearanceConfig {
     pub color_mode: String,
     /// Primary brand accent hex color (default `"#FF6B35"`).
     pub accent_color: String,
+    /// Safe background preset ID (`""`, `"none"`, `"sunrise-mesh"`, `"warm-paper"`,
+    /// `"midnight-aurora"`, `"slate-grid"`) or `#RRGGBB`/`#RRGGBBAA` hex color.
+    pub custom_background: String,
     /// Window surface opacity (`0..=255`).
     pub transparency: u8,
     /// Enable acrylic/mica/blur backdrop effects.
     pub blur_enabled: bool,
-    /// Surface corner radius in logical pixels.
+    /// Backdrop blur strength in pixels (`0..=32`).
+    #[serde(default = "default_blur_intensity")]
+    pub blur_intensity: u8,
+    /// Surface corner radius in logical pixels (`0..=32`).
     pub border_radius: u8,
     /// Shadow intensity (`0..=100`).
     pub shadow_intensity: u8,
+    /// Animation intensity (`0..=100`, 0 disables non-essential transitions).
+    #[serde(default = "default_animation_intensity")]
+    pub animation_intensity: u8,
     /// Preferred Bangla UI/candidate font family.
     pub bangla_font: String,
     /// Disable expensive shaders/blur for low-spec hardware.
@@ -294,16 +399,93 @@ impl Default for AppearanceConfig {
             active_theme: "liquid-glass".into(),
             color_mode: "system".into(),
             accent_color: "#FF6B35".into(),
+            custom_background: String::new(),
             transparency: 220,
             blur_enabled: true,
+            blur_intensity: default_blur_intensity(),
             border_radius: 12,
             shadow_intensity: 50,
+            animation_intensity: default_animation_intensity(),
             bangla_font: "Kalpurush".into(),
             low_performance_mode: false,
             no_transparency_mode: false,
             reduced_motion: false,
             window_overrides: BTreeMap::new(),
         }
+    }
+}
+
+impl AppearanceConfig {
+    /// Validates theme preset IDs, hex colors, safe backgrounds, bounds, and per-window overrides.
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(self.color_mode.as_str(), "system" | "light" | "dark") {
+            return Err(ArunError::Validation(format!(
+                "appearance.color_mode must be \"system\", \"light\", or \"dark\" (got {:?})",
+                self.color_mode
+            )));
+        }
+
+        if !is_valid_theme_slug(&self.active_theme) {
+            return Err(ArunError::Validation(format!(
+                "appearance.active_theme must be a lowercase slug (got {:?})",
+                self.active_theme
+            )));
+        }
+
+        if !is_valid_hex_color(&self.accent_color) {
+            return Err(ArunError::Validation(format!(
+                "appearance.accent_color must be a valid hex color (got {:?})",
+                self.accent_color
+            )));
+        }
+
+        if !is_safe_custom_background(&self.custom_background) {
+            return Err(ArunError::Validation(format!(
+                "appearance.custom_background must be a safe preset or hex color (got {:?})",
+                self.custom_background
+            )));
+        }
+
+        if self.blur_intensity > 32 {
+            return Err(ArunError::Validation(format!(
+                "appearance.blur_intensity must be <= 32 (got {})",
+                self.blur_intensity
+            )));
+        }
+
+        if self.border_radius > 32 {
+            return Err(ArunError::Validation(format!(
+                "appearance.border_radius must be <= 32 (got {})",
+                self.border_radius
+            )));
+        }
+
+        if self.shadow_intensity > 100 {
+            return Err(ArunError::Validation(format!(
+                "appearance.shadow_intensity must be <= 100 (got {})",
+                self.shadow_intensity
+            )));
+        }
+
+        if self.animation_intensity > 100 {
+            return Err(ArunError::Validation(format!(
+                "appearance.animation_intensity must be <= 100 (got {})",
+                self.animation_intensity
+            )));
+        }
+
+        if !is_safe_font_name(&self.bangla_font) {
+            return Err(ArunError::Validation(format!(
+                "appearance.bangla_font contains unsafe or empty font name ({:?})",
+                self.bangla_font
+            )));
+        }
+
+        for override_cfg in self.window_overrides.values() {
+            override_cfg.validate()?;
+        }
+
+        Ok(())
     }
 }
 
@@ -445,6 +627,9 @@ mod tests {
         cfg.appearance.window_overrides.insert(
             WindowKind::Candidate,
             WindowAppearanceOverride {
+                theme_id: Some("minimalist-swiss".into()),
+                color_mode: Some("light".into()),
+                accent_color: Some("#1D4ED8".into()),
                 transparency: Some(240),
                 blur_enabled: Some(true),
                 border_radius: Some(16),
