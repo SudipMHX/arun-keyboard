@@ -5,6 +5,7 @@ use arun_layouts::LayoutDefinition;
 use arun_voice::AudioDeviceInfo;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
+use crate::autostart;
 use crate::desktop_services::{
     self, AutoCorrectEntryDto, DiagnosticInfo, LayoutSummary, SpellCheckReport,
 };
@@ -53,7 +54,11 @@ pub fn update_config(
     config: ArunConfig,
 ) -> Result<ArunConfig, String> {
     ensure_main_window(&window)?;
+    let prev_autostart = state.get_config().general.start_with_windows;
     let updated = state.update_config(config)?;
+    if updated.general.start_with_windows != prev_autostart || updated.general.start_with_windows {
+        autostart::sync_autostart(updated.general.start_with_windows, state.is_portable())?;
+    }
     let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
     let status = state.get_typing_status();
     let _ = app.emit(EVENT_TYPING_STATUS_CHANGED, &status);
@@ -69,7 +74,11 @@ pub fn reset_config(
     app: AppHandle,
 ) -> Result<ArunConfig, String> {
     ensure_main_window(&window)?;
+    let prev_autostart = state.get_config().general.start_with_windows;
     let reset = state.reset_config()?;
+    if reset.general.start_with_windows != prev_autostart || reset.general.start_with_windows {
+        autostart::sync_autostart(reset.general.start_with_windows, state.is_portable())?;
+    }
     let _ = app.emit(EVENT_CONFIG_UPDATED, &reset);
     let status = state.get_typing_status();
     let _ = app.emit(EVENT_TYPING_STATUS_CHANGED, &status);

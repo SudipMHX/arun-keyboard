@@ -1,5 +1,7 @@
 //! Tauri 2 host library for অরুণ : ARUN.
 
+pub mod autostart;
+pub mod cli;
 pub mod commands;
 pub mod desktop_services;
 pub mod ime_worker;
@@ -7,7 +9,12 @@ pub mod state;
 pub mod tray;
 pub mod voice_runtime;
 
+use std::path::{Path, PathBuf};
+
 use anyhow::Context;
+pub use cli::{
+    is_portable_mode, parse_launch_flags, resolve_portable_paths, version_banner, LaunchFlags,
+};
 pub use desktop_services::{
     AutoCorrectEntryDto, DiagnosticInfo, LayoutSummary, MisspelledTokenDto, SpellCheckReport,
 };
@@ -21,34 +28,91 @@ pub use voice_runtime::{
     VoicePillState, VoiceProviderSummary, EVENT_VOICE_EVENT, EVENT_VOICE_STATUS_CHANGED,
 };
 
-/// Boots the Tauri 2 desktop runtime, initializes logging, config, tray, and shutdown hooks.
+fn resolve_standard_paths(app: &tauri::App) -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .context("failed to resolve app_config_dir")?;
+    let config_path = config_dir.join("config.json");
+    let learning_db_path = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("learning.db"));
+    Ok((config_path, learning_db_path))
+}
+
+/// Boots the Tauri 2 desktop runtime, parsing command-line launch flags from `std::env::args()`.
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flags = cli::parse_launch_flags(&args);
+    if flags.show_version {
+        println!("{}", cli::version_banner());
+        return;
+    }
+    run_with_flags(flags);
+}
+
+/// Boots the Tauri 2 desktop runtime using pre-parsed [`LaunchFlags`].
+pub fn run_with_flags(flags: LaunchFlags) {
+    if flags.show_version {
+        println!("{}", cli::version_banner());
+        return;
+    }
+
     if let Err(err) = arun_core::init_logging(cfg!(debug_assertions)) {
         eprintln!("failed to initialize ARUN logging: {err}");
     }
 
     let app = tauri::Builder::default()
-        .setup(|app| {
-            let config_dir = app
-                .path()
-                .app_config_dir()
-                .context("failed to resolve app_config_dir")?;
-            let config_path = config_dir.join("config.json");
-
-            let learning_db_path = app
-                .path()
-                .app_data_dir()
+        .setup(move |app| {
+            let exe_dir = std::env::current_exe()
                 .ok()
-                .map(|dir| dir.join("learning.db"));
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            let portable = cli::is_portable_mode(exe_dir.as_deref(), flags.portable);
+
+            let (config_path, learning_db_path) = if portable {
+                if let Some(dir) = exe_dir.as_deref() {
+                    let (config_dir, data_dir) = cli::resolve_portable_paths(dir);
+                    (
+                        config_dir.join("config.json"),
+                        Some(data_dir.join("learning.db")),
+                    )
+                } else {
+                    tracing::warn!(
+                        "portable mode requested, but executable directory could not be resolved; falling back to standard app paths"
+                    );
+                    resolve_standard_paths(app)?
+                }
+            } else {
+                resolve_standard_paths(app)?
+            };
 
             let app_state = AppState::initialize(config_path, learning_db_path.as_deref())
                 .map_err(anyhow::Error::msg)?;
+            app_state.set_portable(portable);
             app_state.set_resource_dir(app.path().resource_dir().ok());
             app_state.reload_autocorrect_from_resource_dir();
+
+            let cfg = app_state.get_config();
+            if cfg.general.start_with_windows {
+                if let Err(err) = autostart::sync_autostart(true, portable) {
+                    tracing::warn!(
+                        error = %err,
+                        "failed to synchronize Windows autostart registry entry"
+                    );
+                }
+            }
+
             let initial_status = app_state.get_typing_status();
 
             app.manage(app_state);
             tray::setup_tray(app, &initial_status)?;
+            if flags.autostart {
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let _ = main_window.hide();
+                }
+            }
             app.state::<AppState>()
                 .start_live_hooks(app.handle().clone())
                 .map_err(anyhow::Error::msg)?;
@@ -1806,5 +1870,43 @@ mod tests {
             .any(|e| e.key == "aruntest" && e.replacement == "অরুণ"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase8_portable_paths_and_launch_flags_integrate_with_app_state() {
+        let exe_dir = temp_test_dir("phase8_portable");
+        std::fs::write(exe_dir.join(cli::PORTABLE_MARKER_FILE), b"").unwrap();
+
+        let flags = parse_launch_flags(&["--autostart".into()]);
+        assert!(flags.autostart);
+        assert!(!flags.portable);
+        assert!(!flags.show_version);
+        assert!(is_portable_mode(Some(&exe_dir), flags.portable));
+
+        let (config_dir, data_dir) = resolve_portable_paths(&exe_dir);
+        let config_path = config_dir.join("config.json");
+        let learning_db_path = data_dir.join("learning.db");
+
+        let state = AppState::initialize(config_path.clone(), Some(&learning_db_path)).unwrap();
+        state.set_portable(true);
+        assert!(state.is_portable());
+
+        let mut cfg = state.get_config();
+        cfg.general.default_ui_mode = "tray".into();
+        state.update_config(cfg).unwrap();
+
+        assert!(config_path.is_file());
+        assert!(learning_db_path.is_file());
+        assert_eq!(state.config_dir, config_dir);
+        assert_eq!(state.data_dir.as_deref(), Some(data_dir.as_path()));
+
+        // Verify --version returns early cleanly without initializing Tauri/GUI.
+        run_with_flags(LaunchFlags {
+            show_version: true,
+            autostart: false,
+            portable: false,
+        });
+
+        let _ = std::fs::remove_dir_all(&exe_dir);
     }
 }
