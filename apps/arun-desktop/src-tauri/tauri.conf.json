@@ -20,6 +20,20 @@
         "minHeight": 540,
         "resizable": true,
         "visible": true
+      },
+      {
+        "label": "candidate",
+        "url": "index.html?window=candidate",
+        "width": 340,
+        "height": 280,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "resizable": false,
+        "shadow": false,
+        "visible": false
       }
     ],
     "security": {

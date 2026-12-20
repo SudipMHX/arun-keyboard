@@ -1,16 +1,29 @@
 //! Windows keyboard/mouse hook, caret tracking, and batched Unicode `SendInput` foundation for অরুণ : ARUN.
 
+#[cfg(windows)]
+pub mod caret;
 pub mod controller;
 pub mod error;
+pub mod injector;
 #[cfg(windows)]
 pub mod platform;
 pub mod types;
+#[cfg(windows)]
+pub mod window;
+#[cfg(windows)]
+pub mod windows_hook;
 
 pub use controller::HookController;
 pub use error::HookError;
+pub use injector::{build_delta_plan, build_text_plan, build_virtual_key_tap, InjectedEvent};
 #[cfg(windows)]
 pub use platform::monitor_work_area_for_point;
-pub use types::{CaretPosition, HookConfig, HookDecision, KeyEvent, ARUN_INJECTED_TAG};
+pub use types::{
+    CaretPosition, CaretResolution, ForegroundAppInfo, HookConfig, HookDecision, HookInputEvent,
+    HotkeyAction, HotkeyBinding, HotkeySet, KeyEvent, MouseButtonKind, ARUN_INJECTED_TAG,
+};
+#[cfg(windows)]
+pub use windows_hook::{HookFilterOutcome, HookFilterState, WindowsHookHandle};
 
 /// Returns the crate identifier.
 pub fn crate_name() -> &'static str {
@@ -172,6 +185,239 @@ mod tests {
             let area = monitor_work_area_for_point(0, 0).expect("primary monitor work area");
             assert!(area.2 > area.0);
             assert!(area.3 > area.1);
+        }
+    }
+
+    #[test]
+    fn injector_plan_tags_all_events_and_handles_utf16_surrogate_pairs() {
+        let delta = TextEditDelta {
+            backspaces: 2,
+            insert: "আ😀".into(),
+        };
+        let plan = build_delta_plan(&delta);
+        // 2 backspaces (4 events) + 'আ' (2 events) + '😀' surrogate pair (4 events) = 10 events
+        assert_eq!(plan.len(), 10);
+
+        for ev in &plan {
+            match *ev {
+                InjectedEvent::VirtualKey { extra_info, .. }
+                | InjectedEvent::UnicodeUnit { extra_info, .. } => {
+                    assert_eq!(extra_info, ARUN_INJECTED_TAG);
+                }
+            }
+        }
+
+        assert_eq!(
+            plan[0],
+            InjectedEvent::VirtualKey {
+                vk: 0x08,
+                key_up: false,
+                extra_info: ARUN_INJECTED_TAG,
+            }
+        );
+        assert_eq!(
+            plan[4],
+            InjectedEvent::UnicodeUnit {
+                code_unit: 'আ' as u16,
+                key_up: false,
+                extra_info: ARUN_INJECTED_TAG,
+            }
+        );
+        // '😀' (U+1F600) encodes to UTF-16 [0xD83D, 0xDE00]
+        assert_eq!(
+            plan[6],
+            InjectedEvent::UnicodeUnit {
+                code_unit: 0xD83D,
+                key_up: false,
+                extra_info: ARUN_INJECTED_TAG,
+            }
+        );
+        assert_eq!(
+            plan[8],
+            InjectedEvent::UnicodeUnit {
+                code_unit: 0xDE00,
+                key_up: false,
+                extra_info: ARUN_INJECTED_TAG,
+            }
+        );
+
+        let tap = build_virtual_key_tap(0x20);
+        assert_eq!(
+            tap,
+            [
+                InjectedEvent::VirtualKey {
+                    vk: 0x20,
+                    key_up: false,
+                    extra_info: ARUN_INJECTED_TAG,
+                },
+                InjectedEvent::VirtualKey {
+                    vk: 0x20,
+                    key_up: true,
+                    extra_info: ARUN_INJECTED_TAG,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn caret_dpi_scaling_and_mixed_monitor_clamping() {
+        assert!((CaretPosition::scale_factor_for_dpi(96) - 1.0).abs() < f64::EPSILON);
+        assert!((CaretPosition::scale_factor_for_dpi(144) - 1.5).abs() < f64::EPSILON);
+        assert!((CaretPosition::scale_factor_for_dpi(0) - 1.0).abs() < f64::EPSILON);
+
+        assert_eq!(
+            CaretPosition::logical_size_to_physical(340, 280, 144),
+            (510, 420)
+        );
+
+        // Secondary left monitor with negative X coordinates at 150% DPI (144)
+        let caret = CaretPosition {
+            x: -200,
+            y: 950,
+            height: 30,
+            monitor_work_area: Some((-1920, 0, 0, 1040)),
+        };
+        // Scaled popup is 510x420 -> x=-200 overflows right edge 0 (max_x=-510);
+        // y=950 + 420 > 1040 so flips above caret: 950 - 30 - 420 = 500.
+        assert_eq!(caret.clamp_logical_to_work_area(340, 280, 144), (-510, 500));
+    }
+
+    #[test]
+    fn hotkey_parsing_packing_and_matching() {
+        let f12 = HotkeyBinding::parse("F12").expect("F12");
+        assert_eq!(
+            f12,
+            HotkeyBinding {
+                vk_code: 0x7B,
+                ctrl: false,
+                shift: false,
+                alt: false,
+                win: false,
+            }
+        );
+
+        let shift_f12 = HotkeyBinding::parse("Shift+F12").expect("Shift+F12");
+        assert!(shift_f12.shift);
+        assert_eq!(shift_f12.vk_code, 0x7B);
+
+        let ctrl_shift_v = HotkeyBinding::parse(" ctrl + shift + v ").expect("Ctrl+Shift+V");
+        assert!(ctrl_shift_v.ctrl && ctrl_shift_v.shift && !ctrl_shift_v.alt && !ctrl_shift_v.win);
+        assert_eq!(ctrl_shift_v.vk_code, 0x56);
+
+        let packed = ctrl_shift_v.to_packed_u64();
+        assert_eq!(HotkeyBinding::from_packed_u64(packed), Some(ctrl_shift_v));
+        assert_eq!(HotkeyBinding::from_packed_u64(0), None);
+        assert_eq!(HotkeyBinding::parse(""), None);
+        assert_eq!(HotkeyBinding::parse("Ctrl+"), None);
+
+        let matching_event = KeyEvent {
+            vk_code: 0x56,
+            ctrl: true,
+            shift: true,
+            key_down: true,
+            ..KeyEvent::default()
+        };
+        assert!(ctrl_shift_v.matches(&matching_event));
+        assert!(!f12.matches(&matching_event));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lock_free_hook_filter_enforces_hotkeys_anti_recursion_and_composition_keys() {
+        let filter = HookFilterState::new(true, true, true);
+        filter.set_hotkeys(&HotkeySet {
+            toggle_language: HotkeyBinding::parse("F12"),
+            toggle_output_encoding: HotkeyBinding::parse("Shift+F12"),
+            voice_typing: HotkeyBinding::parse("Ctrl+Shift+V"),
+            on_screen_keyboard: HotkeyBinding::parse("Ctrl+Shift+K"),
+        });
+
+        // Injected & ARUN-tagged events always pass through.
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 0x41,
+                key_down: true,
+                injected: true,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::PassThrough
+        );
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 0x41,
+                key_down: true,
+                extra_info: ARUN_INJECTED_TAG,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::PassThrough
+        );
+        // Ghost VK_NUMLOCK (144) & VK_PACKET (0xE7) pass through.
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 144,
+                key_down: true,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::PassThrough
+        );
+
+        // Hotkey works even when intercept_enabled == false and swallows matching KeyUp.
+        filter.set_intercept_enabled(false);
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 0x7B,
+                key_down: true,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::SwallowHotkey {
+                action: HotkeyAction::ToggleLanguage,
+                key_down: true,
+            }
+        );
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 0x7B,
+                key_down: false,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::SwallowHotkey {
+                action: HotkeyAction::ToggleLanguage,
+                key_down: false,
+            }
+        );
+
+        // Space/Escape pass through when not composing.
+        filter.set_intercept_enabled(true);
+        assert_eq!(
+            filter.evaluate_key(&KeyEvent {
+                vk_code: 0x20,
+                key_down: true,
+                ..KeyEvent::default()
+            }),
+            HookFilterOutcome::PassThrough
+        );
+
+        // During active composition + preview visible: Space, Backspace, Up, Tab, Escape swallow.
+        filter.set_composing(true, true);
+        for vk in [0x08u32, 0x26, 0x28, 0x09, 0x1B, 0x20, 0x0D] {
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::SwallowAndDispatchKey,
+                "expected vk {vk:#x} to swallow while composing"
+            );
+            assert_eq!(
+                filter.evaluate_key(&KeyEvent {
+                    vk_code: vk,
+                    key_down: false,
+                    ..KeyEvent::default()
+                }),
+                HookFilterOutcome::SwallowOnly
+            );
+            filter.decrement_pending_keys();
         }
     }
 }
