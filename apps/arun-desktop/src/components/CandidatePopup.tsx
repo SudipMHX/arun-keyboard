@@ -10,18 +10,23 @@ import {
   getCandidateState,
   getConfig,
   selectCandidate,
+  selectPrediction,
   subscribeCandidatesUpdated,
   subscribeConfigUpdated,
 } from "../lib/tauri";
 import type { CandidatePopupState, CandidateSource } from "../types/arun";
 
 const MAX_VISIBLE_CANDIDATES = 8;
+const MAX_VISIBLE_PREDICTIONS = 5;
 
 const EMPTY_POPUP_STATE: CandidatePopupState = {
   visible: false,
   raw_input: "",
   selected_index: 0,
   candidates: [],
+  popup_mode: "Composition",
+  predictions: [],
+  context_word: null,
   caret_available: true,
   target_elevated: false,
   target_process: null,
@@ -55,6 +60,7 @@ export function CandidatePopup() {
           subscribeCandidatesUpdated((nextState) => {
             if (!active) return;
             setPopupState(nextState);
+            setHoveredIndex(null);
           }),
           subscribeConfigUpdated((nextConfig) => {
             if (!active) return;
@@ -84,20 +90,33 @@ export function CandidatePopup() {
     };
   }, []);
 
+  const isPredictionMode = popupState.popup_mode === "Prediction";
   const visibleCandidates = popupState.candidates.slice(
     0,
     MAX_VISIBLE_CANDIDATES,
   );
+  const visiblePredictions = (popupState.predictions ?? []).slice(
+    0,
+    MAX_VISIBLE_PREDICTIONS,
+  );
+  const activeItems = isPredictionMode ? visiblePredictions : visibleCandidates;
+  const isVisible =
+    popupState.visible &&
+    (isPredictionMode
+      ? visiblePredictions.length > 0
+      : visibleCandidates.length > 0);
+
   const selectedIndex =
-    visibleCandidates.length > 0
-      ? Math.min(popupState.selected_index, visibleCandidates.length - 1)
+    activeItems.length > 0
+      ? Math.min(popupState.selected_index, activeItems.length - 1)
       : 0;
 
   const hasAutoCorrect =
-    visibleCandidates[selectedIndex]?.source === "AutoCorrect" ||
-    visibleCandidates[0]?.source === "AutoCorrect";
+    !isPredictionMode &&
+    (visibleCandidates[selectedIndex]?.source === "AutoCorrect" ||
+      visibleCandidates[0]?.source === "AutoCorrect");
 
-  async function handleSelect(index: number) {
+  async function handleSelectCandidate(index: number) {
     setPopupState((prev) => ({ ...prev, selected_index: index }));
     try {
       await selectCandidate(index);
@@ -106,19 +125,55 @@ export function CandidatePopup() {
     }
   }
 
+  async function handleSelectPrediction(index: number) {
+    setPopupState((prev) => ({ ...prev, selected_index: index }));
+    try {
+      await selectPrediction(index);
+    } catch {
+      // Errors are handled gracefully; Rust hook worker keeps authoritative state
+    }
+  }
+
   function handleListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (!visibleCandidates.length) return;
+    if (!activeItems.length) return;
+
+    if (isPredictionMode) {
+      if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const next = (selectedIndex + 1) % visiblePredictions.length;
+        setPopupState((prev) => ({ ...prev, selected_index: next }));
+      } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        const prevIdx =
+          (selectedIndex - 1 + visiblePredictions.length) %
+          visiblePredictions.length;
+        setPopupState((prev) => ({ ...prev, selected_index: prevIdx }));
+      } else if (event.key === "Tab" || event.key === "Enter") {
+        event.preventDefault();
+        void handleSelectPrediction(selectedIndex);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        void dismissCandidate();
+      } else if (event.key >= "1" && event.key <= "5") {
+        const idx = Number(event.key) - 1;
+        if (idx < visiblePredictions.length) {
+          event.preventDefault();
+          void handleSelectPrediction(idx);
+        }
+      }
+      return;
+    }
 
     if (event.key === "ArrowDown" || event.key === "Tab") {
       event.preventDefault();
       const next = (selectedIndex + 1) % visibleCandidates.length;
-      void handleSelect(next);
+      void handleSelectCandidate(next);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       const prev =
         (selectedIndex - 1 + visibleCandidates.length) %
         visibleCandidates.length;
-      void handleSelect(prev);
+      void handleSelectCandidate(prev);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       void commitCandidate();
@@ -129,12 +184,12 @@ export function CandidatePopup() {
       const idx = Number(event.key) - 1;
       if (idx < visibleCandidates.length) {
         event.preventDefault();
-        void handleSelect(idx);
+        void handleSelectCandidate(idx);
       }
     }
   }
 
-  if (!popupState.visible || visibleCandidates.length === 0) {
+  if (!isVisible) {
     return (
       <div
         data-testid="candidate-popup-hidden"
@@ -144,29 +199,53 @@ export function CandidatePopup() {
     );
   }
 
-  const activeDescendantId = `arun-candidate-option-${selectedIndex}`;
+  const activeDescendantId = isPredictionMode
+    ? `arun-prediction-option-${selectedIndex}`
+    : `arun-candidate-option-${selectedIndex}`;
 
   return (
     <div
       data-testid="candidate-popup"
+      data-popup-mode={popupState.popup_mode}
       className="flex h-full w-full items-start justify-start bg-transparent p-1.5 select-none"
     >
       <div className="arun-candidate-surface flex w-full flex-col overflow-hidden rounded-xl text-[var(--arun-text-primary)]">
         {/* Header strip */}
         <header className="flex items-center justify-between gap-2 border-b border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-2.5 py-1.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span
-              className="h-2 w-2 shrink-0 rounded-full bg-[var(--arun-accent)]"
-              aria-hidden="true"
-            />
-            <span
-              data-testid="candidate-raw-input"
-              className="font-mono-code truncate text-xs font-semibold tracking-tight text-[var(--arun-text-primary)]"
-              title={popupState.raw_input}
-            >
-              {popupState.raw_input || "…"}
-            </span>
-          </div>
+          {isPredictionMode ? (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                data-testid="prediction-mode-pill"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--arun-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--arun-accent)]"
+              >
+                <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                Next word
+              </span>
+              {popupState.context_word && (
+                <span
+                  data-testid="prediction-context-word"
+                  className="font-bangla truncate text-xs font-semibold text-[var(--arun-text-primary)]"
+                  title={popupState.context_word}
+                >
+                  {popupState.context_word} →
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full bg-[var(--arun-accent)]"
+                aria-hidden="true"
+              />
+              <span
+                data-testid="candidate-raw-input"
+                className="font-mono-code truncate text-xs font-semibold tracking-tight text-[var(--arun-text-primary)]"
+                title={popupState.raw_input}
+              >
+                {popupState.raw_input || "…"}
+              </span>
+            </div>
+          )}
 
           <div className="flex shrink-0 items-center gap-1">
             {hasAutoCorrect && (
@@ -204,31 +283,45 @@ export function CandidatePopup() {
           </div>
         </header>
 
-        {/* Candidate Listbox (max 8 items) */}
+        {/* Candidate or Prediction Listbox */}
         <div
           role="listbox"
           tabIndex={0}
-          aria-label="Bangla phonetic candidates"
+          aria-label={
+            isPredictionMode
+              ? "Bangla next-word predictions"
+              : "Bangla phonetic candidates"
+          }
           aria-activedescendant={activeDescendantId}
           onKeyDown={handleListKeyDown}
           onMouseDown={(event) => event.preventDefault()}
           className="flex flex-col gap-0.5 p-1 focus:outline-none"
         >
-          {visibleCandidates.map((item, index) => {
+          {activeItems.map((item, index) => {
             const isSelected = index === selectedIndex;
             const isHovered = hoveredIndex === index && !isSelected;
+            const optionId = isPredictionMode
+              ? `arun-prediction-option-${index}`
+              : `arun-candidate-option-${index}`;
+            const tagLabel = isPredictionMode
+              ? "Next"
+              : formatSourceLabel(item.source);
 
             return (
               <button
                 key={`${item.text}-${item.source}-${index}`}
-                id={`arun-candidate-option-${index}`}
+                id={optionId}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setHoveredIndex(index)}
                 onMouseLeave={() => setHoveredIndex(null)}
-                onClick={() => void handleSelect(index)}
+                onClick={() =>
+                  void (isPredictionMode
+                    ? handleSelectPrediction(index)
+                    : handleSelectCandidate(index))
+                }
                 className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-0.5 text-left ${
                   isSelected
                     ? "bg-[var(--arun-accent)] text-white"
@@ -256,21 +349,46 @@ export function CandidatePopup() {
                   className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                     isSelected
                       ? "bg-white/20 text-white"
-                      : item.source === "AutoCorrect"
+                      : !isPredictionMode && item.source === "AutoCorrect"
                         ? "bg-[var(--arun-accent-soft)] text-[var(--arun-accent)]"
                         : "text-[var(--arun-text-muted)]"
                   }`}
                 >
-                  {formatSourceLabel(item.source)}
+                  {tagLabel}
                 </span>
               </button>
             );
           })}
         </div>
 
+        {/* Compact prefix/context Suggestions chip strip in Composition mode */}
+        {!isPredictionMode && visiblePredictions.length > 0 && (
+          <div
+            data-testid="composition-suggestions-strip"
+            onMouseDown={(event) => event.preventDefault()}
+            className="flex flex-wrap items-center gap-1 border-t border-[var(--arun-border)] bg-[var(--arun-bg-elevated)]/70 px-2 py-1"
+          >
+            <span className="text-[10px] font-semibold text-[var(--arun-text-muted)]">
+              Suggestions
+            </span>
+            {visiblePredictions.map((pred, idx) => (
+              <span
+                key={`${pred.text}-${idx}`}
+                className="font-bangla inline-flex items-center rounded-md border border-[var(--arun-border)] bg-[var(--arun-bg-solid)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--arun-text-secondary)]"
+              >
+                {pred.text}
+              </span>
+            ))}
+          </div>
+        )}
+
         {/* Footer Micro-hint */}
         <footer className="flex items-center justify-between border-t border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-2.5 py-1 text-[10px] font-medium text-[var(--arun-text-muted)]">
-          <span>↑↓ / Tab · Space commit · Esc cancel</span>
+          <span>
+            {isPredictionMode
+              ? "↑↓ / 1–5 · Tab / Enter accept · Esc close"
+              : "↑↓ / Tab · Space commit · Esc cancel"}
+          </span>
           {popupState.target_process && (
             <span className="font-mono-code max-w-[85px] truncate opacity-80">
               {popupState.target_process}

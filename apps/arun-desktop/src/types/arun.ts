@@ -21,6 +21,8 @@ export type CandidateSource =
   | "Prediction"
   | "Raw";
 
+export type PopupMode = "Composition" | "Prediction";
+
 export interface CandidateItem {
   text: string;
   source: CandidateSource;
@@ -32,9 +34,23 @@ export interface CandidatePopupState {
   raw_input: string;
   selected_index: number;
   candidates: CandidateItem[];
+  popup_mode: PopupMode;
+  predictions: CandidateItem[];
+  context_word: string | null;
   caret_available: boolean;
   target_elevated: boolean;
   target_process: string | null;
+}
+
+export interface PredictionStats {
+  word_count: number;
+  bigram_count: number;
+  trigram_count: number;
+  memory_bytes: number;
+  learning_paused: boolean;
+  learn_locally: boolean;
+  enabled: boolean;
+  max_suggestions: number;
 }
 
 export interface HookEnvironmentStatus {
@@ -245,4 +261,30 @@ export function createDefaultConfig(): ArunConfig {
       on_screen_keyboard: "Ctrl+Shift+K",
     },
   };
+}
+
+export function createDefaultPredictionStats(): PredictionStats {
+  return {
+    word_count: 0,
+    bigram_count: 0,
+    trigram_count: 0,
+    memory_bytes: 0,
+    learning_paused: false,
+    learn_locally: true,
+    enabled: true,
+    max_suggestions: 5,
+  };
+}
+
+export function formatMemoryBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `~${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `~${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

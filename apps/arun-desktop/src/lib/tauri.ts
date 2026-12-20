@@ -7,6 +7,7 @@ import {
   createDefaultConfig,
   type HookEnvironmentStatus,
   type InputMethodMode,
+  type PredictionStats,
   type TypingPreviewMode,
   type TypingStatus,
 } from "../types/arun";
@@ -38,6 +39,12 @@ function createDefaultPreviewCandidates(): CandidatePopupState {
       { text: "অমি", source: "Dictionary", score: 72 },
       { text: "ami", source: "Raw", score: 10 },
     ],
+    popup_mode: "Composition",
+    predictions: [
+      { text: "বাংলাদেশ", source: "Prediction", score: 90 },
+      { text: "বাঙালি", source: "Prediction", score: 82 },
+    ],
+    context_word: "আমি",
     caret_available: true,
     target_elevated: false,
     target_process: "notepad.exe",
@@ -53,6 +60,15 @@ function createDefaultPreviewHookStatus(): HookEnvironmentStatus {
   };
 }
 
+function createDefaultPreviewLearnedCounts() {
+  return {
+    word_count: 142,
+    bigram_count: 318,
+    trigram_count: 96,
+    memory_bytes: 78848,
+  };
+}
+
 // Stateful standalone preview store for browser-only `pnpm dev` / unit testing
 // when the Tauri native host is not present.
 let previewConfig: ArunConfig = createDefaultConfig();
@@ -65,6 +81,7 @@ let previewStatus: TypingStatus = {
 };
 let previewCandidateState: CandidatePopupState = createDefaultPreviewCandidates();
 let previewHookStatus: HookEnvironmentStatus = createDefaultPreviewHookStatus();
+let previewLearnedCounts = createDefaultPreviewLearnedCounts();
 
 const configListeners = new Set<(config: ArunConfig) => void>();
 const statusListeners = new Set<(status: TypingStatus) => void>();
@@ -107,6 +124,7 @@ export function resetPreviewStoreForTests(): void {
   };
   previewCandidateState = createDefaultPreviewCandidates();
   previewHookStatus = createDefaultPreviewHookStatus();
+  previewLearnedCounts = createDefaultPreviewLearnedCounts();
   configListeners.clear();
   statusListeners.clear();
   candidateListeners.clear();
@@ -264,6 +282,9 @@ export async function commitCandidate(): Promise<void> {
       raw_input: "",
       selected_index: 0,
       candidates: [],
+      popup_mode: "Composition",
+      predictions: [],
+      context_word: null,
     };
     emitPreviewCandidates(previewCandidateState);
     return;
@@ -279,11 +300,84 @@ export async function dismissCandidate(): Promise<void> {
       raw_input: "",
       selected_index: 0,
       candidates: [],
+      popup_mode: "Composition",
+      predictions: [],
+      context_word: null,
     };
     emitPreviewCandidates(previewCandidateState);
     return;
   }
   return invoke<void>("dismiss_candidate");
+}
+
+export async function selectPrediction(index: number): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (
+      previewCandidateState.popup_mode === "Prediction" &&
+      index >= 0 &&
+      index < previewCandidateState.predictions.length
+    ) {
+      const chosen = previewCandidateState.predictions[index];
+      previewCandidateState = {
+        ...previewCandidateState,
+        visible: false,
+        raw_input: "",
+        selected_index: 0,
+        candidates: [],
+        popup_mode: "Composition",
+        predictions: [],
+        context_word: chosen.text,
+      };
+      emitPreviewCandidates(previewCandidateState);
+    }
+    return;
+  }
+  return invoke<void>("select_prediction", { index });
+}
+
+function buildPreviewPredictionStats(): PredictionStats {
+  return {
+    ...previewLearnedCounts,
+    learning_paused: previewConfig.prediction.learning_paused,
+    learn_locally: previewConfig.prediction.learn_locally,
+    enabled: previewConfig.prediction.enabled,
+    max_suggestions: previewConfig.prediction.max_suggestions,
+  };
+}
+
+export async function clearLearnedHistory(): Promise<PredictionStats> {
+  if (!isTauriRuntime()) {
+    previewLearnedCounts = {
+      word_count: 0,
+      bigram_count: 0,
+      trigram_count: 0,
+      memory_bytes: 16384,
+    };
+    return buildPreviewPredictionStats();
+  }
+  return invoke<PredictionStats>("clear_learned_history");
+}
+
+export async function getPredictionStats(): Promise<PredictionStats> {
+  if (!isTauriRuntime()) {
+    return buildPreviewPredictionStats();
+  }
+  return invoke<PredictionStats>("get_prediction_stats");
+}
+
+export async function setLearningPaused(paused: boolean): Promise<ArunConfig> {
+  if (!isTauriRuntime()) {
+    previewConfig = {
+      ...previewConfig,
+      prediction: {
+        ...previewConfig.prediction,
+        learning_paused: paused,
+      },
+    };
+    emitPreviewConfig(previewConfig);
+    return clone(previewConfig);
+  }
+  return invoke<ArunConfig>("set_learning_paused", { paused });
 }
 
 export async function getHookStatus(): Promise<HookEnvironmentStatus> {

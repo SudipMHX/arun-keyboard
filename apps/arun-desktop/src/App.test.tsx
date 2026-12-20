@@ -6,9 +6,11 @@ import { listen } from "@tauri-apps/api/event";
 import { resetPreviewStoreForTests } from "./lib/tauri";
 import {
   createDefaultConfig,
+  createDefaultPredictionStats,
   type ArunConfig,
   type HookEnvironmentStatus,
   type InputMethodMode,
+  type PredictionStats,
   type TypingPreviewMode,
   type TypingStatus,
 } from "./types/arun";
@@ -85,6 +87,7 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
       if (cmd === "get_config") return config;
       if (cmd === "get_typing_status") return status;
       if (cmd === "get_hook_status") return hookStatus;
+      if (cmd === "get_prediction_stats") return createDefaultPredictionStats();
       if (cmd === "toggle_typing_language") {
         status = {
           ...status,
@@ -172,6 +175,7 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
       if (cmd === "get_config") return currentConfig;
       if (cmd === "get_typing_status") return currentStatus;
       if (cmd === "get_hook_status") return hookStatus;
+      if (cmd === "get_prediction_stats") return createDefaultPredictionStats();
       if (cmd === "update_config") {
         const payload = args as { config: ArunConfig };
         currentConfig = payload.config;
@@ -269,6 +273,7 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
       if (cmd === "get_config") return currentConfig;
       if (cmd === "get_typing_status") return currentStatus;
       if (cmd === "get_hook_status") return hookStatus;
+      if (cmd === "get_prediction_stats") return createDefaultPredictionStats();
       if (cmd === "toggle_output_encoding") {
         currentStatus = {
           ...currentStatus,
@@ -319,7 +324,11 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
 
     fireEvent.click(unicodeBtn);
     await waitFor(() => {
-      expect(mockedInvoke).toHaveBeenCalledTimes(6);
+      expect(
+        mockedInvoke.mock.calls.filter(
+          ([cmdName]) => cmdName === "toggle_output_encoding",
+        ),
+      ).toHaveLength(2);
     });
     expect(unicodeBtn).toHaveAttribute("aria-checked", "true");
     expect(screen.getByTestId("active-output-encoding")).toHaveTextContent(
@@ -408,6 +417,9 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
           caret_available: false,
         };
       }
+      if (cmd === "get_prediction_stats") {
+        return createDefaultPredictionStats();
+      }
       return {};
     });
 
@@ -446,5 +458,170 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
     expect(screen.getByTestId("hook-caret-status")).toHaveTextContent(
       "Native Caret",
     );
+  });
+
+  it("displays live prediction stats (~77 KB) and wires Pause Local Learning and Clear Learned History in QuickSettingsCard", async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+
+    let currentConfig: ArunConfig = createDefaultConfig();
+    let currentStats: PredictionStats = {
+      word_count: 142,
+      bigram_count: 318,
+      trigram_count: 96,
+      memory_bytes: 78848,
+      learning_paused: false,
+      learn_locally: true,
+      enabled: true,
+      max_suggestions: 5,
+    };
+
+    mockedInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_app_info") {
+        return {
+          name: "ARUN",
+          bangla_name: "অরুণ",
+          version: "0.1.0",
+          platform: "windows",
+          hook_ready: true,
+          voice_ready: false,
+        };
+      }
+      if (cmd === "get_config") return currentConfig;
+      if (cmd === "get_typing_status") {
+        return {
+          language: "Bangla",
+          input_mode: "Phonetic",
+          preview_mode: "ClassicPreview",
+          output_encoding: "Unicode",
+          voice_state: "Idle",
+        };
+      }
+      if (cmd === "get_hook_status") {
+        return {
+          hook_installed: true,
+          target_elevated: false,
+          target_process: "notepad.exe",
+          caret_available: true,
+        };
+      }
+      if (cmd === "get_prediction_stats") return currentStats;
+      if (cmd === "set_learning_paused") {
+        const { paused } = args as { paused: boolean };
+        currentConfig = {
+          ...currentConfig,
+          prediction: { ...currentConfig.prediction, learning_paused: paused },
+        };
+        currentStats = { ...currentStats, learning_paused: paused };
+        return currentConfig;
+      }
+      if (cmd === "clear_learned_history") {
+        currentStats = {
+          ...currentStats,
+          word_count: 0,
+          bigram_count: 0,
+          trigram_count: 0,
+          memory_bytes: 16384,
+        };
+        return currentStats;
+      }
+      return {};
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByTestId("quick-prediction-memory"),
+    ).toHaveTextContent("~77 KB");
+    expect(screen.getByTestId("quick-prediction-counts")).toHaveTextContent(
+      "142 words · 318 bigrams · 96 trigrams",
+    );
+
+    const pauseSwitch = screen.getByRole("switch", {
+      name: /Pause Local Word Learning/i,
+    });
+    expect(pauseSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(pauseSwitch);
+
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("set_learning_paused", {
+        paused: true,
+      });
+    });
+    expect(pauseSwitch).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("Local word learning paused.")).toBeInTheDocument();
+
+    const clearBtn = screen.getByRole("button", {
+      name: /Clear Learned History/i,
+    });
+    fireEvent.click(clearBtn);
+
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("clear_learned_history");
+    });
+    expect(screen.getByTestId("quick-prediction-memory")).toHaveTextContent(
+      "~16 KB",
+    );
+    expect(screen.getByTestId("quick-prediction-counts")).toHaveTextContent(
+      "0 words · 0 bigrams · 0 trigrams",
+    );
+    expect(
+      screen.getByText("Cleared locally learned prediction history."),
+    ).toBeInTheDocument();
+  });
+
+  it("manages Next-Word Prediction settings, max suggestions, and excluded_apps in the Prediction view", async () => {
+    render(<App />);
+
+    const predictionNavBtn = await screen.findByRole("button", {
+      name: /Next-Word Prediction/i,
+    });
+    fireEvent.click(predictionNavBtn);
+
+    expect(
+      await screen.findByTestId("prediction-settings-view"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("prediction-memory-usage")).toHaveTextContent(
+      "~77 KB",
+    );
+
+    // Toggle max_suggestions to 3
+    const maxGroup = screen.getByRole("radiogroup", { name: "Max Suggestions" });
+    const count3Radio = within(maxGroup).getByRole("radio", { name: "3" });
+    fireEvent.click(count3Radio);
+    await waitFor(() => {
+      expect(count3Radio).toHaveAttribute("aria-checked", "true");
+    });
+
+    // Add excluded app via input
+    const appInput = screen.getByLabelText("Excluded application process name");
+    fireEvent.change(appInput, { target: { value: "keepassxc.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add App/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Remove keepassxc.exe" }),
+      ).toBeInTheDocument();
+    });
+
+    // Remove excluded app
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove keepassxc.exe" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Remove keepassxc.exe" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Toggle Enable Next-Word Prediction off
+    const enabledSwitch = screen.getByRole("switch", {
+      name: /Enable Next-Word Prediction/i,
+    });
+    expect(enabledSwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(enabledSwitch);
+    await waitFor(() => {
+      expect(enabledSwitch).toHaveAttribute("aria-checked", "false");
+    });
   });
 });
