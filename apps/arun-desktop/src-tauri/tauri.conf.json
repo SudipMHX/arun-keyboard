@@ -84,10 +84,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "ARUN Contributors",
+    "copyright": "Copyright (c) 2026 ARUN Contributors",
+    "license": "MPL-2.0",
+    "licenseFile": "../../../LICENSE.txt",
+    "category": "Utility",
+    "shortDescription": "Next-generation Bangla Keyboard and Input Suite for Windows",
+    "longDescription": "অরুণ : ARUN is a lightweight, privacy-first Bangla Keyboard and Input Suite for Windows 10 and Windows 11 featuring Avro-compatible Phonetic typing, Fixed Layouts, Unicode/Bijoy 2000 conversion, Next-Word Prediction, and Voice Typing.",
     "icon": [
       "icons/32x32.png",
+      "icons/64x64.png",
       "icons/128x128.png",
+      "icons/128x128@2x.png",
       "icons/icon.ico",
       "icons/icon.png"
     ],
@@ -96,6 +105,16 @@
       "../../../assets/dictionaries/autodict.dct": "assets/dictionaries/autodict.dct",
       "../../../assets/dictionaries/LICENSE.txt": "assets/dictionaries/LICENSE.txt",
       "../../../assets/layouts/LICENSE.txt": "assets/layouts/LICENSE.txt"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh"
+      }
     }
   }
 }

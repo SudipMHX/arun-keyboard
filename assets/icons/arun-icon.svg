@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="dawnBg" x1="160" y1="96" x2="864" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6B2C" />
+      <stop offset="52%" stop-color="#F97316" />
+      <stop offset="100%" stop-color="#D9480F" />
+    </linearGradient>
+    <radialGradient id="sunGlow" cx="512" cy="540" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFBEB" stop-opacity="0.45" />
+      <stop offset="65%" stop-color="#FDE68A" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#F97316" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sunDome" x1="512" y1="260" x2="512" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#FEF3C7" />
+    </linearGradient>
+    <linearGradient id="horizonWave" x1="180" y1="660" x2="844" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9A3412" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#7C2D12" stop-opacity="0.72" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer rounded badge -->
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#dawnBg)" />
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="12" />
+
+  <!-- Soft dawn glow -->
+  <circle cx="512" cy="540" r="360" fill="url(#sunGlow)" />
+
+  <!-- Subtle dawn rays -->
+  <g stroke="#FFFBEB" stroke-opacity="0.88" stroke-width="36" stroke-linecap="round">
+    <line x1="512" y1="148" x2="512" y2="206" />
+    <line x1="255" y1="255" x2="296" y2="296" />
+    <line x1="769" y1="255" x2="728" y2="296" />
+    <line x1="148" y1="512" x2="206" y2="512" />
+    <line x1="876" y1="512" x2="818" y2="512" />
+  </g>
+
+  <!-- Rising sun dome -->
+  <path d="M 272 608 A 240 240 0 0 1 752 608 Z" fill="url(#sunDome)" />
+
+  <!-- Horizon and dawn reflection -->
+  <path d="M 168 648 H 856" stroke="#FFFBEB" stroke-width="32" stroke-linecap="round" />
+  <path d="M 248 732 H 776" stroke="#FFFBEB" stroke-opacity="0.85" stroke-width="26" stroke-linecap="round" />
+  <path d="M 344 812 H 680" stroke="#FFFBEB" stroke-opacity="0.62" stroke-width="22" stroke-linecap="round" />
+</svg>

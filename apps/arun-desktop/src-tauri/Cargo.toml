@@ -3,7 +3,7 @@ name = "arun-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Tauri 2 desktop host for অরুণ : ARUN"
+description = "অরুণ : ARUN — Next-Generation Bangla Keyboard"
 
 [lib]
 name = "arun_desktop_lib"
