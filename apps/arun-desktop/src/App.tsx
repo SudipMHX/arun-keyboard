@@ -136,7 +136,7 @@ function MainStudioApp() {
         if (Array.isArray(loadedLayouts) && loadedLayouts.length > 0) {
           setLayouts(loadedLayouts);
         }
-        applyDocumentAppearance(loadedConfig);
+        applyDocumentAppearance(loadedConfig, "Main");
 
         const [unlistenConfig, unlistenStatus, unlistenHook, unlistenVoice] =
           await Promise.all([
@@ -150,7 +150,7 @@ function MainStudioApp() {
                 enabled: nextConfig.prediction.enabled,
                 max_suggestions: nextConfig.prediction.max_suggestions,
               }));
-              applyDocumentAppearance(nextConfig);
+              applyDocumentAppearance(nextConfig, "Main");
             }),
             subscribeTypingStatusChanged((nextStatus) => {
               if (!active) return;
@@ -329,7 +329,7 @@ function MainStudioApp() {
     try {
       const saved = await updateConfig(nextConfig);
       setConfig(saved);
-      applyDocumentAppearance(saved);
+      applyDocumentAppearance(saved, "Main");
       const [nextStatus, nextStats] = await Promise.all([
         getTypingStatus(),
         getPredictionStats(),
@@ -358,7 +358,7 @@ function MainStudioApp() {
     try {
       const defaults = await resetConfig();
       setConfig(defaults);
-      applyDocumentAppearance(defaults);
+      applyDocumentAppearance(defaults, "Main");
       const [nextStatus, nextStats] = await Promise.all([
         getTypingStatus(),
         getPredictionStats(),
@@ -470,11 +470,21 @@ function MainStudioApp() {
     }
   }
 
+  function handlePresetImported(imported: ArunConfig, actionLabel: string) {
+    setConfig(imported);
+    applyDocumentAppearance(imported, "Main");
+    setFeedback({
+      kind: "success",
+      message: actionLabel,
+    });
+  }
+
   return (
     <div className="mx-auto flex h-full max-w-6xl gap-4 p-4">
       <SidebarNav
         activeSection={activeSection}
         onSelectSection={setActiveSection}
+        activeThemeId={config.appearance.active_theme}
       />
 
       <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
@@ -602,6 +612,7 @@ function MainStudioApp() {
             onUpdateConfig={(next, label) =>
               void handleUpdateConfig(next, label)
             }
+            onPresetImported={handlePresetImported}
             onResetConfig={() => void handleResetConfig()}
           />
         ) : activeSection === "shortcuts" ? (

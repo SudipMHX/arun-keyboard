@@ -1344,3 +1344,94 @@ pub fn load_initial_autocorrect(custom_path: &Path) -> (AutoCorrectDict, AutoCor
 
     (combined, custom)
 }
+
+const MAX_THEME_PRESET_BYTES: usize = 128 * 1024;
+
+/// Versioned JSON wrapper for exporting and importing ARUN Appearance Studio presets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemePresetPackage {
+    pub schema_version: u8,
+    pub name: String,
+    pub appearance: arun_core::AppearanceConfig,
+}
+
+/// Exports the active [`arun_core::AppearanceConfig`] as a pretty-printed JSON preset.
+pub fn export_theme_preset(state: &AppState, name: Option<&str>) -> Result<String, String> {
+    let config = state.get_config();
+    let preset_name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("ARUN Preset ({})", config.appearance.active_theme));
+
+    let pkg = ThemePresetPackage {
+        schema_version: 1,
+        name: preset_name,
+        appearance: config.appearance,
+    };
+    serde_json::to_string_pretty(&pkg).map_err(|e| format!("failed to serialize theme preset: {e}"))
+}
+
+/// Validates and imports a JSON theme preset package (or raw [`arun_core::AppearanceConfig`]),
+/// persisting it atomically to `config.json`.
+pub fn import_theme_preset(
+    state: &AppState,
+    json_content: &str,
+) -> Result<arun_core::ArunConfig, String> {
+    if json_content.len() > MAX_THEME_PRESET_BYTES {
+        return Err("theme preset JSON exceeds 128 KiB safety limit".into());
+    }
+    let trimmed = json_content.trim();
+    if trimmed.is_empty() {
+        return Err("theme preset JSON must not be empty".into());
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("invalid theme preset JSON: {e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "theme preset JSON must be a JSON object".to_owned())?;
+
+    let appearance = if obj.contains_key("schema_version") || obj.contains_key("appearance") {
+        let pkg: ThemePresetPackage = serde_json::from_value(value)
+            .map_err(|e| format!("invalid theme preset package: {e}"))?;
+        if pkg.schema_version != 1 {
+            return Err(format!(
+                "unsupported theme preset schema_version {} (expected 1)",
+                pkg.schema_version
+            ));
+        }
+        pkg.appearance
+    } else {
+        const KNOWN_APPEARANCE_KEYS: [&str; 15] = [
+            "active_theme",
+            "color_mode",
+            "accent_color",
+            "custom_background",
+            "transparency",
+            "blur_enabled",
+            "blur_intensity",
+            "border_radius",
+            "shadow_intensity",
+            "animation_intensity",
+            "bangla_font",
+            "low_performance_mode",
+            "no_transparency_mode",
+            "reduced_motion",
+            "window_overrides",
+        ];
+        if !KNOWN_APPEARANCE_KEYS.iter().any(|k| obj.contains_key(*k)) {
+            return Err(
+                "JSON object does not contain any valid ARUN appearance preset fields".into(),
+            );
+        }
+        serde_json::from_value::<arun_core::AppearanceConfig>(value)
+            .map_err(|e| format!("invalid appearance configuration JSON: {e}"))?
+    };
+
+    appearance.validate().map_err(|e| e.to_string())?;
+
+    let mut next_config = state.get_config();
+    next_config.appearance = appearance;
+    state.update_config(next_config)
+}

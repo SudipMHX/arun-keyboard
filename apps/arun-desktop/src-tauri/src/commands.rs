@@ -442,3 +442,24 @@ pub fn check_spelling(
 pub fn get_diagnostic_info(state: State<'_, AppState>) -> DiagnosticInfo {
     desktop_services::get_diagnostic_info(&state)
 }
+
+/// Exports the active Appearance Studio configuration as a versioned JSON preset string.
+#[tauri::command]
+pub fn export_theme_preset(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<String, String> {
+    desktop_services::export_theme_preset(&state, name.as_deref())
+}
+
+/// Validates and imports a JSON theme preset, persisting and broadcasting the updated config.
+#[tauri::command]
+pub fn import_theme_preset(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    json_content: String,
+) -> Result<ArunConfig, String> {
+    let updated = desktop_services::import_theme_preset(&state, &json_content)?;
+    let _ = app.emit(EVENT_CONFIG_UPDATED, &updated);
+    Ok(updated)
+}

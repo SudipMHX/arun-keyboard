@@ -117,6 +117,8 @@ pub fn run() {
             commands::convert_bijoy_to_unicode,
             commands::check_spelling,
             commands::get_diagnostic_info,
+            commands::export_theme_preset,
+            commands::import_theme_preset,
         ])
         .build(tauri::generate_context!())
         .expect("error while building অরুণ : ARUN");
