@@ -4,9 +4,10 @@ use std::time::Instant;
 
 use arun_phonetic::{PhoneticOptions, PhoneticSession};
 use arun_predict::{
-    build_phonetic_regex, levenshtein_chars, reverse_phonetic, unicode_denormalize,
-    CustomDictionary, IgnoreOptions, PhoneticSearchEngine, SpellChecker, WordBucket,
-    WordDictionary,
+    build_phonetic_regex, levenshtein_chars, reverse_phonetic, starter_corpus_memory_bytes,
+    unicode_denormalize, CustomDictionary, IgnoreOptions, LearnedStats, LearningStore,
+    NextWordPredictor, PhoneticSearchEngine, PredictionContext, PrivacyGuard, RadixTrie,
+    SpellChecker, WordBucket, WordDictionary, STARTER_BIGRAMS, STARTER_TRIGRAMS, STARTER_UNIGRAMS,
 };
 
 fn db_path() -> PathBuf {
@@ -228,4 +229,313 @@ fn spell_checker_suggests_ranked_corrections_and_splits() {
     // Check reverse_phonetic preserves ক্ষ -> kh and জ্ঞ -> gg
     assert_eq!(reverse_phonetic("ক্ষমা"), "khma");
     assert_eq!(reverse_phonetic("বিজ্ঞান"), "biggan");
+}
+
+#[test]
+fn radix_trie_compression_prefix_boost_remove_and_memory() {
+    let mut trie = RadixTrie::new();
+    trie.insert("বাংলাদেশ", 200, false);
+    assert_eq!(trie.node_count(), 2);
+
+    trie.insert("বাংলা", 300, false);
+    trie.insert("বাংলাদেশের", 100, false);
+    assert_eq!(trie.node_count(), 4);
+
+    trie.boost("বাংলাদেশের", 500, true);
+    let matches = trie.prefix_matches("বাং", 5);
+    assert_eq!(matches.len(), 3);
+    assert_eq!(matches[0].word, "বাংলাদেশের");
+    assert!(matches[0].is_user_word);
+    assert_eq!(matches[0].frequency, 600);
+
+    assert!(trie.remove("বাংলা"));
+    assert!(!trie.contains("বাংলা"));
+    // Single-child chain ("বাংলা" -> "দেশ") re-compresses into "বাংলাদেশ".
+    assert_eq!(trie.node_count(), 3);
+    assert!(trie.contains("বাংলাদেশ"));
+    assert!(trie.contains("বাংলাদেশের"));
+
+    assert!(trie.estimated_memory_bytes() > 0);
+}
+
+#[test]
+fn starter_corpus_and_next_word_predictor_trigram_bigram_prefix_and_cap() {
+    assert!(STARTER_UNIGRAMS.len() >= 500);
+    assert!(STARTER_BIGRAMS.len() >= 300);
+    assert!(STARTER_TRIGRAMS.len() >= 100);
+    assert!(starter_corpus_memory_bytes() < 512 * 1024);
+
+    let predictor = NextWordPredictor::new();
+    let guard = PrivacyGuard::default();
+
+    // Trigram context: "আমার সোনার" -> "বাংলা" #1
+    let trigram_ctx = PredictionContext {
+        prev2: Some("আমার"),
+        prev1: Some("সোনার"),
+        prefix: "",
+    };
+    let trigram_res = predictor.predict(&trigram_ctx, None, &guard, false, None, 5);
+    assert!(!trigram_res.is_empty());
+    assert_eq!(trigram_res[0].word, "বাংলা");
+
+    // Bigram context: "কেমন" -> "আছেন" / "আছো" / "লাগছে"
+    let bigram_ctx = PredictionContext {
+        prev2: None,
+        prev1: Some("কেমন"),
+        prefix: "",
+    };
+    let bigram_res = predictor.predict(&bigram_ctx, None, &guard, false, None, 5);
+    assert!(bigram_res.iter().any(|p| p.word == "আছেন"));
+
+    // Prefix completion with context boost: "আমার" + "সো" -> "সোনার"
+    let prefix_ctx = PredictionContext {
+        prev2: None,
+        prev1: Some("আমার"),
+        prefix: "সো",
+    };
+    let prefix_res = predictor.predict(&prefix_ctx, None, &guard, false, None, 5);
+    assert_eq!(prefix_res.first().map(|p| p.word.as_str()), Some("সোনার"));
+
+    // max_suggestions cap: 0 -> empty, >5 -> capped at 5
+    assert!(predictor
+        .predict(&bigram_ctx, None, &guard, false, None, 0)
+        .is_empty());
+    let capped = predictor.predict(&bigram_ctx, None, &guard, false, None, 10);
+    assert!(capped.len() <= 5);
+}
+
+#[test]
+fn user_dictionary_and_sqlite_personal_learning_override_static_corpus() {
+    let mut custom = CustomDictionary::new();
+    custom.add("অরুণকিউব");
+    let personal = vec!["প্রিয়বাংলা".to_string()];
+
+    let mut predictor = NextWordPredictor::with_user_dictionary(&custom, &personal);
+    assert!(predictor.contains_word("অরুণকিউব"));
+    assert!(predictor.contains_word("প্রিয়বাংলা"));
+
+    predictor.add_user_word("অরুণঅ্যাপ");
+    predictor.sync_user_words(&[("অরুণটেস্ট".to_string(), 40)]);
+    let guard = PrivacyGuard::default();
+
+    let dict_prefix = predictor.predict(
+        &PredictionContext {
+            prev2: None,
+            prev1: None,
+            prefix: "অরুণ",
+        },
+        None,
+        &guard,
+        false,
+        None,
+        5,
+    );
+    assert!(dict_prefix.iter().any(|p| p.word == "অরুণকিউব"));
+    assert!(dict_prefix.iter().any(|p| p.word == "অরুণটেস্ট"));
+
+    predictor.remove_user_word("অরুণঅ্যাপ");
+    assert!(!predictor.contains_word("অরুণঅ্যাপ"));
+
+    // SQLite personal trigram overrides starter trigram "আমার সোনার -> বাংলা"
+    let store = LearningStore::open_in_memory().unwrap();
+    for ts in 100..103 {
+        assert!(predictor
+            .record_committed_sequence(
+                &store,
+                &guard,
+                false,
+                Some("notepad.exe"),
+                Some("আমার"),
+                Some("সোনার"),
+                "দেশ",
+                ts,
+            )
+            .unwrap());
+    }
+
+    let stats = store.learned_stats().unwrap();
+    assert_eq!(
+        stats,
+        LearnedStats {
+            word_count: 1,
+            bigram_count: 1,
+            trigram_count: 1,
+        }
+    );
+
+    let trigram_res = predictor.predict(
+        &PredictionContext {
+            prev2: Some("আমার"),
+            prev1: Some("সোনার"),
+            prefix: "",
+        },
+        Some(&store),
+        &guard,
+        false,
+        Some("notepad.exe"),
+        5,
+    );
+    assert_eq!(trigram_res[0].word, "দেশ");
+}
+
+#[test]
+fn privacy_guard_suppression_paused_read_only_and_clear_learned() {
+    let mut predictor = NextWordPredictor::new();
+    let store = LearningStore::open_in_memory().unwrap();
+    let mut guard = PrivacyGuard::new(false, vec!["KeePass.exe".into()]);
+
+    // Seed one personal word first
+    assert!(predictor
+        .record_committed_sequence(
+            &store,
+            &guard,
+            false,
+            Some("winword.exe"),
+            Some("আমার"),
+            Some("প্রিয়"),
+            "গোপননয়",
+            1,
+        )
+        .unwrap());
+
+    // Password field suppresses recording AND predictions
+    assert!(!predictor
+        .record_committed_sequence(
+            &store,
+            &guard,
+            true,
+            Some("winword.exe"),
+            Some("আমার"),
+            Some("পাসওয়ার্ড"),
+            "সিক্রেট",
+            2,
+        )
+        .unwrap());
+    assert!(predictor
+        .predict(
+            &PredictionContext {
+                prev2: Some("আমার"),
+                prev1: Some("সোনার"),
+                prefix: "",
+            },
+            Some(&store),
+            &guard,
+            true,
+            Some("winword.exe"),
+            5,
+        )
+        .is_empty());
+
+    // Excluded app (case-insensitive) suppresses recording AND predictions
+    assert!(guard.is_app_excluded(Some("KEEPASS.EXE")));
+    assert!(!predictor
+        .record_committed_sequence(
+            &store,
+            &guard,
+            false,
+            Some("keepass.exe"),
+            Some("আমার"),
+            Some("নাম"),
+            "গোপন",
+            3,
+        )
+        .unwrap());
+    assert!(predictor
+        .predict(
+            &PredictionContext {
+                prev2: Some("আমার"),
+                prev1: Some("সোনার"),
+                prefix: "",
+            },
+            Some(&store),
+            &guard,
+            false,
+            Some("KEEPASS.EXE"),
+            5,
+        )
+        .is_empty());
+
+    // Learning paused: recording stops, read-only prediction still works!
+    guard.set_learning_paused(true);
+    assert!(!predictor
+        .record_committed_sequence(
+            &store,
+            &guard,
+            false,
+            Some("winword.exe"),
+            Some("আমি"),
+            Some("ভালো"),
+            "নতুনশব্দ",
+            4,
+        )
+        .unwrap());
+    assert_eq!(store.word_frequency("নতুনশব্দ").unwrap(), 0);
+    assert!(!predictor.contains_word("নতুনশব্দ"));
+
+    let paused_preds = predictor.predict(
+        &PredictionContext {
+            prev2: Some("আমার"),
+            prev1: Some("সোনার"),
+            prefix: "",
+        },
+        Some(&store),
+        &guard,
+        false,
+        Some("winword.exe"),
+        5,
+    );
+    assert!(!paused_preds.is_empty());
+    assert_eq!(paused_preds[0].word, "বাংলা");
+
+    // Clear learned resets SQLite AND in-memory Trie back to starter baseline
+    predictor.clear_learned(&store).unwrap();
+    assert_eq!(store.learned_stats().unwrap(), LearnedStats::default());
+    assert!(!predictor.contains_word("গোপননয়"));
+    assert!(predictor.contains_word("বাংলা"));
+}
+
+#[test]
+fn memory_budget_and_keystroke_latency_targets_hold() {
+    let predictor = NextWordPredictor::new();
+    let stats = predictor.memory_usage_bytes();
+    println!(
+        "starter_unigrams={}, starter_bigrams={}, starter_trigrams={}, starter_static_bytes={}, predictor_stats={stats:?}",
+        STARTER_UNIGRAMS.len(),
+        STARTER_BIGRAMS.len(),
+        STARTER_TRIGRAMS.len(),
+        starter_corpus_memory_bytes(),
+    );
+    assert_eq!(
+        stats.total_bytes,
+        stats.trie_bytes + stats.bigram_bytes + stats.trigram_bytes
+    );
+    assert!(
+        stats.total_bytes < 4 * 1024 * 1024,
+        "predictor memory exceeded 4 MB budget: {} bytes",
+        stats.total_bytes
+    );
+    assert!(
+        stats.total_bytes < 1024 * 1024,
+        "predictor memory exceeded 1 MB compact target: {} bytes",
+        stats.total_bytes
+    );
+
+    let store = LearningStore::open_in_memory().unwrap();
+    let guard = PrivacyGuard::default();
+    let ctx = PredictionContext {
+        prev2: Some("আমার"),
+        prev1: Some("সোনার"),
+        prefix: "বাং",
+    };
+
+    let start = Instant::now();
+    for _ in 0..100 {
+        let res = predictor.predict(&ctx, Some(&store), &guard, false, Some("notepad.exe"), 5);
+        assert!(!res.is_empty());
+    }
+    let avg_ms = (start.elapsed().as_secs_f64() * 1000.0) / 100.0;
+    assert!(
+        avg_ms < 5.0,
+        "average prediction latency exceeded 5ms budget: {avg_ms:.3}ms"
+    );
 }
