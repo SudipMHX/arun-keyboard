@@ -100,7 +100,7 @@ mod win32 {
 
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
     };
 
     use super::{
@@ -108,6 +108,10 @@ mod win32 {
         VK_RETURN_U16, VK_SPACE_U16,
     };
     use crate::error::HookError;
+
+    fn is_extended_vk(vk: u16) -> bool {
+        matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x6F)
+    }
 
     fn to_win32_input(event: &InjectedEvent) -> INPUT {
         let ki = match event {
@@ -117,11 +121,14 @@ mod win32 {
                 extra_info,
             } => {
                 let scan = unsafe { MapVirtualKeyW(u32::from(*vk), MAPVK_VK_TO_VSC) as u16 };
-                let flags = if *key_up {
+                let mut flags = if *key_up {
                     KEYEVENTF_KEYUP
                 } else {
                     KEYBD_EVENT_FLAGS(0)
                 };
+                if is_extended_vk(*vk) {
+                    flags |= KEYEVENTF_EXTENDEDKEY;
+                }
                 KEYBDINPUT {
                     wVk: VIRTUAL_KEY(*vk),
                     wScan: scan,
