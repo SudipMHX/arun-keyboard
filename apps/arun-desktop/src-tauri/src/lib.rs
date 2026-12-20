@@ -11,7 +11,7 @@ pub use state::{
     EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED, EVENT_HOOK_ENVIRONMENT_CHANGED,
     EVENT_TYPING_STATUS_CHANGED,
 };
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 /// Boots the Tauri 2 desktop runtime, initializes logging, config, tray, and shutdown hooks.
 pub fn run() {
@@ -43,6 +43,14 @@ pub fn run() {
                 .start_live_hooks(app.handle().clone())
                 .map_err(anyhow::Error::msg)?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
