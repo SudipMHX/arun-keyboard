@@ -107,6 +107,19 @@ impl PersonalDictionary {
                 "personal dictionary word must not be empty".into(),
             ));
         }
+        if word.starts_with('/') {
+            return Err(PhoneticError::InvalidInput(
+                "personal dictionary word must not start with '/'".into(),
+            ));
+        }
+        if word
+            .chars()
+            .any(|ch| ch == '\n' || ch == '\r' || ch == '\0' || ch.is_control())
+        {
+            return Err(PhoneticError::InvalidInput(
+                "personal dictionary word must not contain control or newline characters".into(),
+            ));
+        }
         Ok(self.words.insert(word))
     }
 

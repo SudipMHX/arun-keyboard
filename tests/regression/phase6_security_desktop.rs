@@ -154,7 +154,6 @@ fn osk_blocks_password_fields_and_dictionary_inputs_reject_malformed_values() {
 }
 
 #[test]
-#[ignore = "QA-BUG-01: PersonalDictionary::add (crates/arun-phonetic/src/personal_dict.rs:101) allows \\n, \\r, \\0, and leading '/'"]
 fn personal_dictionary_rejects_control_chars_and_comment_prefix() {
     let dir = temp_dir("personal_dict_ctrl");
     let db_path = dir.join("data").join("learning.db");

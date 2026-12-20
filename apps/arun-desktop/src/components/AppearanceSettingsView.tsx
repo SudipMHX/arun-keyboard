@@ -92,8 +92,9 @@ export function AppearanceSettingsView({
         <div className="mt-3 flex items-center gap-2 rounded-xl border border-[var(--arun-border)] bg-[var(--arun-bg-elevated)] px-3.5 py-2 text-xs text-[var(--arun-text-secondary)]">
           <Sparkles className="h-4 w-4 shrink-0 text-[var(--arun-accent)]" />
           <span>
-            Active Preset: <strong>Sunrise Glass</strong>. All 13 theme presets
-            & per-window overrides arrive in Phase 6.1.
+            Active Preset: <strong>Sunrise Glass</strong>. Additional theme
+            presets and per-window overrides coming in the Advanced Theme Engine
+            update.
           </span>
         </div>
 
