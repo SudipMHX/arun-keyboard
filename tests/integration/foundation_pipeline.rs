@@ -203,30 +203,31 @@ fn hook_preflight_routes_to_phonetic_session_and_respects_bangla_deltas() {
         session.push_char('a').unwrap(),
         TextEditDelta {
             backspaces: 0,
-            insert: "a".into()
+            insert: "আ".into()
         }
     );
     assert_eq!(
         session.push_char('m').unwrap(),
         TextEditDelta {
             backspaces: 0,
-            insert: "m".into()
+            insert: "ম".into()
         }
     );
     assert_eq!(
         session.push_char('i').unwrap(),
         TextEditDelta {
             backspaces: 0,
-            insert: "i".into()
+            insert: "ি".into()
         }
     );
+    assert_eq!(session.committed_preview(), "আমি");
 
-    let commit_delta = session.select_candidate("আমি");
+    let commit_delta = session.select_candidate("আমী");
     assert_eq!(
         commit_delta,
         TextEditDelta {
-            backspaces: 3,
-            insert: "আমি".into()
+            backspaces: 1,
+            insert: "ী".into()
         }
     );
     assert_eq!(session.candidates()[0].source, CandidateSource::Phonetic);
