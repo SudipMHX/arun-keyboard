@@ -1133,6 +1133,14 @@ describe("ARUN Phase 6 Complete Settings Studio (All 11 Sections)", () => {
       ).toBe("#10B981");
     });
 
+    fireEvent.click(screen.getByTestId("theme-card-cyberpunk"));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("cyberpunk");
+      expect(screen.getByTestId("sidebar-active-theme")).toHaveTextContent(
+        "Theme: Cyberpunk",
+      );
+    });
+
     const reducedMotionSwitch = screen.getByRole("switch", {
       name: /Reduced Motion/i,
     });
@@ -1143,6 +1151,7 @@ describe("ARUN Phase 6 Complete Settings Studio (All 11 Sections)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Restore Defaults/i }));
     await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("liquid-glass");
       expect(document.documentElement.dataset.mode).toBe("system");
       expect(document.documentElement.dataset.reducedMotion).toBe("false");
     });

@@ -54,7 +54,7 @@ export function CandidatePopup() {
         ]);
         if (!active) return;
         setPopupState(initialPopup);
-        applyDocumentAppearance(initialConfig);
+        applyDocumentAppearance(initialConfig, "Candidate");
 
         const [unlistenCandidates, unlistenConfig] = await Promise.all([
           subscribeCandidatesUpdated((nextState) => {
@@ -64,7 +64,7 @@ export function CandidatePopup() {
           }),
           subscribeConfigUpdated((nextConfig) => {
             if (!active) return;
-            applyDocumentAppearance(nextConfig);
+            applyDocumentAppearance(nextConfig, "Candidate");
           }),
         ]);
 

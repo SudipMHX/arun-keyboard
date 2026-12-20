@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   type AppInfo,
+  type AppearanceConfig,
   type ArunConfig,
   type AudioDeviceInfo,
   type AutoCorrectEntry,
@@ -17,13 +18,22 @@ import {
   type MisspelledToken,
   type PredictionStats,
   type SpellCheckReport,
+  type ThemePresetPackage,
   type TopBarDock,
   type TypingPreviewMode,
   type TypingStatus,
   type VoiceEvent,
   type VoicePillState,
   type VoiceProviderSummary,
+  type WindowAppearanceOverride,
+  type WindowKind,
 } from "../types/arun";
+import {
+  isSafeCustomBackground,
+  isSafeFontName,
+  isValidHexColor,
+  isValidThemeSlug,
+} from "./appearance";
 import {
   getPreviewLayoutDefinition,
   parseAvroLayoutXmlPreview,
@@ -1370,4 +1380,241 @@ export async function getDiagnosticInfo(): Promise<DiagnosticInfo> {
     };
   }
   return invoke<DiagnosticInfo>("get_diagnostic_info");
+}
+
+const MAX_THEME_PRESET_BYTES = 128 * 1024;
+const VALID_WINDOW_KINDS: readonly WindowKind[] = [
+  "Main",
+  "TopBar",
+  "Candidate",
+  "Voice",
+  "OnScreenKeyboard",
+];
+
+function validateWindowOverride(
+  windowKey: string,
+  override: WindowAppearanceOverride,
+): void {
+  if (!(VALID_WINDOW_KINDS as readonly string[]).includes(windowKey)) {
+    throw new Error(
+      `window_overrides contains unknown window key "${windowKey}"`,
+    );
+  }
+  if (override.theme_id != null && !isValidThemeSlug(override.theme_id)) {
+    throw new Error(
+      `window_overrides.theme_id must be a lowercase slug (got "${override.theme_id}")`,
+    );
+  }
+  if (
+    override.color_mode != null &&
+    !["system", "light", "dark"].includes(override.color_mode)
+  ) {
+    throw new Error(
+      `window_overrides.color_mode must be "system", "light", or "dark" (got "${override.color_mode}")`,
+    );
+  }
+  if (
+    override.accent_color != null &&
+    !isValidHexColor(override.accent_color)
+  ) {
+    throw new Error(
+      `window_overrides.accent_color must be a valid hex color (got "${override.accent_color}")`,
+    );
+  }
+  if (
+    override.transparency != null &&
+    (!Number.isInteger(override.transparency) ||
+      override.transparency < 0 ||
+      override.transparency > 255)
+  ) {
+    throw new Error(
+      `window_overrides.transparency must be in 0..=255 (got ${override.transparency})`,
+    );
+  }
+  if (
+    override.border_radius != null &&
+    (!Number.isInteger(override.border_radius) ||
+      override.border_radius < 0 ||
+      override.border_radius > 32)
+  ) {
+    throw new Error(
+      `window_overrides.border_radius must be <= 32 (got ${override.border_radius})`,
+    );
+  }
+  if (
+    override.shadow_intensity != null &&
+    (!Number.isInteger(override.shadow_intensity) ||
+      override.shadow_intensity < 0 ||
+      override.shadow_intensity > 100)
+  ) {
+    throw new Error(
+      `window_overrides.shadow_intensity must be <= 100 (got ${override.shadow_intensity})`,
+    );
+  }
+}
+
+export function validateAppearanceConfig(appearance: AppearanceConfig): void {
+  if (!["system", "light", "dark"].includes(appearance.color_mode)) {
+    throw new Error(
+      `appearance.color_mode must be "system", "light", or "dark" (got "${appearance.color_mode}")`,
+    );
+  }
+  if (!isValidThemeSlug(appearance.active_theme)) {
+    throw new Error(
+      `appearance.active_theme must be a lowercase slug (got "${appearance.active_theme}")`,
+    );
+  }
+  if (!isValidHexColor(appearance.accent_color)) {
+    throw new Error(
+      `appearance.accent_color must be a valid hex color (got "${appearance.accent_color}")`,
+    );
+  }
+  if (!isSafeCustomBackground(appearance.custom_background ?? "")) {
+    throw new Error(
+      `appearance.custom_background must be a safe preset or hex color (got "${appearance.custom_background}")`,
+    );
+  }
+  if (
+    !Number.isInteger(appearance.transparency) ||
+    appearance.transparency < 0 ||
+    appearance.transparency > 255
+  ) {
+    throw new Error(
+      `appearance.transparency must be in 0..=255 (got ${appearance.transparency})`,
+    );
+  }
+  if (
+    !Number.isInteger(appearance.blur_intensity) ||
+    appearance.blur_intensity < 0 ||
+    appearance.blur_intensity > 32
+  ) {
+    throw new Error(
+      `appearance.blur_intensity must be <= 32 (got ${appearance.blur_intensity})`,
+    );
+  }
+  if (
+    !Number.isInteger(appearance.border_radius) ||
+    appearance.border_radius < 0 ||
+    appearance.border_radius > 32
+  ) {
+    throw new Error(
+      `appearance.border_radius must be <= 32 (got ${appearance.border_radius})`,
+    );
+  }
+  if (
+    !Number.isInteger(appearance.shadow_intensity) ||
+    appearance.shadow_intensity < 0 ||
+    appearance.shadow_intensity > 100
+  ) {
+    throw new Error(
+      `appearance.shadow_intensity must be <= 100 (got ${appearance.shadow_intensity})`,
+    );
+  }
+  if (
+    !Number.isInteger(appearance.animation_intensity) ||
+    appearance.animation_intensity < 0 ||
+    appearance.animation_intensity > 100
+  ) {
+    throw new Error(
+      `appearance.animation_intensity must be <= 100 (got ${appearance.animation_intensity})`,
+    );
+  }
+  if (!isSafeFontName(appearance.bangla_font)) {
+    throw new Error(
+      `appearance.bangla_font contains unsafe or empty font name ("${appearance.bangla_font}")`,
+    );
+  }
+  for (const [windowKey, overrideCfg] of Object.entries(
+    appearance.window_overrides ?? {},
+  )) {
+    if (overrideCfg) {
+      validateWindowOverride(windowKey, overrideCfg);
+    }
+  }
+}
+
+export async function exportThemePreset(name?: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    const trimmed = name?.trim();
+    const presetName =
+      trimmed && trimmed.length > 0
+        ? trimmed
+        : `ARUN Preset (${previewConfig.appearance.active_theme})`;
+    const pkg: ThemePresetPackage = {
+      schema_version: 1,
+      name: presetName,
+      appearance: clone(previewConfig.appearance),
+    };
+    return JSON.stringify(pkg, null, 2);
+  }
+  return invoke<string>("export_theme_preset", { name: name ?? null });
+}
+
+export async function importThemePreset(
+  jsonContent: string,
+): Promise<ArunConfig> {
+  if (!isTauriRuntime()) {
+    if (jsonContent.length > MAX_THEME_PRESET_BYTES) {
+      throw new Error("theme preset JSON exceeds 128 KiB safety limit");
+    }
+    const trimmed = jsonContent.trim();
+    if (!trimmed) {
+      throw new Error("theme preset JSON must not be empty");
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (error) {
+      throw new Error(
+        `invalid theme preset JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("invalid theme preset JSON: expected an object");
+    }
+
+    const record = parsed as Record<string, unknown>;
+    const defaults = createDefaultConfig().appearance;
+    let rawAppearance: Partial<AppearanceConfig>;
+
+    if ("schema_version" in record || "appearance" in record) {
+      if (record.schema_version !== 1) {
+        throw new Error(
+          `unsupported theme preset schema_version ${String(record.schema_version)} (expected 1)`,
+        );
+      }
+      if (
+        !record.appearance ||
+        typeof record.appearance !== "object" ||
+        Array.isArray(record.appearance)
+      ) {
+        throw new Error("theme preset package missing appearance object");
+      }
+      rawAppearance = record.appearance as Partial<AppearanceConfig>;
+    } else {
+      rawAppearance = record as Partial<AppearanceConfig>;
+    }
+
+    const mergedAppearance: AppearanceConfig = {
+      ...defaults,
+      ...rawAppearance,
+      window_overrides:
+        rawAppearance.window_overrides &&
+        typeof rawAppearance.window_overrides === "object"
+          ? rawAppearance.window_overrides
+          : {},
+    };
+
+    validateAppearanceConfig(mergedAppearance);
+
+    previewConfig = {
+      ...previewConfig,
+      appearance: clone(mergedAppearance),
+    };
+    emitPreviewConfig(previewConfig);
+    return clone(previewConfig);
+  }
+  return invoke<ArunConfig>("import_theme_preset", { jsonContent });
 }

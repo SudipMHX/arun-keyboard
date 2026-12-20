@@ -177,7 +177,33 @@ export interface VoicePillState {
   has_api_key: boolean;
 }
 
+export type BuiltinThemeId =
+  | "liquid-glass"
+  | "windows-fluent"
+  | "glassmorphism"
+  | "material-expressive"
+  | "minimalist-swiss"
+  | "aurora-gradient"
+  | "neumorphism"
+  | "cyberpunk"
+  | "macos-inspired"
+  | "windows-11-light"
+  | "windows-11-dark"
+  | "brutalist"
+  | "retro-pixel";
+
+export type CustomBackgroundPreset =
+  | ""
+  | "none"
+  | "sunrise-mesh"
+  | "warm-paper"
+  | "midnight-aurora"
+  | "slate-grid";
+
 export interface WindowAppearanceOverride {
+  theme_id?: string | null;
+  color_mode?: ColorMode | null;
+  accent_color?: string | null;
   transparency?: number | null;
   blur_enabled?: boolean | null;
   border_radius?: number | null;
@@ -190,15 +216,24 @@ export interface AppearanceConfig {
   active_theme: string;
   color_mode: ColorMode;
   accent_color: string;
+  custom_background: string;
   transparency: number;
   blur_enabled: boolean;
+  blur_intensity: number;
   border_radius: number;
   shadow_intensity: number;
+  animation_intensity: number;
   bangla_font: string;
   low_performance_mode: boolean;
   no_transparency_mode: boolean;
   reduced_motion: boolean;
   window_overrides: Partial<Record<WindowKind, WindowAppearanceOverride>>;
+}
+
+export interface ThemePresetPackage {
+  schema_version: number;
+  name: string;
+  appearance: AppearanceConfig;
 }
 
 export interface ShortcutsConfig {
@@ -432,10 +467,13 @@ export function createDefaultConfig(): ArunConfig {
       active_theme: "liquid-glass",
       color_mode: "system",
       accent_color: "#FF6B35",
+      custom_background: "",
       transparency: 220,
       blur_enabled: true,
+      blur_intensity: 14,
       border_radius: 12,
       shadow_intensity: 50,
+      animation_intensity: 70,
       bangla_font: "Kalpurush",
       low_performance_mode: false,
       no_transparency_mode: false,

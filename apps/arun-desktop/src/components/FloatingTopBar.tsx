@@ -88,7 +88,7 @@ export function FloatingTopBar() {
         if (layoutList.length > 0) {
           setLayouts(layoutList);
         }
-        applyDocumentAppearance(config);
+        applyDocumentAppearance(config, "TopBar");
 
         const [unlistenStatus, unlistenConfig, unlistenVoice] =
           await Promise.all([
@@ -98,7 +98,7 @@ export function FloatingTopBar() {
             }),
             subscribeConfigUpdated((nextConfig) => {
               if (!active) return;
-              applyDocumentAppearance(nextConfig);
+              applyDocumentAppearance(nextConfig, "TopBar");
             }),
             subscribeVoiceStatusChanged((nextVoice) => {
               if (!active) return;
