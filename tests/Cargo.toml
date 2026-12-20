@@ -65,3 +65,7 @@ path = "integration/phase6_desktop_services.rs"
 [[test]]
 name = "phase6_security_desktop"
 path = "regression/phase6_security_desktop.rs"
+
+[[test]]
+name = "phase6_1_theme_security"
+path = "regression/phase6_1_theme_security.rs"
