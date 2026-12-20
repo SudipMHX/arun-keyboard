@@ -297,15 +297,14 @@ fn static_security_and_ui_invariants_hold_for_phase6() {
         assert_eq!(win["visible"], false, "{overlay} must start hidden");
     }
 
+    let caps_dir = root
+        .join("apps")
+        .join("arun-desktop")
+        .join("src-tauri")
+        .join("capabilities");
     let caps: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            root.join("apps")
-                .join("arun-desktop")
-                .join("src-tauri")
-                .join("capabilities")
-                .join("default.json"),
-        )
-        .expect("read capabilities/default.json"),
+        &std::fs::read_to_string(caps_dir.join("default.json"))
+            .expect("read capabilities/default.json"),
     )
     .expect("parse capabilities/default.json");
     assert_eq!(caps["permissions"], serde_json::json!(["core:default"]));
@@ -315,8 +314,25 @@ fn static_security_and_ui_invariants_hold_for_phase6() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    for expected in ["main", "candidate", "voice", "topbar", "osk"] {
-        assert!(cap_windows.contains(&expected));
+    assert_eq!(cap_windows, vec!["main"]);
+
+    let overlay_caps: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(caps_dir.join("overlays.json"))
+            .expect("read capabilities/overlays.json"),
+    )
+    .expect("parse capabilities/overlays.json");
+    assert_eq!(
+        overlay_caps["permissions"],
+        serde_json::json!(["core:event:default"])
+    );
+    let overlay_windows: Vec<&str> = overlay_caps["windows"]
+        .as_array()
+        .expect("overlay cap windows")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    for expected in ["candidate", "voice", "topbar", "osk"] {
+        assert!(overlay_windows.contains(&expected));
     }
 
     // 5. Verify FloatingTopBar & OnScreenKeyboard enforce onMouseDown preventDefault & no Phase 6 stub badges remain

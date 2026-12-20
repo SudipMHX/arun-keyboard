@@ -182,7 +182,9 @@ fn privacy_controls_sql_injection_and_zero_persisted_secrets_verified() {
         "\" UNION SELECT sql FROM sqlite_master --",
     ];
     for (i, payload) in sqli_payloads.iter().enumerate() {
-        store.record_sequence(Some(payload), Some("আমার"), payload, 100 + i as i64).unwrap();
+        store
+            .record_sequence(Some(payload), Some("আমার"), payload, 100 + i as i64)
+            .unwrap();
         assert_eq!(store.word_frequency(payload).unwrap(), 1);
         let _ = store.prefix_user_words(payload, 5).unwrap();
         let _ = store.suggest_trigrams(payload, "আমার", 5).unwrap();
@@ -218,7 +220,16 @@ fn privacy_controls_sql_injection_and_zero_persisted_secrets_verified() {
     let guard = PrivacyGuard::new(false, cfg.prediction.excluded_apps.clone());
     let mut predictor = NextWordPredictor::new();
     let recorded_pw = predictor
-        .record_committed_sequence(&store, &guard, true, Some("notepad.exe"), None, None, "পাসওয়ার্ড", 500)
+        .record_committed_sequence(
+            &store,
+            &guard,
+            true,
+            Some("notepad.exe"),
+            None,
+            None,
+            "পাসওয়ার্ড",
+            500,
+        )
         .unwrap();
     assert!(!recorded_pw);
     assert!(predictor
@@ -238,7 +249,16 @@ fn privacy_controls_sql_injection_and_zero_persisted_secrets_verified() {
 
     // Excluded app & learning_paused suppress writes; clear_learned_history wipes all
     assert!(!predictor
-        .record_committed_sequence(&store, &guard, false, Some("1password.exe"), None, None, "গোপন", 501)
+        .record_committed_sequence(
+            &store,
+            &guard,
+            false,
+            Some("1password.exe"),
+            None,
+            None,
+            "গোপন",
+            501
+        )
         .unwrap());
     let _ = state.set_input_mode(InputMethodMode::Phonetic);
     state.set_learning_paused(true).unwrap();
@@ -269,17 +289,68 @@ fn static_security_csp_overlay_focus_and_supply_chain_invariants() {
     assert!(!csp.contains("unsafe-eval"));
     assert!(!csp.contains('*'));
 
-    let windows = tauri_conf["app"]["windows"].as_array().expect("windows array");
+    let windows = tauri_conf["app"]["windows"]
+        .as_array()
+        .expect("windows array");
     for label in ["candidate", "voice", "topbar", "osk"] {
         let win = windows
             .iter()
             .find(|w| w["label"].as_str() == Some(label))
             .unwrap_or_else(|| panic!("missing overlay window {label}"));
-        assert_eq!(win["focusable"].as_bool(), Some(false), "{label} must be focusable: false");
-        assert_eq!(win["decorations"].as_bool(), Some(false), "{label} must be decorations: false");
-        assert_eq!(win["alwaysOnTop"].as_bool(), Some(true), "{label} must be alwaysOnTop: true");
-        assert_eq!(win["skipTaskbar"].as_bool(), Some(true), "{label} must be skipTaskbar: true");
+        assert_eq!(
+            win["focusable"].as_bool(),
+            Some(false),
+            "{label} must be focusable: false"
+        );
+        assert_eq!(
+            win["decorations"].as_bool(),
+            Some(false),
+            "{label} must be decorations: false"
+        );
+        assert_eq!(
+            win["alwaysOnTop"].as_bool(),
+            Some(true),
+            "{label} must be alwaysOnTop: true"
+        );
+        assert_eq!(
+            win["skipTaskbar"].as_bool(),
+            Some(true),
+            "{label} must be skipTaskbar: true"
+        );
     }
+
+    // 1b. tauri.conf.json bundle.resources includes dictionaries and MPL-2.0 licenses,
+    // and capabilities/ split restricts overlays to core:event:default only.
+    let resources = tauri_conf["bundle"]["resources"]
+        .as_object()
+        .expect("bundle.resources object");
+    for required_target in [
+        "assets/dictionaries/Database.db3",
+        "assets/dictionaries/autodict.dct",
+        "assets/dictionaries/LICENSE.txt",
+        "assets/layouts/LICENSE.txt",
+    ] {
+        assert!(
+            resources
+                .values()
+                .any(|v| v.as_str() == Some(required_target)),
+            "missing bundled resource target {required_target}"
+        );
+    }
+    let caps_dir = root.join("apps/arun-desktop/src-tauri/capabilities");
+    let default_caps: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(caps_dir.join("default.json")).expect("read default.json"),
+    )
+    .expect("parse default.json");
+    assert_eq!(default_caps["windows"], serde_json::json!(["main"]));
+    let overlay_caps: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(caps_dir.join("overlays.json")).expect("read overlays.json"),
+    )
+    .expect("parse overlays.json");
+    assert_eq!(
+        overlay_caps["permissions"],
+        serde_json::json!(["core:event:default"])
+    );
 
     // 2. Frontend code must never use eval / innerHTML / dangerouslySetInnerHTML / new Function
     let mut frontend_files = Vec::new();
@@ -305,9 +376,8 @@ fn static_security_csp_overlay_focus_and_supply_chain_invariants() {
     }
 
     // 3. index.css must never apply backdrop-filter blur to floating overlay surface classes
-    let index_css =
-        std::fs::read_to_string(root.join("apps/arun-desktop/src/styles/index.css"))
-            .expect("read index.css");
+    let index_css = std::fs::read_to_string(root.join("apps/arun-desktop/src/styles/index.css"))
+        .expect("read index.css");
     if let Some(overlay_section_idx) = index_css.find(".arun-candidate-surface") {
         let overlay_css = &index_css[overlay_section_idx..];
         // Ensure no `backdrop-filter:` property rule appears in the overlay section (comment mention allowed)
@@ -331,7 +401,9 @@ fn static_security_csp_overlay_focus_and_supply_chain_invariants() {
         &mut rust_files,
     );
     for file in &rust_files {
-        if file.to_string_lossy().contains("\\tests\\") || file.to_string_lossy().contains("/tests/") {
+        if file.to_string_lossy().contains("\\tests\\")
+            || file.to_string_lossy().contains("/tests/")
+        {
             continue;
         }
         let content = std::fs::read_to_string(file).expect("read rust file");
