@@ -7,12 +7,16 @@ import { resetPreviewStoreForTests } from "./lib/tauri";
 import {
   createDefaultConfig,
   createDefaultPredictionStats,
+  createDefaultVoicePillState,
   type ArunConfig,
+  type AudioDeviceInfo,
   type HookEnvironmentStatus,
   type InputMethodMode,
   type PredictionStats,
   type TypingPreviewMode,
   type TypingStatus,
+  type VoicePillState,
+  type VoiceProviderSummary,
 } from "./types/arun";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -623,5 +627,323 @@ describe("ARUN Dashboard Shell & Phase 3 Controls", () => {
     await waitFor(() => {
       expect(enabledSwitch).toHaveAttribute("aria-checked", "false");
     });
+  });
+
+  it("reflects real voice_ready and active voice state in ReadinessGrid", async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+
+    let voiceChangedHandler: ((pill: VoicePillState) => void) | null = null;
+    mockedListen.mockImplementation(async (eventName, handler) => {
+      if (eventName === "arun://voice-status-changed") {
+        voiceChangedHandler = (payload: VoicePillState) =>
+          handler({ event: eventName, id: 1, payload });
+      }
+      return () => {};
+    });
+
+    mockedInvoke.mockImplementation(async (cmd) => {
+      if (cmd === "get_app_info") {
+        return {
+          name: "ARUN",
+          bangla_name: "অরুণ",
+          version: "0.1.0",
+          platform: "windows",
+          hook_ready: true,
+          voice_ready: true,
+        };
+      }
+      if (cmd === "get_config") return createDefaultConfig();
+      if (cmd === "get_typing_status") {
+        return {
+          language: "Bangla",
+          input_mode: "Phonetic",
+          preview_mode: "ClassicPreview",
+          output_encoding: "Unicode",
+          voice_state: "Idle",
+        };
+      }
+      if (cmd === "get_hook_status") {
+        return {
+          hook_installed: true,
+          target_elevated: false,
+          target_process: "notepad.exe",
+          caret_available: true,
+        };
+      }
+      if (cmd === "get_prediction_stats") return createDefaultPredictionStats();
+      return {};
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByTestId("voice-pipeline-status"),
+    ).toHaveTextContent("Ready");
+
+    expect(voiceChangedHandler).not.toBeNull();
+    voiceChangedHandler!({
+      ...createDefaultVoicePillState(),
+      state: "Listening",
+      visible: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("voice-pipeline-status")).toHaveTextContent(
+        "Listening",
+      );
+    });
+
+    voiceChangedHandler!({
+      ...createDefaultVoicePillState(),
+      state: "Error",
+      visible: true,
+      error_message: "Mic error",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("voice-pipeline-status")).toHaveTextContent(
+        "Error",
+      );
+    });
+  });
+
+  it("manages Voice Typing providers, microphones, spoken punctuation, Push-to-Talk vs Toggle, RAM-only API key, and Start/Stop via Tauri IPC", async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+
+    let currentConfig: ArunConfig = createDefaultConfig();
+    let currentVoicePill: VoicePillState = createDefaultVoicePillState();
+    const microphones: AudioDeviceInfo[] = [
+      {
+        id: "Built-in Mic",
+        name: "Built-in Mic",
+        is_default: true,
+        sample_rate: 48000,
+        channels: 1,
+      },
+      {
+        id: "Studio USB Mic",
+        name: "Studio USB Mic",
+        is_default: false,
+        sample_rate: 16000,
+        channels: 1,
+      },
+    ];
+    const providers: VoiceProviderSummary[] = [
+      {
+        id: "web-speech",
+        name: "Browser Web Speech API",
+        is_offline: false,
+        supports_bangla: true,
+        supports_english: true,
+        available: true,
+        license: "Browser / WebView2 built-in",
+        privacy_note: "Audio processed by browser/OS cloud service.",
+        limitations: "WebView2 may fail with network error depending on OS.",
+        requires_audio_capture: false,
+        requires_api_key: false,
+        model_ready: true,
+      },
+      {
+        id: "local-whisper",
+        name: "Local Whisper (whisper.cpp)",
+        is_offline: true,
+        supports_bangla: true,
+        supports_english: true,
+        available: false,
+        license: "MIT (whisper.cpp)",
+        privacy_note: "100% offline on-device transcription.",
+        limitations: "Missing whisper-cli.exe and ggml-*.bin model.",
+        requires_audio_capture: true,
+        requires_api_key: false,
+        model_ready: false,
+      },
+      {
+        id: "cloud-whisper",
+        name: "Cloud Whisper API (BYOK)",
+        is_offline: false,
+        supports_bangla: true,
+        supports_english: true,
+        available: true,
+        license: "OpenAI-compatible REST API",
+        privacy_note: "HTTPS upload only; key stays in RAM.",
+        limitations: "Requires API key in RAM for remote endpoints.",
+        requires_audio_capture: true,
+        requires_api_key: true,
+        model_ready: true,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_app_info") {
+        return {
+          name: "ARUN",
+          bangla_name: "অরুণ",
+          version: "0.1.0",
+          platform: "windows",
+          hook_ready: true,
+          voice_ready: true,
+        };
+      }
+      if (cmd === "get_config") return currentConfig;
+      if (cmd === "get_typing_status") {
+        return {
+          language: "Bangla",
+          input_mode: "Phonetic",
+          preview_mode: "ClassicPreview",
+          output_encoding: "Unicode",
+          voice_state: currentVoicePill.state,
+        };
+      }
+      if (cmd === "get_hook_status") {
+        return {
+          hook_installed: true,
+          target_elevated: false,
+          target_process: "notepad.exe",
+          caret_available: true,
+        };
+      }
+      if (cmd === "get_prediction_stats") return createDefaultPredictionStats();
+      if (cmd === "list_voice_microphones") return microphones;
+      if (cmd === "list_voice_providers") return providers;
+      if (cmd === "get_voice_status") return currentVoicePill;
+      if (cmd === "update_config") {
+        const payload = args as { config: ArunConfig };
+        currentConfig = payload.config;
+        return currentConfig;
+      }
+      if (cmd === "set_voice_api_key") {
+        const { apiKey } = args as { apiKey: string };
+        currentVoicePill = {
+          ...currentVoicePill,
+          has_api_key: Boolean(apiKey && apiKey.trim().length > 0),
+        };
+        return currentVoicePill;
+      }
+      if (cmd === "start_voice_typing") {
+        currentVoicePill = {
+          ...currentVoicePill,
+          state: "Listening",
+          visible: true,
+        };
+        return currentVoicePill;
+      }
+      if (cmd === "stop_voice_typing") {
+        currentVoicePill = {
+          ...currentVoicePill,
+          state: "Idle",
+          visible: false,
+        };
+        return currentVoicePill;
+      }
+      return {};
+    });
+
+    render(<App />);
+
+    const voiceNavBtn = await screen.findByRole("button", {
+      name: /Voice Typing/i,
+    });
+    fireEvent.click(voiceNavBtn);
+
+    expect(
+      await screen.findByTestId("voice-settings-view"),
+    ).toBeInTheDocument();
+
+    // Verify provider metadata & limitations render clearly
+    const localWhisperCard = await screen.findByTestId(
+      "voice-provider-card-local-whisper",
+    );
+    expect(localWhisperCard).toHaveTextContent("Local Whisper (whisper.cpp)");
+    expect(localWhisperCard).toHaveTextContent("Setup Needed");
+    expect(localWhisperCard).toHaveTextContent("Offline");
+    expect(localWhisperCard).toHaveTextContent("MIT (whisper.cpp)");
+    expect(localWhisperCard).toHaveTextContent(
+      "Missing whisper-cli.exe and ggml-*.bin model.",
+    );
+
+    const webSpeechCard = screen.getByTestId("voice-provider-card-web-speech");
+    expect(webSpeechCard).toHaveTextContent("Ready");
+    expect(webSpeechCard).toHaveTextContent("Online");
+
+    // Verify spoken punctuation commands reference card
+    const refCard = screen.getByTestId("spoken-commands-reference");
+    expect(refCard).toHaveTextContent("দাঁড়ি");
+    expect(refCard).toHaveTextContent("কমা");
+    expect(refCard).toHaveTextContent("প্রশ্নবোধক");
+    expect(refCard).toHaveTextContent("নতুন লাইন");
+
+    // Select microphone
+    const micSelect = screen.getByLabelText("Microphone");
+    await waitFor(() => {
+      expect(
+        within(micSelect).getByRole("option", { name: /Studio USB Mic/i }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.change(micSelect, { target: { value: "Studio USB Mic" } });
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_config", {
+        config: expect.objectContaining({
+          voice: expect.objectContaining({
+            microphone_id: "Studio USB Mic",
+          }),
+        }),
+      });
+    });
+
+    // Toggle spoken punctuation off
+    const punctuationSwitch = screen.getByRole("switch", {
+      name: /Enable Spoken Punctuation/i,
+    });
+    expect(punctuationSwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(punctuationSwitch);
+    await waitFor(() => {
+      expect(punctuationSwitch).toHaveAttribute("aria-checked", "false");
+    });
+
+    // Switch Push-to-Talk -> Toggle
+    const modeGroup = screen.getByRole("radiogroup", {
+      name: "Voice Activation Mode",
+    });
+    const toggleModeRadio = within(modeGroup).getByRole("radio", {
+      name: /Toggle/i,
+    });
+    fireEvent.click(toggleModeRadio);
+    await waitFor(() => {
+      expect(toggleModeRadio).toHaveAttribute("aria-checked", "true");
+    });
+
+    // Apply runtime-only API key in RAM (never saved to config.json)
+    const apiKeyInput = screen.getByLabelText(/Runtime API Key/i);
+    fireEvent.change(apiKeyInput, { target: { value: "sk-test-ram-key" } });
+    fireEvent.click(screen.getByRole("button", { name: /Apply Key in RAM/i }));
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("set_voice_api_key", {
+        apiKey: "sk-test-ram-key",
+      });
+    });
+    expect(screen.getByTestId("cloud-api-key-status")).toHaveTextContent(
+      "Key Loaded in RAM",
+    );
+
+    // Start & Stop voice typing test
+    fireEvent.click(
+      screen.getByRole("button", { name: /Start Voice Typing/i }),
+    );
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("start_voice_typing");
+    });
+    expect(screen.getByTestId("voice-settings-live-state")).toHaveTextContent(
+      "Listening",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop Voice Typing/i }));
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("stop_voice_typing");
+    });
+    expect(screen.getByTestId("voice-settings-live-state")).toHaveTextContent(
+      "Idle",
+    );
   });
 });

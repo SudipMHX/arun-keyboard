@@ -124,6 +124,57 @@ export interface VoiceConfig {
   language: string;
   push_to_talk: boolean;
   spoken_punctuation: boolean;
+  microphone_id: string | null;
+  silence_timeout_ms: number;
+  max_utterance_ms: number;
+  cloud_endpoint: string;
+  cloud_model: string;
+}
+
+export type VoiceEvent =
+  | { StateChanged: { state: VoiceState } }
+  | { AudioLevel: { level: number; speech_active: boolean } }
+  | { TranscriptInterim: { text: string } }
+  | { TranscriptFinal: { text: string } }
+  | { Error: { message: string } };
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  sample_rate: number;
+  channels: number;
+}
+
+export interface VoiceProviderSummary {
+  id: string;
+  name: string;
+  is_offline: boolean;
+  supports_bangla: boolean;
+  supports_english: boolean;
+  available: boolean;
+  license: string;
+  privacy_note: string;
+  limitations: string;
+  requires_audio_capture: boolean;
+  requires_api_key: boolean;
+  model_ready: boolean;
+}
+
+export interface VoicePillState {
+  state: VoiceState;
+  visible: boolean;
+  provider_id: string;
+  provider_name: string;
+  language: string;
+  push_to_talk: boolean;
+  spoken_punctuation: boolean;
+  level: number;
+  speech_active: boolean;
+  interim_text: string;
+  final_text: string;
+  error_message: string | null;
+  has_api_key: boolean;
 }
 
 export interface WindowAppearanceOverride {
@@ -235,10 +286,15 @@ export function createDefaultConfig(): ArunConfig {
     },
     voice: {
       enabled: false,
-      provider: "local-whisper",
+      provider: "web-speech",
       language: "bn-BD",
       push_to_talk: true,
       spoken_punctuation: true,
+      microphone_id: null,
+      silence_timeout_ms: 1800,
+      max_utterance_ms: 30000,
+      cloud_endpoint: "",
+      cloud_model: "whisper-large-v3-turbo",
     },
     appearance: {
       active_theme: "liquid-glass",
@@ -273,6 +329,24 @@ export function createDefaultPredictionStats(): PredictionStats {
     learn_locally: true,
     enabled: true,
     max_suggestions: 5,
+  };
+}
+
+export function createDefaultVoicePillState(): VoicePillState {
+  return {
+    state: "Idle",
+    visible: false,
+    provider_id: "web-speech",
+    provider_name: "Browser Web Speech API",
+    language: "bn-BD",
+    push_to_talk: true,
+    spoken_punctuation: true,
+    level: 0,
+    speech_active: false,
+    interim_text: "",
+    final_text: "",
+    error_message: null,
+    has_api_key: false,
   };
 }
 

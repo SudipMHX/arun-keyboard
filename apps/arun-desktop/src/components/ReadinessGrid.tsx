@@ -42,6 +42,43 @@ function StatusBadge({
   );
 }
 
+function VoicePipelineBadge({
+  voiceReady,
+  voiceState,
+}: {
+  voiceReady: boolean;
+  voiceState: TypingStatus["voice_state"];
+}) {
+  if (voiceState === "Listening") {
+    return (
+      <span className="inline-flex items-center rounded-full bg-[var(--arun-status-ok-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--arun-status-ok)]">
+        Listening
+      </span>
+    );
+  }
+  if (voiceState === "Processing") {
+    return (
+      <span className="inline-flex items-center rounded-full bg-[var(--arun-status-warn-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--arun-status-warn)]">
+        Processing
+      </span>
+    );
+  }
+  if (voiceState === "Error") {
+    return (
+      <span className="inline-flex items-center rounded-full bg-[var(--arun-status-err-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--arun-status-err)]">
+        Error
+      </span>
+    );
+  }
+  return (
+    <StatusBadge
+      ready={voiceReady}
+      readyText="Ready"
+      pendingText="Setup Needed"
+    />
+  );
+}
+
 export function ReadinessGrid({
   appInfo,
   typingStatus,
@@ -118,11 +155,10 @@ export function ReadinessGrid({
                 <Mic className="h-3.5 w-3.5" />
                 Voice Pipeline
               </dt>
-              <dd className="mt-1.5">
-                <StatusBadge
-                  ready={appInfo.voice_ready}
-                  readyText="Ready"
-                  pendingText="Phase 5"
+              <dd className="mt-1.5" data-testid="voice-pipeline-status">
+                <VoicePipelineBadge
+                  voiceReady={appInfo.voice_ready}
+                  voiceState={typingStatus.voice_state}
                 />
               </dd>
             </div>
