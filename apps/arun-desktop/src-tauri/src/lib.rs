@@ -7,8 +7,8 @@ pub mod tray;
 
 use anyhow::Context;
 pub use state::{
-    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, TypingStatus,
-    EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED, EVENT_HOOK_ENVIRONMENT_CHANGED,
+    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PopupMode, PredictionStats,
+    TypingStatus, EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED, EVENT_HOOK_ENVIRONMENT_CHANGED,
     EVENT_TYPING_STATUS_CHANGED,
 };
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -67,6 +67,10 @@ pub fn run() {
             commands::commit_candidate,
             commands::dismiss_candidate,
             commands::get_hook_status,
+            commands::select_prediction,
+            commands::clear_learned_history,
+            commands::get_prediction_stats,
+            commands::set_learning_paused,
         ])
         .build(tauri::generate_context!())
         .expect("error while building অরুণ : ARUN");
@@ -242,6 +246,7 @@ mod tests {
         let mut phonetic = state.phonetic.lock().unwrap();
         let mut layout = state.layout_engine.lock().unwrap();
         let learning = state.learning_store.lock().unwrap();
+        let mut predictor = state.predictor.lock().unwrap();
         let cfg = state.get_config();
 
         let key_k = arun_hook::KeyEvent {
@@ -249,7 +254,15 @@ mod tests {
             key_down: true,
             ..Default::default()
         };
-        let actions = ime.process_key(&key_k, &mut phonetic, &mut layout, &learning, &status, &cfg);
+        let actions = ime.process_key(
+            &key_k,
+            &mut phonetic,
+            &mut layout,
+            &learning,
+            &status,
+            &cfg,
+            &mut predictor,
+        );
         assert_eq!(
             actions,
             vec![crate::ime_worker::ImeOutputAction::ApplyDelta(
@@ -266,8 +279,15 @@ mod tests {
             key_down: true,
             ..Default::default()
         };
-        let actions_i =
-            ime.process_key(&key_i, &mut phonetic, &mut layout, &learning, &status, &cfg);
+        let actions_i = ime.process_key(
+            &key_i,
+            &mut phonetic,
+            &mut layout,
+            &learning,
+            &status,
+            &cfg,
+            &mut predictor,
+        );
         assert_eq!(
             actions_i,
             vec![crate::ime_worker::ImeOutputAction::ApplyDelta(
@@ -278,7 +298,7 @@ mod tests {
             )]
         );
 
-        // Space commits and emits VK_SPACE
+        // Space commits, emits VK_SPACE, and enters Prediction mode with post-commit suggestions
         let key_space = arun_hook::KeyEvent {
             vk_code: 0x20,
             key_down: true,
@@ -291,12 +311,22 @@ mod tests {
             &learning,
             &status,
             &cfg,
+            &mut predictor,
         );
+        assert_eq!(actions_space.len(), 2);
         assert_eq!(
-            actions_space,
-            vec![crate::ime_worker::ImeOutputAction::SendVirtualKey(0x20)]
+            actions_space[0],
+            crate::ime_worker::ImeOutputAction::SendVirtualKey(0x20)
         );
-        drop((ime, phonetic, layout, learning));
+        assert!(matches!(
+            &actions_space[1],
+            crate::ime_worker::ImeOutputAction::CandidatesChanged(popup)
+                if popup.visible
+                    && popup.popup_mode == PopupMode::Prediction
+                    && !popup.predictions.is_empty()
+                    && popup.predictions.len() <= 5
+        ));
+        drop((ime, phonetic, layout, learning, predictor));
 
         // Now test BijoyAnsi output delta in FixedLayout OldStyle mode
         let mut old_cfg = state.get_config();
@@ -310,6 +340,7 @@ mod tests {
         let mut phonetic = state.phonetic.lock().unwrap();
         let mut layout = state.layout_engine.lock().unwrap();
         let learning = state.learning_store.lock().unwrap();
+        let mut predictor = state.predictor.lock().unwrap();
         let a1 = ime.process_key(
             &key_k,
             &mut phonetic,
@@ -317,16 +348,21 @@ mod tests {
             &learning,
             &bijoy_status,
             &old_cfg,
+            &mut predictor,
         );
+        assert_eq!(a1.len(), 2);
         assert_eq!(
-            a1,
-            vec![crate::ime_worker::ImeOutputAction::ApplyDelta(
-                arun_core::TextEditDelta {
-                    backspaces: 0,
-                    insert: arun_core::unicode_to_bijoy("ক"),
-                }
-            )]
+            a1[0],
+            crate::ime_worker::ImeOutputAction::ApplyDelta(arun_core::TextEditDelta {
+                backspaces: 0,
+                insert: arun_core::unicode_to_bijoy("ক"),
+            })
         );
+        assert!(matches!(
+            &a1[1],
+            crate::ime_worker::ImeOutputAction::CandidatesChanged(popup)
+                if !popup.visible && popup.popup_mode == PopupMode::Composition
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -347,6 +383,7 @@ mod tests {
             let mut phonetic = state.phonetic.lock().unwrap();
             let mut layout = state.layout_engine.lock().unwrap();
             let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
             let cfg = state.get_config();
 
             // Type 'a', 'm', 'i' -> "আমি"
@@ -363,6 +400,7 @@ mod tests {
                     &learning,
                     &status_classic,
                     &cfg,
+                    &mut predictor,
                 );
                 assert!(actions
                     .iter()
@@ -383,6 +421,7 @@ mod tests {
                 &learning,
                 &status_classic,
                 &cfg,
+                &mut predictor,
             );
             assert!(down_actions
                 .iter()
@@ -395,6 +434,7 @@ mod tests {
                 &learning,
                 &status_classic,
                 &cfg,
+                &mut predictor,
             );
             assert!(phonetic.raw_buffer().is_empty());
             assert_eq!(
@@ -405,6 +445,9 @@ mod tests {
                         raw_input: String::new(),
                         selected_index: 0,
                         candidates: Vec::new(),
+                        popup_mode: PopupMode::Composition,
+                        predictions: Vec::new(),
+                        context_word: None,
                         caret_available: false,
                         target_elevated: false,
                         target_process: None,
@@ -421,6 +464,7 @@ mod tests {
             let mut phonetic = state.phonetic.lock().unwrap();
             let mut layout = state.layout_engine.lock().unwrap();
             let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
             let cfg = state.get_config();
 
             let ev_a = arun_hook::KeyEvent {
@@ -435,6 +479,7 @@ mod tests {
                 &learning,
                 &status_inline,
                 &cfg,
+                &mut predictor,
             );
             assert!(actions.iter().any(|a| matches!(
                 a,
@@ -464,6 +509,7 @@ mod tests {
             let mut phonetic = state.phonetic.lock().unwrap();
             let mut layout = state.layout_engine.lock().unwrap();
             let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
 
             ime.is_password_field = true;
             ime.target_process = Some("notepad.exe".into());
@@ -474,9 +520,18 @@ mod tests {
                     key_down: true,
                     ..Default::default()
                 };
-                let _ = ime.process_key(&ev, &mut phonetic, &mut layout, &learning, &status, &cfg);
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status,
+                    &cfg,
+                    &mut predictor,
+                );
             }
             assert_eq!(learning.word_frequency("আমি").unwrap(), 0);
+            assert!(ime.predictions.is_empty());
 
             // Now non-password field, but excluded app
             ime.is_password_field = false;
@@ -487,9 +542,18 @@ mod tests {
                     key_down: true,
                     ..Default::default()
                 };
-                let _ = ime.process_key(&ev, &mut phonetic, &mut layout, &learning, &status, &cfg);
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status,
+                    &cfg,
+                    &mut predictor,
+                );
             }
             assert_eq!(learning.word_frequency("আমি").unwrap(), 0);
+            assert!(ime.predictions.is_empty());
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -509,6 +573,7 @@ mod tests {
             let mut phonetic = state.phonetic.lock().unwrap();
             let mut layout = state.layout_engine.lock().unwrap();
             let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
             let cfg = state.get_config();
 
             let ev_a = arun_hook::KeyEvent {
@@ -516,8 +581,15 @@ mod tests {
                 key_down: true,
                 ..Default::default()
             };
-            let actions =
-                ime.process_key(&ev_a, &mut phonetic, &mut layout, &learning, &status, &cfg);
+            let actions = ime.process_key(
+                &ev_a,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
             assert!(actions.iter().any(|a| matches!(
                 a,
                 crate::ime_worker::ImeOutputAction::ApplyDelta(d)
@@ -527,9 +599,467 @@ mod tests {
 
         state.select_candidate(0).unwrap();
         state.commit_candidate().unwrap();
-        assert!(!state.get_candidate_state().visible);
+        let after_commit = state.get_candidate_state();
+        assert_eq!(after_commit.popup_mode, PopupMode::Prediction);
+        assert!(after_commit.visible);
         state.dismiss_candidate().unwrap();
         assert!(!state.get_candidate_state().visible);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase4_post_commit_prediction_navigation_selection_and_chaining() {
+        let dir = temp_test_dir("pred_flow");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+        let status = state.get_typing_status();
+        let cfg = state.get_config();
+
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+
+            // Type "amar" -> "আমার"
+            for vk in [0x41u32, 0x4D, 0x41, 0x52] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                let actions = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status,
+                    &cfg,
+                    &mut predictor,
+                );
+                assert!(actions.iter().any(|a| matches!(
+                    a,
+                    crate::ime_worker::ImeOutputAction::CandidatesChanged(p)
+                        if p.popup_mode == PopupMode::Composition && !p.predictions.is_empty()
+                )));
+            }
+
+            // Space commits "আমার" and presents up to 5 next-word predictions
+            let space = arun_hook::KeyEvent {
+                vk_code: 0x20,
+                key_down: true,
+                ..Default::default()
+            };
+            let space_actions = ime.process_key(
+                &space,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(space_actions.iter().any(|a| matches!(
+                a,
+                crate::ime_worker::ImeOutputAction::CandidatesChanged(p)
+                    if p.visible
+                        && p.popup_mode == PopupMode::Prediction
+                        && !p.predictions.is_empty()
+                        && p.predictions.len() <= 5
+                        && p.context_word.as_deref() == Some("আমার")
+            )));
+
+            let initial_len = ime.predictions.len();
+            assert!(initial_len >= 2);
+
+            // Down cycles forward, Up cycles backward, Right/Left cycle too
+            let down = arun_hook::KeyEvent {
+                vk_code: 0x28,
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &down,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert_eq!(ime.prediction_selected_index, 1);
+
+            let up = arun_hook::KeyEvent {
+                vk_code: 0x26,
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &up,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert_eq!(ime.prediction_selected_index, 0);
+
+            let left = arun_hook::KeyEvent {
+                vk_code: 0x25,
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &left,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert_eq!(ime.prediction_selected_index, initial_len - 1);
+
+            let right = arun_hook::KeyEvent {
+                vk_code: 0x27,
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &right,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert_eq!(ime.prediction_selected_index, 0);
+
+            // Shift+Tab cycles backward, Tab commits selected prediction (+ space) and chains!
+            let shift_tab = arun_hook::KeyEvent {
+                vk_code: 0x09,
+                shift: true,
+                key_down: true,
+                ..Default::default()
+            };
+            let _ = ime.process_key(
+                &shift_tab,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert_eq!(ime.prediction_selected_index, initial_len - 1);
+
+            let tab = arun_hook::KeyEvent {
+                vk_code: 0x09,
+                key_down: true,
+                ..Default::default()
+            };
+            let expected_word = ime.predictions[ime.prediction_selected_index].text.clone();
+            let tab_actions = ime.process_key(
+                &tab,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(tab_actions.iter().any(|a| matches!(
+                a,
+                crate::ime_worker::ImeOutputAction::ApplyDelta(d)
+                    if d.backspaces == 0 && d.insert == format!("{expected_word} ")
+            )));
+            // Chained prediction refreshed for newly committed word!
+            assert_eq!(ime.prev1_word.as_deref(), Some(expected_word.as_str()));
+            assert_eq!(ime.popup_mode, PopupMode::Prediction);
+            assert!(!ime.predictions.is_empty());
+
+            // Digit '1' commits first chained prediction (+ space)
+            let first_chained = ime.predictions[0].text.clone();
+            let key_1 = arun_hook::KeyEvent {
+                vk_code: 0x31,
+                key_down: true,
+                ..Default::default()
+            };
+            let d1_actions = ime.process_key(
+                &key_1,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(d1_actions.iter().any(|a| matches!(
+                a,
+                crate::ime_worker::ImeOutputAction::ApplyDelta(d)
+                    if d.insert == format!("{first_chained} ")
+            )));
+        }
+
+        // Mouse selection via AppState::select_prediction works and updates candidate_state
+        state.select_prediction(0).unwrap();
+        let popup_after_mouse = state.get_candidate_state();
+        assert_eq!(popup_after_mouse.popup_mode, PopupMode::Prediction);
+        assert!(popup_after_mouse.visible);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase4_dismissal_focus_reset_sentence_boundary_and_bijoy_prediction() {
+        let dir = temp_test_dir("pred_dismiss");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let status_bijoy = state.toggle_output_encoding();
+        assert_eq!(status_bijoy.output_encoding, OutputEncoding::BijoyAnsi);
+        let cfg = state.get_config();
+
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+
+            // Type "amar" + Enter -> commits and shows predictions
+            for vk in [0x41u32, 0x4D, 0x41, 0x52, 0x0D] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status_bijoy,
+                    &cfg,
+                    &mut predictor,
+                );
+            }
+            assert_eq!(ime.popup_mode, PopupMode::Prediction);
+            let first_unicode = ime.predictions[0].text.clone();
+
+            // Enter in Prediction mode emits BijoyAnsi encoded prediction + trailing space
+            let enter = arun_hook::KeyEvent {
+                vk_code: 0x0D,
+                key_down: true,
+                ..Default::default()
+            };
+            let enter_actions = ime.process_key(
+                &enter,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status_bijoy,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(enter_actions.iter().any(|a| matches!(
+                a,
+                crate::ime_worker::ImeOutputAction::ApplyDelta(d)
+                    if d.insert == format!("{} ", arun_core::unicode_to_bijoy(&first_unicode))
+            )));
+
+            // Escape dismisses predictions
+            let esc = arun_hook::KeyEvent {
+                vk_code: 0x1B,
+                key_down: true,
+                ..Default::default()
+            };
+            let esc_actions = ime.process_key(
+                &esc,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status_bijoy,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(ime.predictions.is_empty());
+            assert_eq!(ime.popup_mode, PopupMode::Composition);
+            assert!(esc_actions.iter().any(|a| matches!(
+                a,
+                crate::ime_worker::ImeOutputAction::CandidatesChanged(p) if !p.visible
+            )));
+
+            // Re-trigger prediction then test Backspace / Space dismissal
+            for vk in [0x41u32, 0x4D, 0x41, 0x52, 0x20] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status_bijoy,
+                    &cfg,
+                    &mut predictor,
+                );
+            }
+            assert_eq!(ime.popup_mode, PopupMode::Prediction);
+            let back = arun_hook::KeyEvent {
+                vk_code: 0x08,
+                key_down: true,
+                ..Default::default()
+            };
+            let back_actions = ime.process_key(
+                &back,
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status_bijoy,
+                &cfg,
+                &mut predictor,
+            );
+            assert_eq!(
+                back_actions[0],
+                crate::ime_worker::ImeOutputAction::SendVirtualKey(0x08)
+            );
+            assert!(ime.predictions.is_empty());
+
+            // FocusChanged resets prev1_word and prev2_word
+            assert!(ime.prev1_word.is_some());
+            let _ = ime.process_focus_changed(
+                &mut phonetic,
+                &mut layout,
+                &learning,
+                &status_bijoy,
+                &cfg,
+                &mut predictor,
+            );
+            assert!(ime.prev1_word.is_none());
+            assert!(ime.prev2_word.is_none());
+
+            // Sentence-ending punctuation ('।' via '.') clears prev1_word and prev2_word
+            for vk in [0x41u32, 0x4D, 0x41, 0x52, 0xBE, 0x20] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status_bijoy,
+                    &cfg,
+                    &mut predictor,
+                );
+            }
+            assert!(ime.prev1_word.is_none());
+            assert!(ime.prev2_word.is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase4_learning_paused_clear_history_and_stats_persistence() {
+        let dir = temp_test_dir("pred_stats");
+        let config_path = dir.join("config.json");
+        let db_path = dir.join("learning.db");
+        let state = AppState::initialize(config_path.clone(), Some(&db_path)).unwrap();
+        let status = state.get_typing_status();
+
+        // Commit "আমি" while learning is active
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+            let cfg = state.get_config();
+
+            for vk in [0x41u32, 0x4D, 0x49, 0x20] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status,
+                    &cfg,
+                    &mut predictor,
+                );
+            }
+            assert_eq!(learning.word_frequency("আমি").unwrap(), 1);
+        }
+
+        let stats_before = state.get_prediction_stats().unwrap();
+        assert_eq!(stats_before.word_count, 1);
+        assert!(stats_before.memory_bytes > 0);
+        assert!(!stats_before.learning_paused);
+
+        // Pause learning: new commits are NOT recorded, but read-only predictions still appear!
+        let paused_cfg = state.set_learning_paused(true).unwrap();
+        assert!(paused_cfg.prediction.learning_paused);
+        {
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+
+            for vk in [0x41u32, 0x4D, 0x41, 0x52, 0x20] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                let _ = ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status,
+                    &paused_cfg,
+                    &mut predictor,
+                );
+            }
+            assert_eq!(learning.word_frequency("আমার").unwrap(), 0);
+            assert_eq!(ime.popup_mode, PopupMode::Prediction);
+            assert!(!ime.predictions.is_empty());
+        }
+
+        // Clear learned history wipes SQLite and resets predictor
+        let cleared_stats = state.clear_learned_history().unwrap();
+        assert_eq!(cleared_stats.word_count, 0);
+        assert_eq!(cleared_stats.bigram_count, 0);
+        assert_eq!(cleared_stats.trigram_count, 0);
+        assert!(cleared_stats.learning_paused);
+
+        // Resume learning, record a custom word, and verify AppState::initialize reloads it from SQLite
+        let _ = state.set_learning_paused(false).unwrap();
+        {
+            let learning = state.learning_store.lock().unwrap();
+            learning.record_word("অরুণপ্রেডিক্ট", 42).unwrap();
+        }
+        drop(state);
+
+        let reloaded = AppState::initialize(config_path, Some(&db_path)).unwrap();
+        assert!(reloaded
+            .predictor
+            .lock()
+            .unwrap()
+            .contains_word("অরুণপ্রেডিক্ট"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

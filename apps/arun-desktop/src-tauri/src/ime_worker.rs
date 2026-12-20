@@ -7,8 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arun_core::{
-    compute_edit_delta, unicode_to_bijoy, ArunConfig, CandidateItem, InputMethodMode,
-    OutputEncoding, TextEditDelta, TypingLanguage, TypingPreviewMode,
+    compute_edit_delta, unicode_to_bijoy, ArunConfig, CandidateItem, CandidateSource,
+    InputMethodMode, OutputEncoding, TextEditDelta, TypingLanguage, TypingPreviewMode,
 };
 #[cfg(windows)]
 use arun_hook::WindowsHookHandle;
@@ -17,12 +17,15 @@ use arun_hook::{
 };
 use arun_layouts::{KeyCode, LayoutEngine, Modifiers};
 use arun_phonetic::{AutoCorrectDict, PhoneticSession, MAX_RAW_BUFFER_CHARS};
-use arun_predict::{LearningStore, PhoneticSearchEngine, PrivacyGuard, WordDictionary};
+use arun_predict::{
+    LearningStore, NextWordPredictor, PhoneticSearchEngine, PredictionContext, PredictionItem,
+    PrivacyGuard, WordDictionary,
+};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::{
-    AppState, CandidatePopupState, HookEnvironmentStatus, TypingStatus, EVENT_CANDIDATES_UPDATED,
-    EVENT_HOOK_ENVIRONMENT_CHANGED, EVENT_TYPING_STATUS_CHANGED,
+    AppState, CandidatePopupState, HookEnvironmentStatus, PopupMode, TypingStatus,
+    EVENT_CANDIDATES_UPDATED, EVENT_HOOK_ENVIRONMENT_CHANGED, EVENT_TYPING_STATUS_CHANGED,
 };
 use crate::tray::update_tray_tooltip;
 
@@ -60,6 +63,12 @@ pub struct ImeCompositionState {
     pub candidates: Vec<CandidateItem>,
     pub selected_index: usize,
     pub last_committed_word: Option<String>,
+    pub prev2_word: Option<String>,
+    pub prev1_word: Option<String>,
+    pub predictions: Vec<CandidateItem>,
+    pub popup_mode: PopupMode,
+    pub context_word: Option<String>,
+    pub prediction_selected_index: usize,
     pub is_password_field: bool,
     pub target_process: Option<String>,
     pub target_elevated: bool,
@@ -80,11 +89,23 @@ impl ImeCompositionState {
         }
     }
 
-    /// Returns `true` when the floating candidate popup should be shown.
-    pub fn preview_visible(&self, mode: &InputMethodMode, preview_mode: TypingPreviewMode) -> bool {
+    /// Returns `true` when the phonetic composition preview popup is active.
+    pub fn composition_preview_visible(
+        &self,
+        mode: &InputMethodMode,
+        preview_mode: TypingPreviewMode,
+    ) -> bool {
         *mode == InputMethodMode::Phonetic
             && preview_mode == TypingPreviewMode::ClassicPreview
             && !self.candidates.is_empty()
+    }
+
+    /// Returns `true` when the floating candidate/prediction popup should be shown.
+    pub fn preview_visible(&self, mode: &InputMethodMode, preview_mode: TypingPreviewMode) -> bool {
+        match self.popup_mode {
+            PopupMode::Prediction => !self.predictions.is_empty(),
+            PopupMode::Composition => self.composition_preview_visible(mode, preview_mode),
+        }
     }
 
     /// Builds the serializable [`CandidatePopupState`] for the UI and IPC.
@@ -94,26 +115,49 @@ impl ImeCompositionState {
         status: &TypingStatus,
     ) -> CandidatePopupState {
         let is_phonetic = status.input_mode == InputMethodMode::Phonetic;
-        CandidatePopupState {
-            visible: self.preview_visible(&status.input_mode, status.preview_mode),
-            raw_input: if is_phonetic {
-                phonetic.raw_buffer().to_owned()
-            } else {
-                String::new()
+        match self.popup_mode {
+            PopupMode::Prediction => CandidatePopupState {
+                visible: !self.predictions.is_empty(),
+                raw_input: String::new(),
+                selected_index: if self.predictions.is_empty() {
+                    0
+                } else {
+                    self.prediction_selected_index
+                        .min(self.predictions.len() - 1)
+                },
+                candidates: Vec::new(),
+                popup_mode: PopupMode::Prediction,
+                predictions: self.predictions.clone(),
+                context_word: self.context_word.clone(),
+                caret_available: self.caret_available,
+                target_elevated: self.target_elevated,
+                target_process: self.target_process.clone(),
             },
-            selected_index: self.selected_index,
-            candidates: if is_phonetic {
-                self.candidates.clone()
-            } else {
-                Vec::new()
+            PopupMode::Composition => CandidatePopupState {
+                visible: self.preview_visible(&status.input_mode, status.preview_mode),
+                raw_input: if is_phonetic {
+                    phonetic.raw_buffer().to_owned()
+                } else {
+                    String::new()
+                },
+                selected_index: self.selected_index,
+                candidates: if is_phonetic {
+                    self.candidates.clone()
+                } else {
+                    Vec::new()
+                },
+                popup_mode: PopupMode::Composition,
+                predictions: self.predictions.clone(),
+                context_word: self.context_word.clone(),
+                caret_available: self.caret_available,
+                target_elevated: self.target_elevated,
+                target_process: self.target_process.clone(),
             },
-            caret_available: self.caret_available,
-            target_elevated: self.target_elevated,
-            target_process: self.target_process.clone(),
         }
     }
 
     /// Processes a single intercepted key-down event and returns ordered output actions.
+    #[allow(clippy::too_many_arguments)]
     pub fn process_key(
         &mut self,
         event: &KeyEvent,
@@ -122,19 +166,43 @@ impl ImeCompositionState {
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
     ) -> Vec<ImeOutputAction> {
         if !event.key_down || status.language == TypingLanguage::English {
             return Vec::new();
         }
 
-        match &status.input_mode {
-            InputMethodMode::Phonetic => {
-                self.process_phonetic_key(event, phonetic, learning, status, config)
-            }
-            InputMethodMode::FixedLayout { .. } => {
-                self.process_fixed_layout_key(event, layout, learning, status, config)
+        let was_prediction_popup =
+            self.popup_mode == PopupMode::Prediction && !self.predictions.is_empty();
+
+        if was_prediction_popup && !self.is_composing(phonetic, layout, &status.input_mode) {
+            if let Some(actions) = self
+                .process_prediction_mode_key(event, phonetic, learning, status, config, predictor)
+            {
+                return actions;
             }
         }
+
+        let mut actions = match &status.input_mode {
+            InputMethodMode::Phonetic => {
+                self.process_phonetic_key(event, phonetic, learning, status, config, predictor)
+            }
+            InputMethodMode::FixedLayout { .. } => {
+                self.process_fixed_layout_key(event, layout, learning, status, config, predictor)
+            }
+        };
+
+        if was_prediction_popup
+            && !actions
+                .iter()
+                .any(|action| matches!(action, ImeOutputAction::CandidatesChanged(_)))
+        {
+            actions.push(ImeOutputAction::CandidatesChanged(
+                self.snapshot_popup(phonetic, status),
+            ));
+        }
+
+        actions
     }
 
     /// Commits any active composition upon an external mouse click outside ARUN windows.
@@ -145,9 +213,14 @@ impl ImeCompositionState {
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
     ) -> Vec<ImeOutputAction> {
-        let had_popup = !self.candidates.is_empty() || !phonetic.raw_buffer().is_empty();
-        self.commit_active_context(phonetic, layout, learning, config);
+        let had_popup = !self.candidates.is_empty()
+            || !phonetic.raw_buffer().is_empty()
+            || !self.predictions.is_empty()
+            || self.popup_mode == PopupMode::Prediction;
+        self.commit_active_context(phonetic, layout, learning, config, predictor);
+        self.dismiss_predictions();
         if had_popup {
             vec![ImeOutputAction::CandidatesChanged(
                 self.snapshot_popup(phonetic, status),
@@ -157,7 +230,7 @@ impl ImeCompositionState {
         }
     }
 
-    /// Commits/resets active composition when focus moves to another window or control.
+    /// Commits/resets active composition and clears n-gram context when focus moves to another control/app.
     pub fn process_focus_changed(
         &mut self,
         phonetic: &mut PhoneticSession,
@@ -165,8 +238,25 @@ impl ImeCompositionState {
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
     ) -> Vec<ImeOutputAction> {
-        self.process_mouse_commit(phonetic, layout, learning, status, config)
+        let had_popup = !self.candidates.is_empty()
+            || !phonetic.raw_buffer().is_empty()
+            || !self.predictions.is_empty()
+            || self.popup_mode == PopupMode::Prediction;
+        self.commit_active_context(phonetic, layout, learning, config, predictor);
+        self.dismiss_predictions();
+        self.prev2_word = None;
+        self.prev1_word = None;
+        self.last_committed_word = None;
+        self.context_word = None;
+        if had_popup {
+            vec![ImeOutputAction::CandidatesChanged(
+                self.snapshot_popup(phonetic, status),
+            )]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Selects candidate `index` (applying its live delta without closing composition yet).
@@ -174,8 +264,10 @@ impl ImeCompositionState {
         &mut self,
         index: usize,
         phonetic: &mut PhoneticSession,
+        learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &NextWordPredictor,
     ) -> Result<Vec<ImeOutputAction>, String> {
         if index >= self.candidates.len() {
             return Err(format!(
@@ -184,10 +276,12 @@ impl ImeCompositionState {
             ));
         }
 
+        self.popup_mode = PopupMode::Composition;
         self.selected_index = index;
         let chosen = self.candidates[index].text.clone();
         let suppressed = self.is_privacy_suppressed(config);
         select_candidate_with_privacy(phonetic, &chosen, suppressed);
+        self.update_composition_predictions(&chosen, learning, config, predictor);
 
         let next_encoded = encode_output(&chosen, status.output_encoding);
         let delta = compute_edit_delta(&self.injected_text, &next_encoded);
@@ -203,7 +297,35 @@ impl ImeCompositionState {
         Ok(actions)
     }
 
-    /// Commits the active phonetic candidate and hides the popup.
+    /// Selects and commits prediction `index` (+ trailing space), updates context, and refreshes predictions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_select_prediction(
+        &mut self,
+        index: usize,
+        phonetic: &mut PhoneticSession,
+        layout: &mut LayoutEngine,
+        learning: &LearningStore,
+        status: &TypingStatus,
+        config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
+    ) -> Result<Vec<ImeOutputAction>, String> {
+        if self.popup_mode != PopupMode::Prediction || index >= self.predictions.len() {
+            return Err(format!(
+                "prediction index {index} out of bounds (mode {:?}, len {})",
+                self.popup_mode,
+                self.predictions.len()
+            ));
+        }
+        phonetic.reset();
+        layout.reset();
+        self.injected_text.clear();
+        self.candidates.clear();
+        self.selected_index = 0;
+
+        Ok(self.commit_prediction_at(index, phonetic, learning, status, config, predictor))
+    }
+
+    /// Commits the active phonetic candidate and refreshes post-commit predictions.
     pub fn process_commit_candidate(
         &mut self,
         phonetic: &mut PhoneticSession,
@@ -211,14 +333,21 @@ impl ImeCompositionState {
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
     ) -> Vec<ImeOutputAction> {
-        self.commit_active_context(phonetic, layout, learning, config);
+        let committed_any =
+            self.commit_active_context(phonetic, layout, learning, config, predictor);
+        if committed_any {
+            self.refresh_post_commit_predictions(learning, config, predictor);
+        } else {
+            self.dismiss_predictions();
+        }
         vec![ImeOutputAction::CandidatesChanged(
             self.snapshot_popup(phonetic, status),
         )]
     }
 
-    /// Dismisses/cancels active composition and hides the popup.
+    /// Dismisses/cancels active composition and predictions and hides the popup.
     pub fn process_dismiss_candidate(
         &mut self,
         phonetic: &mut PhoneticSession,
@@ -230,9 +359,147 @@ impl ImeCompositionState {
         self.injected_text.clear();
         self.candidates.clear();
         self.selected_index = 0;
+        self.dismiss_predictions();
         vec![ImeOutputAction::CandidatesChanged(
             self.snapshot_popup(phonetic, status),
         )]
+    }
+
+    /// Clears learned prediction context/suggestions after history wipe.
+    pub fn clear_learned_context(
+        &mut self,
+        phonetic: &PhoneticSession,
+        status: &TypingStatus,
+    ) -> Vec<ImeOutputAction> {
+        let had_predictions =
+            self.popup_mode == PopupMode::Prediction || !self.predictions.is_empty();
+        self.prev2_word = None;
+        self.prev1_word = None;
+        self.last_committed_word = None;
+        self.context_word = None;
+        self.dismiss_predictions();
+        if had_predictions {
+            vec![ImeOutputAction::CandidatesChanged(
+                self.snapshot_popup(phonetic, status),
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn process_prediction_mode_key(
+        &mut self,
+        event: &KeyEvent,
+        phonetic: &PhoneticSession,
+        learning: &LearningStore,
+        status: &TypingStatus,
+        config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
+    ) -> Option<Vec<ImeOutputAction>> {
+        if self.predictions.is_empty() {
+            self.dismiss_predictions();
+            return None;
+        }
+
+        match event.vk_code {
+            VK_UP_U32 | VK_LEFT_U32 => {
+                self.prediction_selected_index = if self.prediction_selected_index == 0 {
+                    self.predictions.len() - 1
+                } else {
+                    self.prediction_selected_index - 1
+                };
+                Some(vec![ImeOutputAction::CandidatesChanged(
+                    self.snapshot_popup(phonetic, status),
+                )])
+            }
+            VK_DOWN_U32 | VK_RIGHT_U32 => {
+                self.prediction_selected_index =
+                    (self.prediction_selected_index + 1) % self.predictions.len();
+                Some(vec![ImeOutputAction::CandidatesChanged(
+                    self.snapshot_popup(phonetic, status),
+                )])
+            }
+            VK_TAB_U32 => {
+                if event.shift {
+                    self.prediction_selected_index = if self.prediction_selected_index == 0 {
+                        self.predictions.len() - 1
+                    } else {
+                        self.prediction_selected_index - 1
+                    };
+                    Some(vec![ImeOutputAction::CandidatesChanged(
+                        self.snapshot_popup(phonetic, status),
+                    )])
+                } else {
+                    let idx = self
+                        .prediction_selected_index
+                        .min(self.predictions.len() - 1);
+                    Some(
+                        self.commit_prediction_at(
+                            idx, phonetic, learning, status, config, predictor,
+                        ),
+                    )
+                }
+            }
+            VK_RETURN_U32 => {
+                let idx = self
+                    .prediction_selected_index
+                    .min(self.predictions.len() - 1);
+                Some(self.commit_prediction_at(idx, phonetic, learning, status, config, predictor))
+            }
+            0x31..=0x35 if !event.shift && !event.ctrl && !event.alt && !event.alt_gr => {
+                let digit_idx = (event.vk_code - 0x31) as usize;
+                if digit_idx < self.predictions.len() {
+                    Some(self.commit_prediction_at(
+                        digit_idx, phonetic, learning, status, config, predictor,
+                    ))
+                } else {
+                    self.dismiss_predictions();
+                    None
+                }
+            }
+            VK_ESCAPE_U32 => {
+                self.dismiss_predictions();
+                Some(vec![ImeOutputAction::CandidatesChanged(
+                    self.snapshot_popup(phonetic, status),
+                )])
+            }
+            VK_BACK_U32 | VK_SPACE_U32 => {
+                self.dismiss_predictions();
+                Some(vec![
+                    ImeOutputAction::SendVirtualKey(event.vk_code as u16),
+                    ImeOutputAction::CandidatesChanged(self.snapshot_popup(phonetic, status)),
+                ])
+            }
+            _ => {
+                self.dismiss_predictions();
+                None
+            }
+        }
+    }
+
+    fn commit_prediction_at(
+        &mut self,
+        index: usize,
+        phonetic: &PhoneticSession,
+        learning: &LearningStore,
+        status: &TypingStatus,
+        config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
+    ) -> Vec<ImeOutputAction> {
+        let chosen = self.predictions[index].text.clone();
+        let mut insert = encode_output(&chosen, status.output_encoding);
+        insert.push(' ');
+
+        self.record_committed_word(&chosen, learning, config, predictor);
+        self.refresh_post_commit_predictions(learning, config, predictor);
+
+        vec![
+            ImeOutputAction::ApplyDelta(TextEditDelta {
+                backspaces: 0,
+                insert,
+            }),
+            ImeOutputAction::CandidatesChanged(self.snapshot_popup(phonetic, status)),
+        ]
     }
 
     fn process_phonetic_key(
@@ -242,8 +509,10 @@ impl ImeCompositionState {
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
     ) -> Vec<ImeOutputAction> {
         let mut actions = Vec::new();
+        self.popup_mode = PopupMode::Composition;
 
         match event.vk_code {
             VK_BACK_U32 => {
@@ -258,6 +527,7 @@ impl ImeCompositionState {
                     self.candidates.clear();
                     self.selected_index = 0;
                     self.injected_text.clear();
+                    self.dismiss_predictions();
                     let delta = compute_edit_delta(&prev_injected, "");
                     if delta.backspaces > 0 || !delta.insert.is_empty() {
                         actions.push(ImeOutputAction::ApplyDelta(delta));
@@ -269,7 +539,10 @@ impl ImeCompositionState {
                     self.refresh_phonetic_candidates_and_delta(
                         &prev_injected,
                         phonetic,
+                        learning,
                         status,
+                        config,
+                        predictor,
                         &mut actions,
                     );
                 }
@@ -278,9 +551,9 @@ impl ImeCompositionState {
             VK_DOWN_U32 => {
                 if !self.candidates.is_empty() {
                     let next_idx = (self.selected_index + 1) % self.candidates.len();
-                    if let Ok(sel_actions) =
-                        self.process_select_candidate(next_idx, phonetic, status, config)
-                    {
+                    if let Ok(sel_actions) = self.process_select_candidate(
+                        next_idx, phonetic, learning, status, config, predictor,
+                    ) {
                         actions.extend(sel_actions);
                     }
                 }
@@ -293,9 +566,9 @@ impl ImeCompositionState {
                     } else {
                         self.selected_index - 1
                     };
-                    if let Ok(sel_actions) =
-                        self.process_select_candidate(prev_idx, phonetic, status, config)
-                    {
+                    if let Ok(sel_actions) = self.process_select_candidate(
+                        prev_idx, phonetic, learning, status, config, predictor,
+                    ) {
                         actions.extend(sel_actions);
                     }
                 }
@@ -312,16 +585,21 @@ impl ImeCompositionState {
                     } else {
                         (self.selected_index + 1) % self.candidates.len()
                     };
-                    if let Ok(sel_actions) =
-                        self.process_select_candidate(next_idx, phonetic, status, config)
-                    {
+                    if let Ok(sel_actions) = self.process_select_candidate(
+                        next_idx, phonetic, learning, status, config, predictor,
+                    ) {
                         actions.extend(sel_actions);
                     }
                 }
                 actions
             }
             VK_SPACE_U32 | VK_RETURN_U32 => {
-                self.commit_phonetic_word(phonetic, learning, config);
+                let committed = self.commit_phonetic_word(phonetic, learning, config, predictor);
+                if committed.is_some() {
+                    self.refresh_post_commit_predictions(learning, config, predictor);
+                } else {
+                    self.dismiss_predictions();
+                }
                 actions.push(ImeOutputAction::SendVirtualKey(event.vk_code as u16));
                 actions.push(ImeOutputAction::CandidatesChanged(
                     self.snapshot_popup(phonetic, status),
@@ -333,13 +611,15 @@ impl ImeCompositionState {
                 self.injected_text.clear();
                 self.candidates.clear();
                 self.selected_index = 0;
+                self.dismiss_predictions();
                 actions.push(ImeOutputAction::CandidatesChanged(
                     self.snapshot_popup(phonetic, status),
                 ));
                 actions
             }
             VK_LEFT_U32 | VK_RIGHT_U32 | VK_HOME_U32 | VK_END_U32 | VK_DELETE_U32 => {
-                self.commit_phonetic_word(phonetic, learning, config);
+                self.commit_phonetic_word(phonetic, learning, config, predictor);
+                self.dismiss_predictions();
                 actions.push(ImeOutputAction::SendVirtualKey(event.vk_code as u16));
                 actions.push(ImeOutputAction::CandidatesChanged(
                     self.snapshot_popup(phonetic, status),
@@ -353,7 +633,7 @@ impl ImeCompositionState {
                 };
 
                 if phonetic.raw_buffer().chars().count() >= MAX_RAW_BUFFER_CHARS {
-                    self.commit_phonetic_word(phonetic, learning, config);
+                    self.commit_phonetic_word(phonetic, learning, config, predictor);
                 }
 
                 let prev_injected = self.injected_text.clone();
@@ -361,7 +641,10 @@ impl ImeCompositionState {
                     self.refresh_phonetic_candidates_and_delta(
                         &prev_injected,
                         phonetic,
+                        learning,
                         status,
+                        config,
+                        predictor,
                         &mut actions,
                     );
                 }
@@ -377,8 +660,10 @@ impl ImeCompositionState {
         learning: &LearningStore,
         status: &TypingStatus,
         config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
     ) -> Vec<ImeOutputAction> {
         let mut actions = Vec::new();
+        self.popup_mode = PopupMode::Composition;
 
         match event.vk_code {
             VK_BACK_U32 => {
@@ -387,21 +672,45 @@ impl ImeCompositionState {
                         encode_output(layout.committed_text(), status.output_encoding);
                     let delta = compute_edit_delta(&self.injected_text, &next_encoded);
                     self.injected_text = next_encoded;
+                    self.update_composition_predictions(
+                        layout.committed_text(),
+                        learning,
+                        config,
+                        predictor,
+                    );
                     if delta.backspaces > 0 || !delta.insert.is_empty() {
                         actions.push(ImeOutputAction::ApplyDelta(delta));
                     }
                 } else {
+                    self.dismiss_predictions();
                     actions.push(ImeOutputAction::SendVirtualKey(VK_BACK_U32 as u16));
                 }
                 actions
             }
-            VK_SPACE_U32 | VK_RETURN_U32 | VK_TAB_U32 => {
+            VK_SPACE_U32 | VK_RETURN_U32 => {
+                let word = layout.committed_text().trim().to_owned();
+                layout.on_word_boundary();
+                self.injected_text.clear();
+                actions.push(ImeOutputAction::SendVirtualKey(event.vk_code as u16));
+                if !word.is_empty() {
+                    self.record_committed_word(&word, learning, config, predictor);
+                    self.refresh_post_commit_predictions(learning, config, predictor);
+                    actions.push(ImeOutputAction::CandidatesChanged(
+                        self.snapshot_popup(&PhoneticSession::default(), status),
+                    ));
+                } else {
+                    self.dismiss_predictions();
+                }
+                actions
+            }
+            VK_TAB_U32 => {
                 let word = layout.committed_text().trim().to_owned();
                 if !word.is_empty() {
-                    self.record_committed_word(&word, learning, config);
+                    self.record_committed_word(&word, learning, config, predictor);
                 }
                 layout.on_word_boundary();
                 self.injected_text.clear();
+                self.dismiss_predictions();
                 actions.push(ImeOutputAction::SendVirtualKey(event.vk_code as u16));
                 actions
             }
@@ -409,6 +718,7 @@ impl ImeCompositionState {
             | VK_ESCAPE_U32 => {
                 layout.reset();
                 self.injected_text.clear();
+                self.dismiss_predictions();
                 actions.push(ImeOutputAction::SendVirtualKey(event.vk_code as u16));
                 actions
             }
@@ -424,6 +734,12 @@ impl ImeCompositionState {
                             encode_output(layout.committed_text(), status.output_encoding);
                         let delta = compute_edit_delta(&self.injected_text, &next_encoded);
                         self.injected_text = next_encoded;
+                        self.update_composition_predictions(
+                            layout.committed_text(),
+                            learning,
+                            config,
+                            predictor,
+                        );
                         if delta.backspaces > 0 || !delta.insert.is_empty() {
                             actions.push(ImeOutputAction::ApplyDelta(delta));
                         }
@@ -432,8 +748,13 @@ impl ImeCompositionState {
                 }
 
                 // Unmapped key in fixed layout: reset word boundary and emit unmodified character/VK.
+                let prev_word = layout.committed_text().trim().to_owned();
+                if !prev_word.is_empty() {
+                    self.record_committed_word(&prev_word, learning, config, predictor);
+                }
                 layout.on_word_boundary();
                 self.injected_text.clear();
+                self.dismiss_predictions();
                 if let Some(ch) = key_event_to_ascii_char(event) {
                     actions.push(ImeOutputAction::ApplyDelta(TextEditDelta {
                         backspaces: 0,
@@ -447,13 +768,18 @@ impl ImeCompositionState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn refresh_phonetic_candidates_and_delta(
         &mut self,
         prev_injected: &str,
         phonetic: &PhoneticSession,
+        learning: &LearningStore,
         status: &TypingStatus,
+        config: &ArunConfig,
+        predictor: &NextWordPredictor,
         actions: &mut Vec<ImeOutputAction>,
     ) {
+        self.popup_mode = PopupMode::Composition;
         self.candidates = phonetic.candidates();
         let active_unicode = phonetic.committed_preview();
         self.selected_index = self
@@ -461,6 +787,7 @@ impl ImeCompositionState {
             .iter()
             .position(|c| c.text == active_unicode)
             .unwrap_or(0);
+        self.update_composition_predictions(active_unicode, learning, config, predictor);
 
         let next_encoded = encode_output(active_unicode, status.output_encoding);
         let delta = compute_edit_delta(prev_injected, &next_encoded);
@@ -474,20 +801,133 @@ impl ImeCompositionState {
         ));
     }
 
+    fn update_composition_predictions(
+        &mut self,
+        prefix: &str,
+        learning: &LearningStore,
+        config: &ArunConfig,
+        predictor: &NextWordPredictor,
+    ) {
+        self.predictions.clear();
+        self.prediction_selected_index = 0;
+
+        let max_suggestions = config.prediction.max_suggestions.min(5);
+        if !config.prediction.enabled || max_suggestions == 0 {
+            return;
+        }
+        let guard = PrivacyGuard::new(
+            config.prediction.learning_paused,
+            config.prediction.excluded_apps.clone(),
+        );
+        if self.is_password_field || guard.is_app_excluded(self.target_process.as_deref()) {
+            return;
+        }
+        let prefix = prefix.trim();
+        if prefix.is_empty() {
+            return;
+        }
+
+        let ctx = PredictionContext {
+            prev2: self.prev2_word.as_deref(),
+            prev1: self.prev1_word.as_deref(),
+            prefix,
+        };
+        let items = predictor.predict(
+            &ctx,
+            Some(learning),
+            &guard,
+            self.is_password_field,
+            self.target_process.as_deref(),
+            max_suggestions,
+        );
+        self.predictions = items.into_iter().map(prediction_to_candidate).collect();
+        self.context_word = if self.predictions.is_empty() {
+            None
+        } else {
+            self.prev1_word.clone()
+        };
+    }
+
+    fn refresh_post_commit_predictions(
+        &mut self,
+        learning: &LearningStore,
+        config: &ArunConfig,
+        predictor: &NextWordPredictor,
+    ) {
+        self.predictions.clear();
+        self.prediction_selected_index = 0;
+
+        let max_suggestions = config.prediction.max_suggestions.min(5);
+        if !config.prediction.enabled || max_suggestions == 0 {
+            self.popup_mode = PopupMode::Composition;
+            self.context_word = None;
+            return;
+        }
+
+        let guard = PrivacyGuard::new(
+            config.prediction.learning_paused,
+            config.prediction.excluded_apps.clone(),
+        );
+        if self.is_password_field || guard.is_app_excluded(self.target_process.as_deref()) {
+            self.popup_mode = PopupMode::Composition;
+            self.context_word = None;
+            return;
+        }
+
+        let ctx = PredictionContext {
+            prev2: self.prev2_word.as_deref(),
+            prev1: self.prev1_word.as_deref(),
+            prefix: "",
+        };
+        let items = predictor.predict(
+            &ctx,
+            Some(learning),
+            &guard,
+            self.is_password_field,
+            self.target_process.as_deref(),
+            max_suggestions,
+        );
+        self.predictions = items.into_iter().map(prediction_to_candidate).collect();
+        self.context_word = if self.predictions.is_empty() {
+            None
+        } else {
+            self.prev1_word.clone()
+        };
+        self.popup_mode = if self.predictions.is_empty() {
+            PopupMode::Composition
+        } else {
+            PopupMode::Prediction
+        };
+    }
+
+    fn dismiss_predictions(&mut self) {
+        self.predictions.clear();
+        self.prediction_selected_index = 0;
+        self.context_word = None;
+        self.popup_mode = PopupMode::Composition;
+    }
+
     fn commit_active_context(
         &mut self,
         phonetic: &mut PhoneticSession,
         layout: &mut LayoutEngine,
         learning: &LearningStore,
         config: &ArunConfig,
-    ) {
-        self.commit_phonetic_word(phonetic, learning, config);
+        predictor: &mut NextWordPredictor,
+    ) -> bool {
+        let phonetic_committed = self
+            .commit_phonetic_word(phonetic, learning, config, predictor)
+            .is_some();
         let fixed_word = layout.committed_text().trim().to_owned();
-        if !fixed_word.is_empty() {
-            self.record_committed_word(&fixed_word, learning, config);
-        }
+        let fixed_committed = if !fixed_word.is_empty() {
+            self.record_committed_word(&fixed_word, learning, config, predictor);
+            true
+        } else {
+            false
+        };
         layout.reset();
         self.injected_text.clear();
+        phonetic_committed || fixed_committed
     }
 
     fn commit_phonetic_word(
@@ -495,15 +935,20 @@ impl ImeCompositionState {
         phonetic: &mut PhoneticSession,
         learning: &LearningStore,
         config: &ArunConfig,
-    ) {
+        predictor: &mut NextWordPredictor,
+    ) -> Option<String> {
         let committed = phonetic.commit_word();
-        let trimmed = committed.trim();
-        if !trimmed.is_empty() {
-            self.record_committed_word(trimmed, learning, config);
-        }
+        let trimmed = committed.trim().to_owned();
+        let result = if !trimmed.is_empty() {
+            self.record_committed_word(&trimmed, learning, config, predictor);
+            Some(trimmed)
+        } else {
+            None
+        };
         self.injected_text.clear();
         self.candidates.clear();
         self.selected_index = 0;
+        result
     }
 
     fn is_privacy_suppressed(&self, config: &ArunConfig) -> bool {
@@ -514,43 +959,83 @@ impl ImeCompositionState {
         guard.should_suppress(self.is_password_field, self.target_process.as_deref())
     }
 
-    fn record_committed_word(&mut self, word: &str, learning: &LearningStore, config: &ArunConfig) {
-        if !config.prediction.learn_locally {
-            self.last_committed_word = None;
+    fn record_committed_word(
+        &mut self,
+        word: &str,
+        learning: &LearningStore,
+        config: &ArunConfig,
+        predictor: &mut NextWordPredictor,
+    ) {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
             return;
         }
+
+        let ends_sentence = trimmed.ends_with(['।', '?', '!', '.']);
+        let clean_word = trimmed.trim_end_matches(['।', '?', '!', '.']).trim();
+
         let guard = PrivacyGuard::new(
             config.prediction.learning_paused,
             config.prediction.excluded_apps.clone(),
         );
-        if guard.should_suppress(self.is_password_field, self.target_process.as_deref()) {
+        if self.is_password_field || guard.is_app_excluded(self.target_process.as_deref()) {
             self.last_committed_word = None;
+            self.prev1_word = None;
+            self.prev2_word = None;
             return;
         }
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        if clean_word.is_empty() {
+            if ends_sentence {
+                self.last_committed_word = None;
+                self.prev1_word = None;
+                self.prev2_word = None;
+            }
+            return;
+        }
 
-        let _ = learning.record_word_guarded(
-            &guard,
-            self.is_password_field,
-            self.target_process.as_deref(),
-            word,
-            now,
-        );
-        if let Some(prev) = &self.last_committed_word {
-            let _ = learning.record_bigram_guarded(
+        if config.prediction.learn_locally
+            && !guard.should_suppress(self.is_password_field, self.target_process.as_deref())
+        {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+
+            let _ = predictor.record_committed_sequence(
+                learning,
                 &guard,
                 self.is_password_field,
                 self.target_process.as_deref(),
-                prev,
-                word,
+                self.prev2_word.as_deref(),
+                self.prev1_word.as_deref(),
+                clean_word,
                 now,
             );
         }
-        self.last_committed_word = Some(word.to_owned());
+
+        if ends_sentence {
+            self.last_committed_word = None;
+            self.prev1_word = None;
+            self.prev2_word = None;
+        } else {
+            self.prev2_word = self.prev1_word.take();
+            self.prev1_word = Some(clean_word.to_owned());
+            self.last_committed_word = self.prev1_word.clone();
+        }
+    }
+}
+
+fn prediction_to_candidate(item: PredictionItem) -> CandidateItem {
+    let score = if item.score.is_finite() && item.score > 0.0 {
+        item.score.min(f64::from(u32::MAX)).round() as u32
+    } else {
+        item.frequency.min(u64::from(u32::MAX)) as u32
+    };
+    CandidateItem {
+        text: item.word,
+        source: CandidateSource::Prediction,
+        score,
     }
 }
 
@@ -719,10 +1204,17 @@ pub enum ImeControlCommand {
         index: usize,
         reply: mpsc::SyncSender<Result<(), String>>,
     },
+    SelectPrediction {
+        index: usize,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
     CommitCandidate {
         reply: mpsc::SyncSender<Result<(), String>>,
     },
     DismissCandidate {
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    ClearLearnedHistory {
         reply: mpsc::SyncSender<Result<(), String>>,
     },
     SyncFilter,
@@ -758,6 +1250,24 @@ impl LiveImeRuntime {
         let (tx, rx) = mpsc::sync_channel(1);
         self.control_tx
             .send(ImeControlCommand::SelectCandidate { index, reply: tx })
+            .map_err(|_| "IME worker channel closed".to_owned())?;
+        rx.recv()
+            .map_err(|_| "IME worker failed to reply".to_owned())?
+    }
+
+    pub fn select_prediction(&self, index: usize) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.control_tx
+            .send(ImeControlCommand::SelectPrediction { index, reply: tx })
+            .map_err(|_| "IME worker channel closed".to_owned())?;
+        rx.recv()
+            .map_err(|_| "IME worker failed to reply".to_owned())?
+    }
+
+    pub fn clear_learned_history(&self) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.control_tx
+            .send(ImeControlCommand::ClearLearnedHistory { reply: tx })
             .map_err(|_| "IME worker channel closed".to_owned())?;
         rx.recv()
             .map_err(|_| "IME worker failed to reply".to_owned())?
@@ -974,16 +1484,63 @@ fn load_dictionaries_into_state(app_handle: &AppHandle) {
             }
         });
 
-    let mut phonetic = state
-        .phonetic
+    let personal_words: Vec<String> = {
+        let mut phonetic = state
+            .phonetic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(dict) = autocorrect {
+            *phonetic.autocorrect_mut() = dict;
+        }
+        if let Some(engine) = search_engine {
+            phonetic.set_suggestion_provider(Some(Box::new(engine)));
+        }
+        phonetic
+            .personal_dict()
+            .words()
+            .map(str::to_owned)
+            .collect()
+    };
+
+    let learned_words = state
+        .learning_store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .all_user_words()
+        .unwrap_or_default();
+
+    let mut predictor = state
+        .predictor
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(dict) = autocorrect {
-        *phonetic.autocorrect_mut() = dict;
+    for word in &personal_words {
+        predictor.add_user_word(word);
     }
-    if let Some(engine) = search_engine {
-        phonetic.set_suggestion_provider(Some(Box::new(engine)));
+    if !learned_words.is_empty() {
+        let synced: Vec<(String, u32)> = learned_words
+            .into_iter()
+            .map(|(word, freq)| (word, freq.min(u64::from(u32::MAX)) as u32))
+            .collect();
+        predictor.sync_user_words(&synced);
     }
+}
+
+fn sync_hook_filter_state(
+    filter: &HookFilterState,
+    ime: &ImeCompositionState,
+    phonetic: &PhoneticSession,
+    layout: &LayoutEngine,
+    status: &TypingStatus,
+) {
+    let composing = ime.is_composing(phonetic, layout, &status.input_mode);
+    let preview = ime.composition_preview_visible(&status.input_mode, status.preview_mode);
+    filter.set_composing(composing, preview);
+    let pred_count = if !composing && ime.popup_mode == PopupMode::Prediction {
+        ime.predictions.len().min(5) as u8
+    } else {
+        0
+    };
+    filter.set_prediction_count(pred_count);
 }
 
 fn run_ime_worker_loop(
@@ -999,6 +1556,7 @@ fn run_ime_worker_loop(
         match msg {
             WorkerMessage::Control(ImeControlCommand::Shutdown) => break,
             WorkerMessage::Control(ImeControlCommand::SyncFilter) => {
+                let config = state.get_config();
                 let status = state.get_typing_status();
                 let mut ime = state
                     .ime_composition
@@ -1012,12 +1570,25 @@ fn run_ime_worker_loop(
                     .layout_engine
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let composing = ime.is_composing(&phonetic, &layout, &status.input_mode);
-                let preview = ime.preview_visible(&status.input_mode, status.preview_mode);
-                filter.set_composing(composing, preview);
-                if !preview {
+                let mut changed = false;
+                if (status.language == TypingLanguage::English || !config.prediction.enabled)
+                    && (ime.popup_mode == PopupMode::Prediction || !ime.predictions.is_empty())
+                {
+                    ime.dismiss_predictions();
+                    changed = true;
+                }
+                let preview =
+                    ime.composition_preview_visible(&status.input_mode, status.preview_mode);
+                if !preview
+                    && ime.popup_mode == PopupMode::Composition
+                    && !ime.candidates.is_empty()
+                {
                     ime.candidates.clear();
                     ime.selected_index = 0;
+                    changed = true;
+                }
+                sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                if changed {
                     let popup = ime.snapshot_popup(&phonetic, &status);
                     drop(layout);
                     drop(phonetic);
@@ -1047,11 +1618,72 @@ fn run_ime_worker_loop(
                         .layout_engine
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let res = ime.process_select_candidate(index, &mut phonetic, &status, &config);
+                    let learning = state
+                        .learning_store
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let res = ime.process_select_candidate(
+                        index,
+                        &mut phonetic,
+                        &learning,
+                        &status,
+                        &config,
+                        &predictor,
+                    );
                     if res.is_ok() {
-                        let composing = ime.is_composing(&phonetic, &layout, &status.input_mode);
-                        let preview = ime.preview_visible(&status.input_mode, status.preview_mode);
-                        filter.set_composing(composing, preview);
+                        sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                    }
+                    res
+                };
+                match result {
+                    Ok(actions) => {
+                        apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(err) => {
+                        let _ = reply.send(Err(err));
+                    }
+                }
+            }
+            WorkerMessage::Control(ImeControlCommand::SelectPrediction { index, reply }) => {
+                let config = state.get_config();
+                let status = state.get_typing_status();
+                let result = {
+                    let mut ime = state
+                        .ime_composition
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut phonetic = state
+                        .phonetic
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut layout = state
+                        .layout_engine
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let learning = state
+                        .learning_store
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let res = ime.process_select_prediction(
+                        index,
+                        &mut phonetic,
+                        &mut layout,
+                        &learning,
+                        &status,
+                        &config,
+                        &mut predictor,
+                    );
+                    if res.is_ok() {
+                        sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
                     }
                     res
                 };
@@ -1085,15 +1717,21 @@ fn run_ime_worker_loop(
                         .learning_store
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    ime.process_commit_candidate(
+                    let mut predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let actions = ime.process_commit_candidate(
                         &mut phonetic,
                         &mut layout,
                         &learning,
                         &status,
                         &config,
-                    )
+                        &mut predictor,
+                    );
+                    sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                    actions
                 };
-                filter.set_composing(false, false);
                 apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
                 let _ = reply.send(Ok(()));
             }
@@ -1112,11 +1750,55 @@ fn run_ime_worker_loop(
                         .layout_engine
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    ime.process_dismiss_candidate(&mut phonetic, &mut layout, &status)
+                    let actions =
+                        ime.process_dismiss_candidate(&mut phonetic, &mut layout, &status);
+                    sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                    actions
                 };
-                filter.set_composing(false, false);
                 apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
                 let _ = reply.send(Ok(()));
+            }
+            WorkerMessage::Control(ImeControlCommand::ClearLearnedHistory { reply }) => {
+                let status = state.get_typing_status();
+                let result = {
+                    let mut ime = state
+                        .ime_composition
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let phonetic = state
+                        .phonetic
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let layout = state
+                        .layout_engine
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let learning = state
+                        .learning_store
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match predictor.clear_learned(&learning) {
+                        Ok(()) => {
+                            let actions = ime.clear_learned_context(&phonetic, &status);
+                            sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                            Ok(actions)
+                        }
+                        Err(err) => Err(err.to_string()),
+                    }
+                };
+                match result {
+                    Ok(actions) => {
+                        apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(err) => {
+                        let _ = reply.send(Err(err));
+                    }
+                }
             }
             WorkerMessage::Hook(HookInputEvent::Key(key_event)) => {
                 if active_fg_hwnd == 0 {
@@ -1124,7 +1806,7 @@ fn run_ime_worker_loop(
                 }
                 let config = state.get_config();
                 let status = state.get_typing_status();
-                let (actions, composing, preview) = {
+                let actions = {
                     let mut ime = state
                         .ime_composition
                         .lock()
@@ -1141,6 +1823,10 @@ fn run_ime_worker_loop(
                         .learning_store
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let actions = ime.process_key(
                         &key_event,
                         &mut phonetic,
@@ -1148,12 +1834,11 @@ fn run_ime_worker_loop(
                         &learning,
                         &status,
                         &config,
+                        &mut predictor,
                     );
-                    let composing = ime.is_composing(&phonetic, &layout, &status.input_mode);
-                    let preview = ime.preview_visible(&status.input_mode, status.preview_mode);
-                    (actions, composing, preview)
+                    sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                    actions
                 };
-                filter.set_composing(composing, preview);
                 filter.decrement_pending_keys();
                 apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
             }
@@ -1190,15 +1875,21 @@ fn run_ime_worker_loop(
                         .learning_store
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    ime.process_mouse_commit(
+                    let mut predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let actions = ime.process_mouse_commit(
                         &mut phonetic,
                         &mut layout,
                         &learning,
                         &status,
                         &config,
-                    )
+                        &mut predictor,
+                    );
+                    sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                    actions
                 };
-                filter.set_composing(false, false);
                 apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
             }
             WorkerMessage::Hook(HookInputEvent::FocusChanged { hwnd }) => {
@@ -1221,15 +1912,21 @@ fn run_ime_worker_loop(
                         .learning_store
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    ime.process_focus_changed(
+                    let mut predictor = state
+                        .predictor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let actions = ime.process_focus_changed(
                         &mut phonetic,
                         &mut layout,
                         &learning,
                         &status,
                         &config,
-                    )
+                        &mut predictor,
+                    );
+                    sync_hook_filter_state(&filter, &ime, &phonetic, &layout, &status);
+                    actions
                 };
-                filter.set_composing(false, false);
                 active_fg_hwnd = refresh_foreground_env(&app_handle, &state, hwnd);
                 apply_actions(&app_handle, &state, candidate_hwnd, active_fg_hwnd, actions);
             }
@@ -1277,15 +1974,21 @@ fn handle_hotkey_action(
                     .learning_store
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                ime.process_commit_candidate(
+                let mut predictor = state
+                    .predictor
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let actions = ime.process_mouse_commit(
                     &mut phonetic,
                     &mut layout,
                     &learning,
                     &status,
                     &config,
-                )
+                    &mut predictor,
+                );
+                sync_hook_filter_state(filter, &ime, &phonetic, &layout, &status);
+                actions
             };
-            filter.set_composing(false, false);
             apply_actions(
                 app_handle,
                 state,
@@ -1319,15 +2022,21 @@ fn handle_hotkey_action(
                     .learning_store
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                ime.process_commit_candidate(
+                let mut predictor = state
+                    .predictor
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let actions = ime.process_commit_candidate(
                     &mut phonetic,
                     &mut layout,
                     &learning,
                     &status,
                     &config,
-                )
+                    &mut predictor,
+                );
+                sync_hook_filter_state(filter, &ime, &phonetic, &layout, &status);
+                actions
             };
-            filter.set_composing(false, false);
             apply_actions(
                 app_handle,
                 state,
