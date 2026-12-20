@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arun_core::{VoiceConfig, VoiceState};
 
 use crate::error::VoiceError;
-use crate::provider::{SttProvider, SttProviderInfo};
+use crate::provider::{SttProvider, SttProviderDetails, SttProviderInfo};
 
 /// Coordinates voice capture configuration, STT provider selection, and [`VoiceState`] transitions.
 pub struct VoiceController {
@@ -51,6 +51,24 @@ impl VoiceController {
     /// Returns metadata for all registered STT providers.
     pub fn providers(&self) -> Vec<&SttProviderInfo> {
         self.providers.values().map(|p| p.info()).collect()
+    }
+
+    /// Returns metadata, availability, and extended details for all registered STT providers.
+    pub fn provider_summaries(&self) -> Vec<(&SttProviderInfo, bool, SttProviderDetails)> {
+        self.providers
+            .values()
+            .map(|p| (p.info(), p.is_available(), p.details()))
+            .collect()
+    }
+
+    /// Returns the registered provider matching `id`, if any.
+    pub fn provider(&self, id: &str) -> Option<Arc<dyn SttProvider>> {
+        self.providers.get(id).cloned()
+    }
+
+    /// Returns the currently configured active provider, if registered.
+    pub fn active_provider(&self) -> Option<Arc<dyn SttProvider>> {
+        self.providers.get(&self.config.provider).cloned()
     }
 
     /// Returns metadata for the configured active provider, if registered.
@@ -136,6 +154,11 @@ impl VoiceController {
             self.state = VoiceState::Idle;
             tracing::debug!("voice controller reset to idle");
         }
+    }
+
+    /// Updates the tracked [`VoiceState`] (e.g., when transitioning to `Processing` or `Error`).
+    pub fn set_state(&mut self, next: VoiceState) {
+        self.state = next;
     }
 }
 
