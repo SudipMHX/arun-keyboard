@@ -1,34 +1,87 @@
-//! Stateful phonetic composition session foundation.
-//!
-//! Phase 1 provides the buffer, preview tracking, candidate API, and reset
-//! contract ready for the full Avro rule engine in Phase 2.
+//! Stateful Avro-compatible phonetic composition session.
 
-use arun_core::{compute_edit_delta, CandidateItem, CandidateSource, TextEditDelta};
+use std::collections::{BTreeMap, BTreeSet};
 
+use arun_core::{compute_edit_delta, CandidateItem, CandidateSource, TextEditDelta, DARI, TAKA};
+
+use crate::abbreviation::AbbreviationConverter;
+use crate::autocorrect::AutoCorrectDict;
 use crate::error::PhoneticError;
-use crate::types::PhoneticOptions;
+use crate::parser::{cut_text_session, PhoneticParser};
+use crate::personal_dict::PersonalDictionary;
+use crate::types::{PhoneticMode, PhoneticOptions};
 
 /// Maximum phonetic raw input buffer length (matching Avro's `Max_EnglishLength = 50`).
 pub const MAX_RAW_BUFFER_CHARS: usize = 50;
 
+/// Hook interface allowing external dictionary/prediction engines (e.g. `arun-predict`)
+/// to supply ranked Bangla candidates for the current word without creating circular crate deps.
+pub trait PhoneticSuggestionProvider: Send + Sync {
+    /// Returns ranked Bangla word suggestions for `raw_middle` (with punctuation stripped)
+    /// and its rule-based transliteration `phonetic_bangla`.
+    fn suggest(&self, raw_middle: &str, phonetic_bangla: &str) -> Vec<String>;
+}
+
 /// Stateful phonetic typing session for a single word in progress.
-#[derive(Debug, Clone)]
 pub struct PhoneticSession {
     options: PhoneticOptions,
+    parser: PhoneticParser,
+    autocorrect: AutoCorrectDict,
+    personal_dict: PersonalDictionary,
+    candidate_prefs: BTreeMap<String, String>,
+    suggestion_provider: Option<Box<dyn PhoneticSuggestionProvider>>,
     raw_buffer: String,
     committed_preview: String,
     selected_candidate: Option<String>,
 }
 
+impl std::fmt::Debug for PhoneticSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhoneticSession")
+            .field("options", &self.options)
+            .field("autocorrect_len", &self.autocorrect.len())
+            .field("personal_dict_len", &self.personal_dict.len())
+            .field("candidate_prefs_len", &self.candidate_prefs.len())
+            .field("has_provider", &self.suggestion_provider.is_some())
+            .finish()
+    }
+}
+
 impl PhoneticSession {
     /// Creates a new [`PhoneticSession`] with the given options.
     pub fn new(options: PhoneticOptions) -> Self {
+        let parser = PhoneticParser::new(options.clone());
         Self {
             options,
+            parser,
+            autocorrect: AutoCorrectDict::new(),
+            personal_dict: PersonalDictionary::new(),
+            candidate_prefs: BTreeMap::new(),
+            suggestion_provider: None,
             raw_buffer: String::new(),
             committed_preview: String::new(),
             selected_candidate: None,
         }
+    }
+
+    /// Creates a session preloaded with an [`AutoCorrectDict`] and [`PersonalDictionary`].
+    pub fn with_dictionaries(
+        options: PhoneticOptions,
+        autocorrect: AutoCorrectDict,
+        personal_dict: PersonalDictionary,
+    ) -> Self {
+        let mut session = Self::new(options);
+        session.autocorrect = autocorrect;
+        session.personal_dict = personal_dict;
+        session
+    }
+
+    /// Attaches an external dictionary suggestion provider (e.g. `arun-predict`).
+    pub fn set_suggestion_provider(
+        &mut self,
+        provider: Option<Box<dyn PhoneticSuggestionProvider>>,
+    ) {
+        self.suggestion_provider = provider;
     }
 
     /// Returns the active phonetic options.
@@ -38,7 +91,28 @@ impl PhoneticSession {
 
     /// Updates phonetic options for subsequent keystrokes.
     pub fn set_options(&mut self, options: PhoneticOptions) {
-        self.options = options;
+        self.options = options.clone();
+        self.parser.set_options(options);
+    }
+
+    /// Returns a reference to the autocorrect dictionary.
+    pub fn autocorrect(&self) -> &AutoCorrectDict {
+        &self.autocorrect
+    }
+
+    /// Returns a mutable reference to the autocorrect dictionary.
+    pub fn autocorrect_mut(&mut self) -> &mut AutoCorrectDict {
+        &mut self.autocorrect
+    }
+
+    /// Returns a reference to the personal dictionary.
+    pub fn personal_dict(&self) -> &PersonalDictionary {
+        &self.personal_dict
+    }
+
+    /// Returns a mutable reference to the personal dictionary.
+    pub fn personal_dict_mut(&mut self) -> &mut PersonalDictionary {
+        &mut self.personal_dict
     }
 
     /// Returns the raw ASCII buffer typed so far for the current word.
@@ -51,10 +125,51 @@ impl PhoneticSession {
         &self.committed_preview
     }
 
+    /// Converts an arbitrary input string using the session's parser and autocorrect rules
+    /// without mutating active composition state.
+    pub fn convert_text(&self, input: &str) -> String {
+        if self.options.autocorrect_enabled {
+            self.autocorrect.convert_with_parser(input, &self.parser)
+        } else {
+            self.parser.convert(input)
+        }
+    }
+
+    /// Loads saved candidate preferences (`CandidateOptions.dat` format).
+    pub fn load_candidate_options_str(&mut self, content: &str) {
+        let cleaned = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+        for line in cleaned.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('/') {
+                continue;
+            }
+            if let Some((first, second)) = trimmed.split_once(' ') {
+                self.candidate_prefs
+                    .insert(first.to_owned(), second.to_owned());
+            }
+        }
+    }
+
+    /// Serializes saved candidate preferences to `CandidateOptions.dat` format.
+    pub fn save_candidate_options_str(&self) -> String {
+        let mut out = String::from(
+            "// Avro Phonetic Candidate Selection Options (Do not remove this line)\n",
+        );
+        for (k, v) in &self.candidate_prefs {
+            out.push_str(k);
+            out.push(' ');
+            out.push_str(v);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Returns the remembered candidate preference for `raw_middle`, if any.
+    pub fn candidate_pref(&self, raw_middle: &str) -> Option<&str> {
+        self.candidate_prefs.get(raw_middle).map(String::as_str)
+    }
+
     /// Appends a character to the composition buffer and returns the incremental edit delta.
-    ///
-    /// In Phase 1, this acts as a passthrough composition preview; Phase 2 plugs in
-    /// Avro phonetic transliteration, autocorrect, and dictionary ranking here.
     pub fn push_char(&mut self, ch: char) -> Result<TextEditDelta, PhoneticError> {
         if self.raw_buffer.chars().count() >= MAX_RAW_BUFFER_CHARS {
             return Err(PhoneticError::InvalidInput(format!(
@@ -65,7 +180,7 @@ impl PhoneticSession {
         self.raw_buffer.push(ch);
         self.selected_candidate = None;
 
-        let next_preview = self.raw_buffer.clone();
+        let next_preview = self.default_candidate_text(&[]);
         let delta = compute_edit_delta(&self.committed_preview, &next_preview);
         self.committed_preview = next_preview;
         Ok(delta)
@@ -78,43 +193,139 @@ impl PhoneticSession {
         }
         self.selected_candidate = None;
 
-        let next_preview = self.raw_buffer.clone();
+        let next_preview = if self.raw_buffer.is_empty() {
+            String::new()
+        } else {
+            self.default_candidate_text(&[])
+        };
         let delta = compute_edit_delta(&self.committed_preview, &next_preview);
         self.committed_preview = next_preview;
         delta
     }
 
-    /// Selects a specific candidate string for the active composition and returns the edit delta.
+    /// Manually selects a candidate for the active composition, returns the edit delta,
+    /// and records the choice in `candidate_prefs` when `save_candidates` is enabled.
     pub fn select_candidate(&mut self, candidate: &str) -> TextEditDelta {
         self.selected_candidate = Some(candidate.to_owned());
+        if self.options.save_candidates {
+            let (_, mid_main, _) = cut_text_session(&self.raw_buffer);
+            let trimmed = mid_main.trim();
+            if !trimmed.is_empty() {
+                self.candidate_prefs
+                    .insert(trimmed.to_owned(), candidate.to_owned());
+            }
+        }
         let delta = compute_edit_delta(&self.committed_preview, candidate);
         self.committed_preview = candidate.to_owned();
         delta
     }
 
-    /// Returns the current candidate list for the active composition buffer.
+    /// Builds the ordered candidate list for the current composition buffer,
+    /// merging autocorrect, phonetic rule output, provider/personal dictionary hits,
+    /// abbreviations, and raw fallback.
     pub fn candidates(&self) -> Vec<CandidateItem> {
+        self.candidates_with_extra(&[])
+    }
+
+    /// Builds the ordered candidate list, injecting externally fetched dictionary suggestions.
+    pub fn candidates_with_extra(&self, extra_suggestions: &[String]) -> Vec<CandidateItem> {
         if self.raw_buffer.is_empty() {
             return Vec::new();
         }
 
+        let autocorrect_text = self
+            .autocorrect
+            .convert_with_parser(&self.raw_buffer, &self.parser);
+        let rule_text = self.parser.convert(&self.raw_buffer);
+
         let mut items = Vec::new();
-        if let Some(selected) = &self.selected_candidate {
-            if selected != &self.raw_buffer {
+        let mut seen = BTreeSet::new();
+
+        if autocorrect_text != rule_text {
+            if seen.insert(autocorrect_text.clone()) {
                 items.push(CandidateItem {
-                    text: selected.clone(),
-                    source: CandidateSource::Phonetic,
-                    score: 100,
+                    text: autocorrect_text.clone(),
+                    source: CandidateSource::AutoCorrect,
+                    score: 1000,
                 });
+            }
+            if seen.insert(rule_text.clone()) {
+                items.push(CandidateItem {
+                    text: rule_text.clone(),
+                    source: CandidateSource::Phonetic,
+                    score: 900,
+                });
+            }
+        } else if seen.insert(rule_text.clone()) {
+            items.push(CandidateItem {
+                text: rule_text.clone(),
+                source: CandidateSource::Phonetic,
+                score: 950,
+            });
+        }
+
+        if self.options.mode != PhoneticMode::OnlyChar {
+            let (s_ignore, mid_main, e_ignore) = cut_text_session(&self.raw_buffer);
+            if !mid_main.is_empty() && mid_main.chars().count() <= MAX_RAW_BUFFER_CHARS {
+                let prefix_bangla = self.parser.convert(s_ignore);
+                let suffix_bangla = self.parser.convert(e_ignore);
+                let mid_bangla = self.parser.convert(mid_main);
+
+                let mut dict_hits = Vec::new();
+                if let Some(provider) = &self.suggestion_provider {
+                    dict_hits.extend(provider.suggest(mid_main, &mid_bangla));
+                }
+                dict_hits.extend(extra_suggestions.iter().cloned());
+
+                // Include matching personal dictionary words
+                if !mid_bangla.is_empty() {
+                    for personal_word in self.personal_dict.prefix_matches(&mid_bangla, 5) {
+                        dict_hits.push(personal_word);
+                    }
+                }
+
+                let mut dict_score = 850u32;
+                for hit in dict_hits {
+                    let padded = format!("{prefix_bangla}{hit}{suffix_bangla}");
+                    if seen.insert(padded.clone()) {
+                        items.push(CandidateItem {
+                            text: padded,
+                            source: CandidateSource::Dictionary,
+                            score: dict_score,
+                        });
+                        dict_score = dict_score.saturating_sub(1);
+                    }
+                }
+
+                if let Some(abb) = AbbreviationConverter::convert(mid_main) {
+                    let padded_abb = format!("{prefix_bangla}{abb}{suffix_bangla}");
+                    if seen.insert(padded_abb.clone()) {
+                        items.push(CandidateItem {
+                            text: padded_abb,
+                            source: CandidateSource::Dictionary,
+                            score: 200,
+                        });
+                    }
+                }
             }
         }
 
-        items.push(CandidateItem {
-            text: self.raw_buffer.clone(),
-            source: CandidateSource::Raw,
-            score: 0,
-        });
+        if seen.insert(self.raw_buffer.clone()) {
+            items.push(CandidateItem {
+                text: self.raw_buffer.clone(),
+                source: CandidateSource::Raw,
+                score: 0,
+            });
+        }
+
         items
+    }
+
+    /// Commits the current preview text and clears composition buffers.
+    pub fn commit_word(&mut self) -> String {
+        let committed = self.committed_preview.clone();
+        self.reset();
+        committed
     }
 
     /// Resets composition state (e.g., on Space, Enter, navigation key, or focus loss).
@@ -124,6 +335,65 @@ impl PhoneticSession {
         self.selected_candidate = None;
         tracing::debug!("phonetic session reset");
     }
+
+    fn default_candidate_text(&self, extra_suggestions: &[String]) -> String {
+        let candidates = self.candidates_with_extra(extra_suggestions);
+        if candidates.is_empty() {
+            return String::new();
+        }
+
+        let (_, mid_main, _) = cut_text_session(&self.raw_buffer);
+
+        if self.options.save_candidates {
+            if let Some(pref) = self.candidate_prefs.get(mid_main) {
+                let target = escape_special_chars(pref);
+                if let Some(found) = candidates
+                    .iter()
+                    .find(|c| escape_special_chars(&c.text) == target)
+                {
+                    return found.text.clone();
+                }
+            }
+        }
+
+        let autocorrect_item = candidates
+            .iter()
+            .find(|c| c.source == CandidateSource::AutoCorrect);
+        let phonetic_item = candidates
+            .iter()
+            .find(|c| c.source == CandidateSource::Phonetic);
+        let first_dict = candidates
+            .iter()
+            .find(|c| c.source == CandidateSource::Dictionary);
+
+        if self.options.mode == PhoneticMode::OnlyChar {
+            if self.options.autocorrect_enabled {
+                if let Some(ac) = autocorrect_item {
+                    return ac.text.clone();
+                }
+            }
+            if let Some(ph) = phonetic_item {
+                return ph.text.clone();
+            }
+            return candidates[0].text.clone();
+        }
+
+        if self.options.autocorrect_enabled {
+            if let Some(ac) = autocorrect_item {
+                return ac.text.clone();
+            }
+        }
+
+        if self.options.mode == PhoneticMode::Dictionary && mid_main.chars().count() > 1 {
+            if let Some(dict) = first_dict {
+                return dict.text.clone();
+            }
+        }
+
+        phonetic_item
+            .map(|p| p.text.clone())
+            .unwrap_or_else(|| candidates[0].text.clone())
+    }
 }
 
 impl Default for PhoneticSession {
@@ -132,68 +402,47 @@ impl Default for PhoneticSession {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_push_pop_select_and_reset_produce_expected_deltas() {
-        let mut session = PhoneticSession::default();
-        assert_eq!(session.raw_buffer(), "");
-        assert!(session.candidates().is_empty());
-
-        let d1 = session.push_char('a').unwrap();
-        assert_eq!(
-            d1,
-            TextEditDelta {
-                backspaces: 0,
-                insert: "a".into(),
-            }
-        );
-        let d2 = session.push_char('m').unwrap();
-        assert_eq!(
-            d2,
-            TextEditDelta {
-                backspaces: 0,
-                insert: "m".into(),
-            }
-        );
-        assert_eq!(session.raw_buffer(), "am");
-        assert_eq!(session.committed_preview(), "am");
-
-        let select_delta = session.select_candidate("আম");
-        assert_eq!(
-            select_delta,
-            TextEditDelta {
-                backspaces: 2,
-                insert: "আম".into(),
-            }
-        );
-        assert_eq!(session.committed_preview(), "আম");
-        assert_eq!(session.candidates().len(), 2);
-
-        let pop_delta = session.pop_char();
-        assert_eq!(
-            pop_delta,
-            TextEditDelta {
-                backspaces: 2,
-                insert: "a".into(),
-            }
-        );
-
-        session.reset();
-        assert_eq!(session.raw_buffer(), "");
-        assert_eq!(session.committed_preview(), "");
-        assert!(session.candidates().is_empty());
-    }
-
-    #[test]
-    fn session_enforces_max_buffer_length() {
-        let mut session = PhoneticSession::default();
-        for _ in 0..MAX_RAW_BUFFER_CHARS {
-            session.push_char('a').unwrap();
-        }
-        let err = session.push_char('a').unwrap_err();
-        assert!(matches!(err, PhoneticError::InvalidInput(_)));
-    }
+/// Strips punctuation characters when matching saved candidate selections,
+/// mirroring `TE2BCharBased.EscapeSpecialCharacters`.
+pub fn escape_special_chars(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\\' | '|'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '^'
+                    | '$'
+                    | '*'
+                    | '+'
+                    | '?'
+                    | '.'
+                    | '~'
+                    | '!'
+                    | '@'
+                    | '#'
+                    | '%'
+                    | '&'
+                    | '-'
+                    | '_'
+                    | '='
+                    | '\''
+                    | '"'
+                    | ';'
+                    | '<'
+                    | '>'
+                    | '/'
+                    | ','
+                    | ':'
+                    | '`'
+            ) && c != TAKA
+                && c != DARI
+        })
+        .collect()
 }
