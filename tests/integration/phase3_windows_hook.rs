@@ -19,7 +19,7 @@ use arun_hook::{
 };
 use arun_layouts::{load_builtin, BuiltInLayout, LayoutEngine, LayoutStyle};
 use arun_phonetic::{AutoCorrectDict, PhoneticOptions, PhoneticSession};
-use arun_predict::{LearningStore, PhoneticSearchEngine, WordDictionary};
+use arun_predict::{LearningStore, NextWordPredictor, PhoneticSearchEngine, WordDictionary};
 
 fn assets_dict_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -79,6 +79,7 @@ struct PipelineHarness {
     phonetic: PhoneticSession,
     layout: LayoutEngine,
     learning: LearningStore,
+    predictor: NextWordPredictor,
     status: TypingStatus,
     config: ArunConfig,
     screen_utf16: Vec<u16>,
@@ -89,14 +90,17 @@ impl PipelineHarness {
         phonetic: PhoneticSession,
         layout: LayoutEngine,
         status: TypingStatus,
-        config: ArunConfig,
+        mut config: ArunConfig,
     ) -> Self {
+        // Phase 3 composition harness tests composition/preview isolation without Phase 4 prediction popup.
+        config.prediction.enabled = false;
         Self {
             filter: HookFilterState::new(true, true, true),
             ime: ImeCompositionState::default(),
             phonetic,
             layout,
             learning: LearningStore::open_in_memory().expect("open learning store"),
+            predictor: NextWordPredictor::new(),
             status,
             config,
             screen_utf16: Vec::new(),
@@ -122,6 +126,7 @@ impl PipelineHarness {
             &self.learning,
             &self.status,
             &self.config,
+            &mut self.predictor,
         );
         let composing =
             self.ime
@@ -299,6 +304,7 @@ fn phonetic_classic_preview_pipeline_handles_candidates_space_enter_backspace_es
         &h.learning,
         &h.status,
         &h.config,
+        &mut h.predictor,
     );
     h.filter.set_composing(false, false);
     assert!(matches!(

@@ -17,7 +17,10 @@ use arun_desktop_lib::state::TypingStatus;
 use arun_hook::{build_delta_plan, HookFilterState, HotkeyBinding, HotkeySet, KeyEvent};
 use arun_layouts::{load_builtin, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle, Modifiers};
 use arun_phonetic::{AutoCorrectDict, PhoneticOptions, PhoneticParser, PhoneticSession};
-use arun_predict::{LearningStore, PhoneticSearchEngine, SpellChecker, WordDictionary};
+use arun_predict::{
+    LearningStore, NextWordPredictor, PhoneticSearchEngine, PredictionContext, PrivacyGuard,
+    SpellChecker, WordDictionary,
+};
 
 const BUDGET_US: f64 = 5_000.0; // < 5 ms keystroke / candidate budget
 
@@ -289,6 +292,7 @@ fn main() {
 
     let config = ArunConfig::default();
     let learning = LearningStore::open_in_memory().expect("open learning store");
+    let mut predictor_rule = NextWordPredictor::new();
     let probhat_def = load_builtin(BuiltInLayout::Probhat).expect("load probhat");
     let mut fixed_layout = LayoutEngine::new(probhat_def.clone(), LayoutStyle::Modern);
 
@@ -318,6 +322,7 @@ fn main() {
                 &learning,
                 &phonetic_status,
                 &config,
+                &mut predictor_rule,
             );
             for act in &actions {
                 if let ImeOutputAction::ApplyDelta(d) = act {
@@ -343,7 +348,8 @@ fn main() {
     );
     phonetic_db.set_suggestion_provider(Some(Box::new(search_engine)));
     let mut ime_db = ImeCompositionState::default();
-    let mut db_layout = LayoutEngine::new(probhat_def, LayoutStyle::Modern);
+    let mut db_layout = LayoutEngine::new(probhat_def.clone(), LayoutStyle::Modern);
+    let mut predictor_db = NextWordPredictor::new();
 
     let bangla_vks = [0x42u32, 0x41, 0x4E, 0x47, 0x4C, 0x41, 0x20]; // "bangla "
     let ime_db_stats = bench(5, 30, || {
@@ -361,6 +367,7 @@ fn main() {
                 &learning,
                 &phonetic_status,
                 &config,
+                &mut predictor_db,
             );
             for act in &actions {
                 if let ImeOutputAction::ApplyDelta(d) = act {
@@ -392,6 +399,7 @@ fn main() {
                 &learning,
                 &phonetic_status,
                 &config,
+                &mut predictor_db,
             );
             for act in &actions {
                 if let ImeOutputAction::ApplyDelta(d) = act {
@@ -425,6 +433,7 @@ fn main() {
                 &learning,
                 &phonetic_status,
                 &config,
+                &mut predictor_db,
             );
         }
         let ev_i = KeyEvent {
@@ -441,6 +450,7 @@ fn main() {
             &learning,
             &phonetic_status,
             &config,
+            &mut predictor_db,
         );
         for act in &actions {
             if let ImeOutputAction::ApplyDelta(d) = act {
@@ -459,6 +469,230 @@ fn main() {
     print_row(
         "IME single-keystroke (DB.db3 'am'+'i')",
         &ime_single_db_stats,
+        true,
+    );
+
+    // 8. Phase 4 Next-Word Predictor, SQLite LearningStore & Memory Budget
+    println!("\n=== Phase 4 Next-Word Prediction & Memory Budget ===");
+    let predictor_init_stats = bench(2, 20, || {
+        let p = NextWordPredictor::new();
+        black_box(p.memory_usage_bytes().total_bytes);
+    });
+    print_row(
+        "NextWordPredictor::new (cold init)",
+        &predictor_init_stats,
+        false,
+    );
+
+    let mut predictor = NextWordPredictor::new();
+    let mem_stats = predictor.memory_usage_bytes();
+    println!(
+        "PredictorMemoryStats: trie_bytes={} bigram_bytes={} trigram_bytes={} total_bytes={} ({:.2} KiB / budget < 2048 KiB)",
+        mem_stats.trie_bytes,
+        mem_stats.bigram_bytes,
+        mem_stats.trigram_bytes,
+        mem_stats.total_bytes,
+        mem_stats.total_bytes as f64 / 1024.0
+    );
+    assert!(
+        mem_stats.total_bytes < 2 * 1024 * 1024,
+        "PredictorMemoryStats exceeded 2 MiB budget: {}",
+        mem_stats.total_bytes
+    );
+
+    let guard = PrivacyGuard::default();
+    let trigram_ctx = PredictionContext {
+        prev2: Some("আমার"),
+        prev1: Some("সোনার"),
+        prefix: "",
+    };
+    let bigram_ctx = PredictionContext {
+        prev2: None,
+        prev1: Some("আমি"),
+        prefix: "",
+    };
+    let prefix_ctx = PredictionContext {
+        prev2: Some("আমার"),
+        prev1: Some("সোনার"),
+        prefix: "বাং",
+    };
+
+    let trigram_inmem_stats = bench(200, 2000, || {
+        let res = predictor.predict(black_box(&trigram_ctx), None, &guard, false, None, 5);
+        black_box(res.len());
+    });
+    print_row(
+        "predict (trigram hit, in-memory)",
+        &trigram_inmem_stats,
+        true,
+    );
+
+    let bigram_inmem_stats = bench(200, 2000, || {
+        let res = predictor.predict(black_box(&bigram_ctx), None, &guard, false, None, 5);
+        black_box(res.len());
+    });
+    print_row("predict (bigram hit, in-memory)", &bigram_inmem_stats, true);
+
+    let prefix_inmem_stats = bench(200, 2000, || {
+        let res = predictor.predict(black_box(&prefix_ctx), None, &guard, false, None, 5);
+        black_box(res.len());
+    });
+    print_row(
+        "predict (prefix RadixTrie, in-memory)",
+        &prefix_inmem_stats,
+        true,
+    );
+
+    let pred_store = LearningStore::open_in_memory().expect("open phase4 bench store");
+    for ts in 1..=20 {
+        let _ = predictor.record_committed_sequence(
+            &pred_store,
+            &guard,
+            false,
+            Some("notepad.exe"),
+            Some("আমার"),
+            Some("সোনার"),
+            "বাংলা",
+            ts,
+        );
+        let _ = predictor.record_committed_sequence(
+            &pred_store,
+            &guard,
+            false,
+            Some("notepad.exe"),
+            Some("আমি"),
+            Some("বাংলা"),
+            "ভালোবাসি",
+            ts + 100,
+        );
+    }
+
+    let trigram_sqlite_stats = bench(100, 1000, || {
+        let res = predictor.predict(
+            black_box(&trigram_ctx),
+            Some(&pred_store),
+            &guard,
+            false,
+            Some("notepad.exe"),
+            5,
+        );
+        black_box(res.len());
+    });
+    print_row(
+        "predict (trigram + SQLite store)",
+        &trigram_sqlite_stats,
+        true,
+    );
+
+    let bigram_sqlite_stats = bench(100, 1000, || {
+        let res = predictor.predict(
+            black_box(&bigram_ctx),
+            Some(&pred_store),
+            &guard,
+            false,
+            Some("notepad.exe"),
+            5,
+        );
+        black_box(res.len());
+    });
+    print_row(
+        "predict (bigram + SQLite store)",
+        &bigram_sqlite_stats,
+        true,
+    );
+
+    let prefix_sqlite_stats = bench(100, 1000, || {
+        let res = predictor.predict(
+            black_box(&prefix_ctx),
+            Some(&pred_store),
+            &guard,
+            false,
+            Some("notepad.exe"),
+            5,
+        );
+        black_box(res.len());
+    });
+    print_row(
+        "predict (prefix + SQLite store)",
+        &prefix_sqlite_stats,
+        true,
+    );
+
+    let mut seq_ts = 1000i64;
+    let record_seq_stats = bench(50, 500, || {
+        seq_ts += 1;
+        let ok = predictor
+            .record_committed_sequence(
+                &pred_store,
+                &guard,
+                false,
+                Some("notepad.exe"),
+                Some("আমরা"),
+                Some("সবাই"),
+                "একসাথে",
+                seq_ts,
+            )
+            .expect("record_committed_sequence");
+        black_box(ok);
+    });
+    print_row(
+        "record_committed_sequence (SQLite+Trie)",
+        &record_seq_stats,
+        true,
+    );
+
+    // Measure ImeCompositionState post-commit prediction refresh latency (Space commit after "amar")
+    let mut ime_pred = ImeCompositionState::default();
+    let mut phonetic_pred = PhoneticSession::new(PhoneticOptions::default());
+    let mut layout_pred = LayoutEngine::new(probhat_def, LayoutStyle::Modern);
+    let mut post_commit_samples = Vec::with_capacity(200);
+    for iter in 0..220 {
+        for &vk in &[0x41u32, 0x4D, 0x41, 0x52] {
+            let ev = KeyEvent {
+                vk_code: vk,
+                key_down: true,
+                ..KeyEvent::default()
+            };
+            let _ = ime_pred.process_key(
+                &ev,
+                &mut phonetic_pred,
+                &mut layout_pred,
+                &pred_store,
+                &phonetic_status,
+                &config,
+                &mut predictor,
+            );
+        }
+        let ev_space = KeyEvent {
+            vk_code: 0x20,
+            key_down: true,
+            ..KeyEvent::default()
+        };
+        let start = Instant::now();
+        let actions = ime_pred.process_key(
+            &ev_space,
+            &mut phonetic_pred,
+            &mut layout_pred,
+            &pred_store,
+            &phonetic_status,
+            &config,
+            &mut predictor,
+        );
+        black_box(actions.len());
+        let elapsed = start.elapsed();
+        if iter >= 20 {
+            post_commit_samples.push(elapsed);
+        }
+        let _ = ime_pred.process_dismiss_candidate(
+            &mut phonetic_pred,
+            &mut layout_pred,
+            &phonetic_status,
+        );
+    }
+    let post_commit_stats = summarize(post_commit_samples);
+    print_row(
+        "IME post-commit prediction refresh (Space)",
+        &post_commit_stats,
         true,
     );
 }
