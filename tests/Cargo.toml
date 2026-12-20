@@ -24,3 +24,11 @@ path = "integration/foundation_pipeline.rs"
 [[test]]
 name = "security_privacy"
 path = "regression/security_privacy.rs"
+
+[[test]]
+name = "phase2_bangla_core"
+path = "integration/phase2_bangla_core.rs"
+
+[[test]]
+name = "phase2_security_edge"
+path = "regression/phase2_security_edge.rs"
