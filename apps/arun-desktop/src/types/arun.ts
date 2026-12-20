@@ -1,0 +1,218 @@
+export type TypingLanguage = "Bangla" | "English";
+
+export type InputMethodMode =
+  | "Phonetic"
+  | {
+      FixedLayout: {
+        id: string;
+      };
+    };
+
+export type TypingPreviewMode = "ClassicPreview" | "LiveInline";
+
+export type OutputEncoding = "Unicode" | "BijoyAnsi";
+
+export type VoiceState = "Idle" | "Listening" | "Processing" | "Error";
+
+export type WindowKind =
+  | "Main"
+  | "TopBar"
+  | "Candidate"
+  | "Voice"
+  | "OnScreenKeyboard";
+
+export interface AppInfo {
+  name: string;
+  bangla_name: string;
+  version: string;
+  platform: string;
+  hook_ready: boolean;
+  voice_ready: boolean;
+}
+
+export interface TypingStatus {
+  language: TypingLanguage;
+  input_mode: InputMethodMode;
+  preview_mode: TypingPreviewMode;
+  output_encoding: OutputEncoding;
+  voice_state: VoiceState;
+}
+
+export interface GeneralConfig {
+  start_with_windows: boolean;
+  default_ui_mode: string;
+  check_updates: boolean;
+}
+
+export interface PhoneticConfig {
+  show_preview_window: boolean;
+  mode: string;
+  tab_browsing: boolean;
+  save_candidates: boolean;
+  autocorrect_enabled: boolean;
+  enable_jo_nukta: boolean;
+  pipe_to_dot: boolean;
+  smart_quotes: boolean;
+}
+
+export interface LayoutsConfig {
+  active_layout_id: string;
+  full_old_style: boolean;
+  old_style_reph: boolean;
+  vowel_formatting: boolean;
+  fix_chandrabindu: boolean;
+  numpad_bangla: boolean;
+}
+
+export interface PredictionConfig {
+  enabled: boolean;
+  max_suggestions: number;
+  learn_locally: boolean;
+  learning_paused: boolean;
+  excluded_apps: string[];
+}
+
+export interface VoiceConfig {
+  enabled: boolean;
+  provider: string;
+  language: string;
+  push_to_talk: boolean;
+  spoken_punctuation: boolean;
+}
+
+export interface WindowAppearanceOverride {
+  transparency?: number | null;
+  blur_enabled?: boolean | null;
+  border_radius?: number | null;
+  shadow_intensity?: number | null;
+}
+
+export type ColorMode = "system" | "light" | "dark";
+
+export interface AppearanceConfig {
+  active_theme: string;
+  color_mode: ColorMode;
+  accent_color: string;
+  transparency: number;
+  blur_enabled: boolean;
+  border_radius: number;
+  shadow_intensity: number;
+  bangla_font: string;
+  low_performance_mode: boolean;
+  no_transparency_mode: boolean;
+  reduced_motion: boolean;
+  window_overrides: Partial<Record<WindowKind, WindowAppearanceOverride>>;
+}
+
+export interface ShortcutsConfig {
+  toggle_language: string;
+  toggle_output_encoding: string;
+  voice_typing: string;
+  on_screen_keyboard: string;
+}
+
+export interface ArunConfig {
+  general: GeneralConfig;
+  phonetic: PhoneticConfig;
+  layouts: LayoutsConfig;
+  prediction: PredictionConfig;
+  voice: VoiceConfig;
+  appearance: AppearanceConfig;
+  shortcuts: ShortcutsConfig;
+}
+
+export type StudioSectionId =
+  | "dashboard"
+  | "general"
+  | "phonetic"
+  | "layouts"
+  | "prediction"
+  | "voice"
+  | "appearance"
+  | "shortcuts"
+  | "dictionary"
+  | "tools"
+  | "about";
+
+export function formatInputModeLabel(mode: InputMethodMode): string {
+  if (mode === "Phonetic") {
+    return "Avro Phonetic";
+  }
+  const id = mode.FixedLayout.id;
+  if (id === "probhat") return "Probhat";
+  if (id === "national") return "National (Jatiya)";
+  return id;
+}
+
+export function inputModeToKey(mode: InputMethodMode): string {
+  return mode === "Phonetic" ? "avrophonetic" : mode.FixedLayout.id;
+}
+
+export function keyToInputMode(key: string): InputMethodMode {
+  if (key === "avrophonetic" || key === "Phonetic") {
+    return "Phonetic";
+  }
+  return { FixedLayout: { id: key } };
+}
+
+export function createDefaultConfig(): ArunConfig {
+  return {
+    general: {
+      start_with_windows: false,
+      default_ui_mode: "top-bar",
+      check_updates: true,
+    },
+    phonetic: {
+      show_preview_window: true,
+      mode: "char-and-dict",
+      tab_browsing: true,
+      save_candidates: true,
+      autocorrect_enabled: true,
+      enable_jo_nukta: false,
+      pipe_to_dot: true,
+      smart_quotes: false,
+    },
+    layouts: {
+      active_layout_id: "avrophonetic",
+      full_old_style: false,
+      old_style_reph: true,
+      vowel_formatting: true,
+      fix_chandrabindu: true,
+      numpad_bangla: true,
+    },
+    prediction: {
+      enabled: true,
+      max_suggestions: 5,
+      learn_locally: true,
+      learning_paused: false,
+      excluded_apps: [],
+    },
+    voice: {
+      enabled: false,
+      provider: "local-whisper",
+      language: "bn-BD",
+      push_to_talk: true,
+      spoken_punctuation: true,
+    },
+    appearance: {
+      active_theme: "liquid-glass",
+      color_mode: "system",
+      accent_color: "#FF6B35",
+      transparency: 220,
+      blur_enabled: true,
+      border_radius: 12,
+      shadow_intensity: 50,
+      bangla_font: "Kalpurush",
+      low_performance_mode: false,
+      no_transparency_mode: false,
+      reduced_motion: false,
+      window_overrides: {},
+    },
+    shortcuts: {
+      toggle_language: "F12",
+      toggle_output_encoding: "Shift+F12",
+      voice_typing: "Ctrl+Shift+V",
+      on_screen_keyboard: "Ctrl+Shift+K",
+    },
+  };
+}

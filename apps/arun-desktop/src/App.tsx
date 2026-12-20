@@ -1,0 +1,375 @@
+import { useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import { QuickSettingsCard } from "./components/QuickSettingsCard";
+import { ReadinessGrid } from "./components/ReadinessGrid";
+import { SidebarNav } from "./components/SidebarNav";
+import { StudioHeader } from "./components/StudioHeader";
+import {
+  getAppInfo,
+  getConfig,
+  getTypingStatus,
+  isTauriRuntime,
+  resetConfig,
+  setInputMode,
+  subscribeConfigUpdated,
+  subscribeTypingStatusChanged,
+  toggleTypingLanguage,
+  updateConfig,
+} from "./lib/tauri";
+import {
+  type AppInfo,
+  type ArunConfig,
+  createDefaultConfig,
+  type InputMethodMode,
+  type StudioSectionId,
+  type TypingStatus,
+} from "./types/arun";
+
+interface FeedbackBanner {
+  kind: "success" | "error";
+  message: string;
+}
+
+const SECTION_DESCRIPTIONS: Record<
+  Exclude<StudioSectionId, "dashboard">,
+  { title: string; summary: string }
+> = {
+  general: {
+    title: "General",
+    summary:
+      "Startup behavior, Windows launch preference, system tray docking, and update checks will be configured here in Phase 6.",
+  },
+  phonetic: {
+    title: "Phonetic Typing",
+    summary:
+      "Full Avro-compatible phonetic preferences, candidate ranking mode, smart quotes, and Jo+Nukta rules will live here in Phase 6.",
+  },
+  layouts: {
+    title: "Keyboard Layouts",
+    summary:
+      "Interactive layout browser, .avrolayout importer, and modern/old-style Kar ordering controls will be wired here in Phase 6.",
+  },
+  prediction: {
+    title: "Next-Word Prediction",
+    summary:
+      "Bigram/trigram prediction tuning, excluded sensitive apps, and SQLite history management will be added in Phase 4 & Phase 6.",
+  },
+  voice: {
+    title: "Voice Typing",
+    summary:
+      "Microphone selection, Bangla/English recognition providers, and push-to-talk controls will be added in Phase 5 & Phase 6.",
+  },
+  appearance: {
+    title: "Appearance Studio",
+    summary:
+      "All 13 design languages, per-window overrides, blur/radius sliders, and theme presets will be unlocked in Phase 6.1.",
+  },
+  shortcuts: {
+    title: "Shortcuts",
+    summary:
+      "Customizable global hotkeys for Bangla/English switching, encoding toggle, voice pill, and on-screen keyboard.",
+  },
+  dictionary: {
+    title: "Dictionary",
+    summary:
+      "Unified AutoCorrect editor, personal dictionary manager, and conflict resolution workspace.",
+  },
+  tools: {
+    title: "Tools",
+    summary:
+      "Integrated Unicode <-> Bijoy converter and Bangla spell checker utilities.",
+  },
+  about: {
+    title: "About ARUN",
+    summary:
+      "Version details, open-source MPL 2.0 attribution, and diagnostic log location.",
+  },
+};
+
+function applyDocumentAppearance(config: ArunConfig): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.theme = config.appearance.active_theme || "liquid-glass";
+  root.dataset.mode = config.appearance.color_mode || "system";
+  root.dataset.lowPerf = String(config.appearance.low_performance_mode);
+  root.dataset.noTransparency = String(config.appearance.no_transparency_mode);
+  root.dataset.reducedMotion = String(config.appearance.reduced_motion);
+}
+
+export function App() {
+  const [activeSection, setActiveSection] =
+    useState<StudioSectionId>("dashboard");
+  const [appInfo, setAppInfo] = useState<AppInfo>({
+    name: "ARUN",
+    bangla_name: "অরুণ",
+    version: "0.1.0",
+    platform: "windows",
+    hook_ready: false,
+    voice_ready: false,
+  });
+  const [config, setConfig] = useState<ArunConfig>(() => createDefaultConfig());
+  const [typingStatus, setTypingStatus] = useState<TypingStatus>({
+    language: "Bangla",
+    input_mode: "Phonetic",
+    preview_mode: "ClassicPreview",
+    output_encoding: "Unicode",
+    voice_state: "Idle",
+  });
+  const [isLoading, setIsLoading] = useState(true);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+
+  const tauriHost = isTauriRuntime();
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    async function bootstrap() {
+      try {
+        const [loadedInfo, loadedConfig, loadedStatus] = await Promise.all([
+          getAppInfo(),
+          getConfig(),
+          getTypingStatus(),
+        ]);
+
+        if (!active) return;
+        setAppInfo(loadedInfo);
+        setConfig(loadedConfig);
+        setTypingStatus(loadedStatus);
+        applyDocumentAppearance(loadedConfig);
+
+        const [unlistenConfig, unlistenStatus] = await Promise.all([
+          subscribeConfigUpdated((nextConfig) => {
+            if (!active) return;
+            setConfig(nextConfig);
+            applyDocumentAppearance(nextConfig);
+          }),
+          subscribeTypingStatusChanged((nextStatus) => {
+            if (!active) return;
+            setTypingStatus(nextStatus);
+          }),
+        ]);
+
+        if (!active) {
+          unlistenConfig();
+          unlistenStatus();
+          return;
+        }
+        unlisteners.push(unlistenConfig, unlistenStatus);
+      } catch (error) {
+        if (!active) return;
+        setFeedback({
+          kind: "error",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Failed to load ARUN state.",
+        });
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void bootstrap();
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, []);
+
+  async function handleToggleLanguage() {
+    setIsUpdating(true);
+    try {
+      const nextStatus = await toggleTypingLanguage();
+      setTypingStatus(nextStatus);
+      setFeedback({
+        kind: "success",
+        message: `Typing language switched to ${nextStatus.language}.`,
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to toggle typing language.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleChangeInputMode(mode: InputMethodMode) {
+    setIsUpdating(true);
+    try {
+      const nextStatus = await setInputMode(mode);
+      setTypingStatus(nextStatus);
+      const refreshedConfig = await getConfig();
+      setConfig(refreshedConfig);
+      setFeedback({
+        kind: "success",
+        message: "Input method updated.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to update input mode.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleUpdateConfig(
+    nextConfig: ArunConfig,
+    actionLabel: string,
+  ) {
+    setIsUpdating(true);
+    try {
+      const saved = await updateConfig(nextConfig);
+      setConfig(saved);
+      applyDocumentAppearance(saved);
+      const nextStatus = await getTypingStatus();
+      setTypingStatus(nextStatus);
+      setFeedback({
+        kind: "success",
+        message: actionLabel,
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to persist configuration.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  async function handleResetConfig() {
+    setIsUpdating(true);
+    try {
+      const defaults = await resetConfig();
+      setConfig(defaults);
+      applyDocumentAppearance(defaults);
+      const nextStatus = await getTypingStatus();
+      setTypingStatus(nextStatus);
+      setFeedback({
+        kind: "success",
+        message: "Settings restored to ARUN defaults.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to reset configuration.",
+      });
+    } finally {
+      setIsUpdating(false);
+    }
+  }
+
+  return (
+    <div className="mx-auto flex h-full max-w-6xl gap-4 p-4">
+      <SidebarNav
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+      />
+
+      <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+        <StudioHeader
+          appInfo={appInfo}
+          typingStatus={typingStatus}
+          isTauriHost={tauriHost}
+          isUpdating={isUpdating || isLoading}
+          onToggleLanguage={() => void handleToggleLanguage()}
+          onChangeInputMode={(mode) => void handleChangeInputMode(mode)}
+        />
+
+        {feedback && (
+          <div
+            role={feedback.kind === "error" ? "alert" : "status"}
+            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+              feedback.kind === "error"
+                ? "border-[var(--arun-status-err)]/30 bg-[var(--arun-status-err-bg)] text-[var(--arun-status-err)]"
+                : "border-[var(--arun-status-ok)]/30 bg-[var(--arun-status-ok-bg)] text-[var(--arun-status-ok)]"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              {feedback.kind === "error" ? (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              )}
+              <span>{feedback.message}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="rounded px-1.5 py-0.5 text-[11px] opacity-80 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--arun-accent)]"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {isLoading ? (
+          <section className="arun-glass flex flex-1 items-center justify-center rounded-2xl p-8 text-sm text-[var(--arun-text-muted)]">
+            Initializing অরুণ : ARUN workspace…
+          </section>
+        ) : activeSection === "dashboard" ? (
+          <>
+            <ReadinessGrid appInfo={appInfo} typingStatus={typingStatus} />
+            <QuickSettingsCard
+              config={config}
+              isSaving={isUpdating}
+              onUpdateConfig={(next, label) =>
+                void handleUpdateConfig(next, label)
+              }
+              onResetConfig={() => void handleResetConfig()}
+            />
+          </>
+        ) : (
+          <section className="arun-glass flex flex-1 flex-col justify-between rounded-2xl p-6">
+            <div>
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--arun-accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--arun-accent)]">
+                <Sparkles className="h-3.5 w-3.5" />
+                Scheduled for Phase 6
+              </div>
+              <h2 className="mt-3 text-lg font-bold text-[var(--arun-text-primary)]">
+                {SECTION_DESCRIPTIONS[activeSection].title}
+              </h2>
+              <p className="mt-1.5 max-w-xl text-sm text-[var(--arun-text-secondary)]">
+                {SECTION_DESCRIPTIONS[activeSection].summary}
+              </p>
+            </div>
+            <div className="mt-6">
+              <button
+                type="button"
+                onClick={() => setActiveSection("dashboard")}
+                className="arun-accent-pill rounded-xl px-4 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--arun-accent)]"
+              >
+                Return to Dashboard
+              </button>
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;

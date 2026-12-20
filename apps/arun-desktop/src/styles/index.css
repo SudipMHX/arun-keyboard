@@ -1,0 +1,57 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    font-family: var(--arun-font-ui);
+    background-color: var(--arun-bg-canvas);
+    background-image: var(--arun-ambient-glow);
+    background-attachment: fixed;
+    color: var(--arun-text-primary);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+.font-bangla {
+  font-family: var(--arun-font-bangla);
+}
+
+.font-mono-code {
+  font-family: var(--arun-font-mono);
+}
+
+.arun-glass {
+  background-color: var(--arun-bg-surface);
+  border: 1px solid var(--arun-border);
+  box-shadow: var(--arun-shadow), inset 0 1px 0 var(--arun-highlight);
+  backdrop-filter: blur(var(--arun-blur));
+  -webkit-backdrop-filter: blur(var(--arun-blur));
+  transition:
+    background-color var(--arun-motion-normal) ease,
+    border-color var(--arun-motion-fast) ease,
+    box-shadow var(--arun-motion-normal) ease;
+}
+
+.arun-accent-pill {
+  background: var(--arun-accent-gradient);
+  color: #ffffff;
+  box-shadow: 0 6px 18px -6px rgba(255, 107, 53, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
