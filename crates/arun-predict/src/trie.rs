@@ -339,13 +339,14 @@ impl RadixTrie {
         if !node.children[idx].is_terminal && node.children[idx].children.is_empty() {
             node.children.remove(idx);
         } else if !node.children[idx].is_terminal && node.children[idx].children.len() == 1 {
-            let mut grandchild = node.children[idx].children.pop().unwrap();
-            let mut merged =
-                String::with_capacity(node.children[idx].label.len() + grandchild.label.len());
-            merged.push_str(&node.children[idx].label);
-            merged.push_str(&grandchild.label);
-            grandchild.label = merged.into_boxed_str();
-            node.children[idx] = grandchild;
+            if let Some(mut grandchild) = node.children[idx].children.pop() {
+                let mut merged =
+                    String::with_capacity(node.children[idx].label.len() + grandchild.label.len());
+                merged.push_str(&node.children[idx].label);
+                merged.push_str(&grandchild.label);
+                grandchild.label = merged.into_boxed_str();
+                node.children[idx] = grandchild;
+            }
         }
 
         true
