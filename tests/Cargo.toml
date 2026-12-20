@@ -14,6 +14,7 @@ arun-layouts = { path = "../crates/arun-layouts" }
 arun-predict = { path = "../crates/arun-predict" }
 arun-hook = { path = "../crates/arun-hook" }
 arun-voice = { path = "../crates/arun-voice" }
+arun-desktop = { path = "../apps/arun-desktop/src-tauri" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
@@ -32,3 +33,11 @@ path = "integration/phase2_bangla_core.rs"
 [[test]]
 name = "phase2_security_edge"
 path = "regression/phase2_security_edge.rs"
+
+[[test]]
+name = "phase3_windows_hook"
+path = "integration/phase3_windows_hook.rs"
+
+[[test]]
+name = "phase3_security_hook"
+path = "regression/phase3_security_hook.rs"
