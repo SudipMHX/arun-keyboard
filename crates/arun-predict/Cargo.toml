@@ -1,0 +1,13 @@
+[package]
+name = "arun-predict"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bangla dictionary search, spell checker, and privacy-first next-word prediction"
+
+[dependencies]
+arun-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

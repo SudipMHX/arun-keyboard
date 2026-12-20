@@ -1,0 +1,26 @@
+[package]
+name = "arun-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri 2 desktop host for অরুণ : ARUN"
+
+[lib]
+name = "arun_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+arun-core.workspace = true
+arun-phonetic.workspace = true
+arun-layouts.workspace = true
+arun-predict.workspace = true
+arun-hook.workspace = true
+arun-voice.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+tracing.workspace = true

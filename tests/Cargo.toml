@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "arun-integration-tests"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+arun-core = { path = "../crates/arun-core" }
+arun-phonetic = { path = "../crates/arun-phonetic" }
+arun-layouts = { path = "../crates/arun-layouts" }
+arun-predict = { path = "../crates/arun-predict" }
+arun-hook = { path = "../crates/arun-hook" }
+arun-voice = { path = "../crates/arun-voice" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[[test]]
+name = "foundation_pipeline"
+path = "integration/foundation_pipeline.rs"
+
+[[test]]
+name = "security_privacy"
+path = "regression/security_privacy.rs"

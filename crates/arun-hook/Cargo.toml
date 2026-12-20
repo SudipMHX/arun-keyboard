@@ -1,0 +1,15 @@
+[package]
+name = "arun-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows keyboard/mouse hook, caret tracking, and batched Unicode SendInput for ARUN"
+
+[dependencies]
+arun-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

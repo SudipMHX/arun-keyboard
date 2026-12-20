@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "phase": "phase1-smoke-and-phase2-seed",
+  "phonetic_smoke_cases": [
+    {
+      "input": "ami",
+      "expected_bangla": "আমি",
+      "category": "vowel-and-kar",
+      "notes": "Basic independent vowel + consonant + i-kar"
+    },
+    {
+      "input": "bangla",
+      "expected_bangla": "বাংলা",
+      "category": "anusvara",
+      "notes": "Anusvara (ং) via ng"
+    },
+    {
+      "input": "amar",
+      "expected_bangla": "আমার",
+      "category": "basic-word",
+      "notes": "Common multi-char word"
+    },
+    {
+      "input": "sonar",
+      "expected_bangla": "সোনার",
+      "category": "o-kar",
+      "notes": "o-kar medial attachment"
+    },
+    {
+      "input": "kotha",
+      "expected_bangla": "কথা",
+      "category": "aspirated",
+      "notes": "th aspiration"
+    },
+    {
+      "input": "desh",
+      "expected_bangla": "দেশ",
+      "category": "sh-mapping",
+      "notes": "sh -> শ"
+    },
+    {
+      "input": "manush",
+      "expected_bangla": "মানুষ",
+      "category": "retroflex-sh",
+      "notes": "sh dictionary disambiguation to ষ"
+    },
+    {
+      "input": "bhalo",
+      "expected_bangla": "ভালো",
+      "category": "bh-and-okar",
+      "notes": "bh -> ভ + া + ল + ো"
+    },
+    {
+      "input": "dhaka",
+      "expected_bangla": "ঢাকা",
+      "category": "retroflex-dh",
+      "notes": "Dictionary preference ঢাকা vs ধাকা"
+    },
+    {
+      "input": "kolom",
+      "expected_bangla": "কলম",
+      "category": "inherent-vowel",
+      "notes": "o as inherent vowel between consonants"
+    },
+    {
+      "input": "prothom",
+      "expected_bangla": "প্রথম",
+      "category": "ra-phala",
+      "notes": "pr -> প্র (প + ্ + র)"
+    },
+    {
+      "input": "bidyaloy",
+      "expected_bangla": "বিদ্যালয়",
+      "category": "ja-phala",
+      "notes": "dy -> দ্য (দ + ্ + য)"
+    },
+    {
+      "input": "chand",
+      "expected_bangla": "চাঁদ",
+      "category": "chandrabindu",
+      "notes": "ch + a + ^ + d or dictionary match"
+    },
+    {
+      "input": "hat",
+      "expected_bangla": "হাত",
+      "category": "basic-t",
+      "notes": "Dental t"
+    },
+    {
+      "input": "Taka",
+      "expected_bangla": "টাকা",
+      "category": "case-sensitive-retroflex",
+      "notes": "Capital T -> ট"
+    },
+    {
+      "input": "shobdo",
+      "expected_bangla": "শব্দ",
+      "category": "conjunct",
+      "notes": "bd -> ব্দ (ব + ্ + দ)"
+    },
+    {
+      "input": "kkh",
+      "expected_bangla": "ক্ষ",
+      "category": "special-conjunct",
+      "notes": "kkh -> ক্ষ (ক + ্ + ষ)"
+    },
+    {
+      "input": "onko",
+      "expected_bangla": "অঙ্ক",
+      "category": "nasal-conjunct",
+      "notes": "nk -> ঙ্ক (ঙ + ্ + ক)"
+    },
+    {
+      "input": "srijon",
+      "expected_bangla": "সৃজন",
+      "category": "rri-kar",
+      "notes": "rri -> ৃ"
+    },
+    {
+      "input": "utshob",
+      "expected_bangla": "উৎসব",
+      "category": "khandatta",
+      "notes": "t`` -> ৎ"
+    },
+    {
+      "input": "12345",
+      "expected_bangla": "১২৩৪৫",
+      "category": "digits",
+      "notes": "Bangla numerals"
+    },
+    {
+      "input": "ami banglay gan gai|",
+      "expected_bangla": "আমি বাংলায় গান গাই।",
+      "category": "sentence-with-dari",
+      "notes": "Pipe converts to Bangla Dari (।)"
+    }
+  ],
+  "fixed_layout_smoke_cases": [
+    {
+      "layout": "probhat",
+      "key": "K",
+      "shift": false,
+      "alt_gr": false,
+      "expected": "ক"
+    },
+    {
+      "layout": "probhat",
+      "key": "K",
+      "shift": true,
+      "alt_gr": false,
+      "expected": "খ"
+    },
+    {
+      "layout": "probhat",
+      "key": "A",
+      "shift": false,
+      "alt_gr": false,
+      "expected": "া"
+    },
+    {
+      "layout": "probhat",
+      "key": "A",
+      "shift": true,
+      "alt_gr": false,
+      "expected": "অ"
+    }
+  ],
+  "spoken_command_cases": [
+    {
+      "phrase": "দাঁড়ি",
+      "expected": "।"
+    },
+    {
+      "phrase": "দাঁড়ি",
+      "expected": "।"
+    },
+    {
+      "phrase": "কমা",
+      "expected": ","
+    },
+    {
+      "phrase": "প্রশ্নবোধক",
+      "expected": "?"
+    },
+    {
+      "phrase": "নতুন লাইন",
+      "expected": "\n"
+    }
+  ]
+}

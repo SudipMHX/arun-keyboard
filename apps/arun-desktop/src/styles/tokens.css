@@ -1,0 +1,122 @@
+/* ARUN Sunrise Glass (liquid-glass) Design Tokens */
+:root {
+  --arun-accent: #ff6b35;
+  --arun-accent-2: #f59e0b;
+  --arun-accent-soft: rgba(255, 107, 53, 0.14);
+  --arun-accent-gradient: linear-gradient(135deg, #ff6b35 0%, #f59e0b 100%);
+
+  --arun-font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --arun-font-bangla: "Kalpurush", "Noto Sans Bengali", "Nirmala UI", "Vrinda", sans-serif;
+  --arun-font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  --arun-radius-sm: 8px;
+  --arun-radius-md: 12px;
+  --arun-radius-lg: 16px;
+  --arun-blur: 14px;
+  --arun-motion-fast: 140ms;
+  --arun-motion-normal: 220ms;
+
+  /* Warm Ivory light palette (default) */
+  --arun-bg-canvas: #fffbf7;
+  --arun-bg-elevated: #f8f3ec;
+  --arun-bg-surface: rgba(255, 251, 247, 0.84);
+  --arun-bg-solid: #ffffff;
+  --arun-bg-hover: rgba(255, 107, 53, 0.08);
+
+  --arun-text-primary: #1c1917;
+  --arun-text-secondary: #57534e;
+  --arun-text-muted: #78716c;
+
+  --arun-border: rgba(120, 113, 108, 0.18);
+  --arun-border-strong: rgba(255, 107, 53, 0.35);
+  --arun-highlight: rgba(255, 255, 255, 0.85);
+  --arun-shadow: 0 10px 30px -12px rgba(28, 25, 23, 0.14), 0 2px 6px -1px rgba(28, 25, 23, 0.06);
+
+  --arun-status-ok: #15803d;
+  --arun-status-ok-bg: rgba(21, 128, 61, 0.11);
+  --arun-status-warn: #b45309;
+  --arun-status-warn-bg: rgba(245, 158, 11, 0.15);
+  --arun-status-err: #b91c1c;
+  --arun-status-err-bg: rgba(185, 28, 28, 0.12);
+
+  --arun-ambient-glow:
+    radial-gradient(640px 320px at 12% -6%, rgba(255, 107, 53, 0.13), transparent 70%),
+    radial-gradient(520px 280px at 92% 4%, rgba(245, 158, 11, 0.11), transparent 72%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-mode="system"] {
+    --arun-bg-canvas: #0e1015;
+    --arun-bg-elevated: #161a23;
+    --arun-bg-surface: rgba(22, 26, 35, 0.82);
+    --arun-bg-solid: #1b202c;
+    --arun-bg-hover: rgba(255, 107, 53, 0.14);
+
+    --arun-text-primary: #f8fafc;
+    --arun-text-secondary: #cbd5e1;
+    --arun-text-muted: #94a3b8;
+
+    --arun-border: rgba(255, 255, 255, 0.1);
+    --arun-border-strong: rgba(255, 107, 53, 0.45);
+    --arun-highlight: rgba(255, 255, 255, 0.06);
+    --arun-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.55), 0 2px 8px -2px rgba(0, 0, 0, 0.35);
+
+    --arun-status-ok: #4ade80;
+    --arun-status-ok-bg: rgba(74, 222, 128, 0.14);
+    --arun-status-warn: #fbbf24;
+    --arun-status-warn-bg: rgba(251, 191, 36, 0.14);
+    --arun-status-err: #f87171;
+    --arun-status-err-bg: rgba(248, 113, 113, 0.14);
+
+    --arun-ambient-glow:
+      radial-gradient(640px 320px at 12% -6%, rgba(255, 107, 53, 0.16), transparent 70%),
+      radial-gradient(520px 280px at 92% 4%, rgba(245, 158, 11, 0.12), transparent 72%);
+  }
+}
+
+:root[data-mode="dark"] {
+  --arun-bg-canvas: #0e1015;
+  --arun-bg-elevated: #161a23;
+  --arun-bg-surface: rgba(22, 26, 35, 0.82);
+  --arun-bg-solid: #1b202c;
+  --arun-bg-hover: rgba(255, 107, 53, 0.14);
+
+  --arun-text-primary: #f8fafc;
+  --arun-text-secondary: #cbd5e1;
+  --arun-text-muted: #94a3b8;
+
+  --arun-border: rgba(255, 255, 255, 0.1);
+  --arun-border-strong: rgba(255, 107, 53, 0.45);
+  --arun-highlight: rgba(255, 255, 255, 0.06);
+  --arun-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.55), 0 2px 8px -2px rgba(0, 0, 0, 0.35);
+
+  --arun-status-ok: #4ade80;
+  --arun-status-ok-bg: rgba(74, 222, 128, 0.14);
+  --arun-status-warn: #fbbf24;
+  --arun-status-warn-bg: rgba(251, 191, 36, 0.14);
+  --arun-status-err: #f87171;
+  --arun-status-err-bg: rgba(248, 113, 113, 0.14);
+
+  --arun-ambient-glow:
+    radial-gradient(640px 320px at 12% -6%, rgba(255, 107, 53, 0.16), transparent 70%),
+    radial-gradient(520px 280px at 92% 4%, rgba(245, 158, 11, 0.12), transparent 72%);
+}
+
+:root[data-low-perf="true"],
+:root[data-no-transparency="true"] {
+  --arun-blur: 0px;
+  --arun-bg-surface: var(--arun-bg-solid);
+  --arun-ambient-glow: none;
+}
+
+:root[data-reduced-motion="true"] {
+  --arun-motion-fast: 0ms;
+  --arun-motion-normal: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --arun-motion-fast: 0ms;
+    --arun-motion-normal: 0ms;
+  }
+}
