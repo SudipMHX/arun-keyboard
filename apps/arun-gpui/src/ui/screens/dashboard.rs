@@ -414,39 +414,10 @@ impl DashboardScreen {
                 },
             ));
 
-        let encoding_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
-                            .child("Output Encoding"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child("Switch live output between Unicode UTF-8 and Bijoy ANSI"),
-                    ),
-            )
-            .child(arun_segmented_control(
+        let encoding_row = dashboard_segmented_tile(
+            "Output Encoding",
+            "Switch live output between Unicode UTF-8 and Bijoy ANSI",
+            arun_segmented_control(
                 "dash-encoding",
                 &[("Unicode", "Unicode"), ("BijoyAnsi", "Bijoy ANSI")],
                 current_encoding,
@@ -459,41 +430,14 @@ impl DashboardScreen {
                         });
                     }
                 },
-            ));
+            ),
+            appearance,
+        );
 
-        let preview_mode_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
-                            .child("Phonetic Preview Mode"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child("Choose floating candidate popup or direct live inline typing"),
-                    ),
-            )
-            .child(arun_segmented_control(
+        let preview_mode_row = dashboard_segmented_tile(
+            "Phonetic Preview Mode",
+            "Choose floating candidate popup or direct live inline typing",
+            arun_segmented_control(
                 "dash-preview-mode",
                 &[
                     ("ClassicPreview", "Classic Preview"),
@@ -512,7 +456,9 @@ impl DashboardScreen {
                         s.set_preview_mode(mode, cx);
                     });
                 },
-            ));
+            ),
+            appearance,
+        );
 
         let cfg_preview = config.clone();
         let show_preview_row = arun_switch_row(
@@ -578,41 +524,10 @@ impl DashboardScreen {
 
         let cfg_color = config.clone();
         let active_theme_name = theme_display_name(&config.appearance.active_theme);
-        let color_mode_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
-                            .child("Appearance Color Mode"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child(SharedString::from(format!(
-                                "Switch {active_theme_name} between System, Light, or Dark"
-                            ))),
-                    ),
-            )
-            .child(arun_segmented_control(
+        let color_mode_row = dashboard_segmented_tile(
+            "Appearance Color Mode",
+            format!("Switch {active_theme_name} between System, Light, or Dark"),
+            arun_segmented_control(
                 "dash-color-mode",
                 &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
                 config.appearance.color_mode.as_str(),
@@ -627,7 +542,9 @@ impl DashboardScreen {
                         }
                     });
                 },
-            ));
+            ),
+            appearance,
+        );
 
         let memory_footer = div()
             .flex()
@@ -760,4 +677,54 @@ impl Render for DashboardScreen {
             .child(self.render_readiness_grid(&appearance, cx))
             .child(self.render_quick_settings(&appearance, cx))
     }
+}
+
+fn dashboard_segmented_tile(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    control: impl IntoElement,
+    appearance: &ResolvedAppearance,
+) -> gpui::Div {
+    let p = &appearance.palette;
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .justify_between()
+        .gap_2p5()
+        .rounded(px(appearance.radius_md_px()))
+        .border_1()
+        .border_color(if appearance.is_glass_backdrop {
+            appearance.glass_border
+        } else {
+            p.border
+        })
+        .bg(if appearance.is_glass_backdrop {
+            appearance.glass_panel_bg
+        } else {
+            p.elevated
+        })
+        .px_4()
+        .py_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .w_full()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_primary)
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child(subtitle.into()),
+                ),
+        )
+        .child(control)
 }
