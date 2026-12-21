@@ -2,6 +2,8 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::PCWSTR;
@@ -16,13 +18,19 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
     REG_DWORD, REG_VALUE_TYPE,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    INFINITE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
 
 /// Named Win32 mutex used to enforce a single running desktop instance of অরুণ : ARUN.
 pub const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ARUN_Bangla_Keyboard_SingleInstance";
+
+/// Named Win32 auto-reset event signaled when a second launch asks the running instance to show `main`.
+pub const SHOW_MAIN_EVENT_NAME: &str = "Local\\ARUN_ShowMainWindow_Event";
 
 /// Main Studio window title matched when activating an already-running ARUN instance.
 pub const MAIN_WINDOW_TITLE: &str = "অরুণ : ARUN — Bangla Keyboard";
@@ -50,20 +58,27 @@ impl DwmBackdropMode {
     }
 }
 
-/// RAII guard holding the named Win32 single-instance mutex handle.
+/// RAII guard holding the named Win32 single-instance mutex and wake event handles.
 #[derive(Debug)]
 pub struct SingleInstanceGuard {
     handle: HANDLE,
+    wake_event: HANDLE,
+    stopped: Arc<AtomicBool>,
 }
 
-// SAFETY: A Win32 mutex `HANDLE` created with `bInitialOwner = false` can be safely closed
-// from any thread via `CloseHandle` when the guard is dropped.
+// SAFETY: Win32 mutex/event `HANDLE`s can be safely closed from any thread via `CloseHandle`.
 unsafe impl Send for SingleInstanceGuard {}
-// SAFETY: `SingleInstanceGuard` only reads/closes its immutable handle on `Drop`.
+// SAFETY: `SingleInstanceGuard` only reads/closes its immutable handles on `Drop`.
 unsafe impl Sync for SingleInstanceGuard {}
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        if !self.wake_event.is_invalid() {
+            let _ = unsafe { SetEvent(self.wake_event) };
+            let _ = unsafe { CloseHandle(self.wake_event) };
+            self.wake_event = HANDLE::default();
+        }
         if !self.handle.is_invalid() {
             // SAFETY: `self.handle` was returned by `CreateMutexW` and has not been closed yet.
             let _ = unsafe { CloseHandle(self.handle) };
@@ -77,7 +92,7 @@ impl Drop for SingleInstanceGuard {
 pub enum SingleInstanceOutcome {
     /// This process is the primary ARUN instance and owns the mutex guard.
     Primary(SingleInstanceGuard),
-    /// Another ARUN instance already owns the mutex (its window was focused if found).
+    /// Another ARUN instance already owns the mutex (its window was focused or signaled).
     AlreadyRunning,
 }
 
@@ -85,15 +100,20 @@ impl SingleInstanceGuard {
     /// Attempts to acquire [`SINGLE_INSTANCE_MUTEX_NAME`].
     ///
     /// If another instance is already running (`ERROR_ALREADY_EXISTS`), attempts to restore
-    /// and focus the existing [`MAIN_WINDOW_TITLE`] window and returns
-    /// [`SingleInstanceOutcome::AlreadyRunning`].
+    /// and focus the existing [`MAIN_WINDOW_TITLE`] window (and signals [`SHOW_MAIN_EVENT_NAME`]
+    /// in case `main` was deferred under `--autostart`), returning [`SingleInstanceOutcome::AlreadyRunning`].
     pub fn acquire() -> Result<SingleInstanceOutcome, String> {
-        Self::acquire_named(SINGLE_INSTANCE_MUTEX_NAME, MAIN_WINDOW_TITLE)
+        Self::acquire_named(
+            SINGLE_INSTANCE_MUTEX_NAME,
+            SHOW_MAIN_EVENT_NAME,
+            MAIN_WINDOW_TITLE,
+        )
     }
 
-    /// Acquires a named Win32 mutex and activates `window_title` if already held.
+    /// Acquires a named Win32 mutex and activates `window_title` / `event_name` if already held.
     pub fn acquire_named(
         mutex_name: &str,
+        event_name: &str,
         window_title: &str,
     ) -> Result<SingleInstanceOutcome, String> {
         let wide_name = to_wide_null(mutex_name);
@@ -110,10 +130,44 @@ impl SingleInstanceGuard {
             // SAFETY: `handle` is a valid handle to the existing mutex; close our duplicate reference.
             let _ = unsafe { CloseHandle(handle) };
             activate_existing_window_by_title(window_title);
+            signal_named_event(event_name);
             return Ok(SingleInstanceOutcome::AlreadyRunning);
         }
 
-        Ok(SingleInstanceOutcome::Primary(Self { handle }))
+        let wide_event = to_wide_null(event_name);
+        let wake_event =
+            unsafe { CreateEventW(None, false, false, PCWSTR::from_raw(wide_event.as_ptr())) }
+                .unwrap_or_default();
+
+        Ok(SingleInstanceOutcome::Primary(Self {
+            handle,
+            wake_event,
+            stopped: Arc::new(AtomicBool::new(false)),
+        }))
+    }
+
+    /// Spawns a zero-CPU Win32 wait thread calling `on_activate` whenever another launch signals.
+    pub fn spawn_activation_listener<F>(&self, on_activate: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+        if self.wake_event.is_invalid() {
+            return;
+        }
+        let raw_event = self.wake_event.0 as isize;
+        let stopped = Arc::clone(&self.stopped);
+        let _ = std::thread::Builder::new()
+            .name("arun-instance-wake".into())
+            .spawn(move || {
+                let evt = HANDLE(raw_event as *mut c_void);
+                loop {
+                    let res = unsafe { WaitForSingleObject(evt, INFINITE) };
+                    if res.0 != 0 || stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    on_activate();
+                }
+            });
     }
 }
 
@@ -248,6 +302,22 @@ pub fn system_prefers_dark_mode() -> bool {
     }
 }
 
+fn signal_named_event(event_name: &str) {
+    let wide_event = to_wide_null(event_name);
+    if let Ok(evt) = unsafe {
+        OpenEventW(
+            EVENT_MODIFY_STATE,
+            false,
+            PCWSTR::from_raw(wide_event.as_ptr()),
+        )
+    } {
+        if !evt.is_invalid() {
+            let _ = unsafe { SetEvent(evt) };
+            let _ = unsafe { CloseHandle(evt) };
+        }
+    }
+}
+
 fn activate_existing_window_by_title(title: &str) {
     let wide_title = to_wide_null(title);
     // SAFETY: `wide_title` is null-terminated UTF-16.
@@ -300,21 +370,25 @@ mod tests {
     #[test]
     fn single_instance_guard_detects_second_instance_and_releases_on_drop() {
         let test_mutex = format!("Local\\ARUN_Test_Mutex_{}", std::process::id());
-        let first = SingleInstanceGuard::acquire_named(&test_mutex, "NonExistentTestWindow")
-            .expect("first mutex acquire");
+        let test_event = format!("Local\\ARUN_Test_Event_{}", std::process::id());
+        let first =
+            SingleInstanceGuard::acquire_named(&test_mutex, &test_event, "NonExistentTestWindow")
+                .expect("first mutex acquire");
         let guard = match first {
             SingleInstanceOutcome::Primary(g) => g,
             SingleInstanceOutcome::AlreadyRunning => panic!("expected primary instance"),
         };
 
-        let second = SingleInstanceGuard::acquire_named(&test_mutex, "NonExistentTestWindow")
-            .expect("second mutex acquire");
+        let second =
+            SingleInstanceGuard::acquire_named(&test_mutex, &test_event, "NonExistentTestWindow")
+                .expect("second mutex acquire");
         assert!(matches!(second, SingleInstanceOutcome::AlreadyRunning));
 
         drop(guard);
 
-        let third = SingleInstanceGuard::acquire_named(&test_mutex, "NonExistentTestWindow")
-            .expect("re-acquire after drop");
+        let third =
+            SingleInstanceGuard::acquire_named(&test_mutex, &test_event, "NonExistentTestWindow")
+                .expect("re-acquire after drop");
         assert!(matches!(third, SingleInstanceOutcome::Primary(_)));
     }
 

@@ -4,12 +4,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use arun_runtime::{
-    autostart, parse_launch_flags, resolve_app_paths, version_banner, AppState, WindowHandles,
+    autostart, parse_launch_flags, resolve_app_paths, version_banner, AppState, OverlayCommand,
+    WindowHandles,
 };
 use gpui::{App, AppContext, QuitMode};
 use gpui_platform::application;
 
-use arun_gpui::app_bridge::{spawn_tray_forwarder, start_bridge_loop, ArunStore, GpuiRuntimeSink};
+use arun_gpui::app_bridge::{
+    spawn_tray_forwarder, start_bridge_loop, ArunStore, BridgeMessage, GpuiRuntimeSink,
+};
 use arun_gpui::platform::{system_prefers_dark_mode, SingleInstanceGuard, SingleInstanceOutcome};
 use arun_gpui::tray::ArunTray;
 use arun_gpui::ui::components::register_text_input_keybindings;
@@ -23,8 +26,8 @@ fn main() {
         return;
     }
 
-    let _instance_guard = match SingleInstanceGuard::acquire() {
-        Ok(SingleInstanceOutcome::Primary(guard)) => Some(guard),
+    let instance_guard = match SingleInstanceGuard::acquire() {
+        Ok(SingleInstanceOutcome::Primary(guard)) => Some(Arc::new(guard)),
         Ok(SingleInstanceOutcome::AlreadyRunning) => {
             return;
         }
@@ -64,6 +67,8 @@ fn main() {
 
     let initial_status = app_state.get_typing_status();
 
+    let instance_guard_for_run = instance_guard.clone();
+
     application().run(move |cx: &mut App| {
         cx.set_quit_mode(QuitMode::Explicit);
         register_text_input_keybindings(cx);
@@ -71,6 +76,13 @@ fn main() {
         let (bridge_tx, bridge_rx) = async_channel::unbounded();
         let sink = Arc::new(GpuiRuntimeSink::new(bridge_tx.clone()));
         app_state.set_event_sink(sink);
+
+        if let Some(guard) = &instance_guard_for_run {
+            let wake_tx = bridge_tx.clone();
+            guard.spawn_activation_listener(move || {
+                let _ = wake_tx.try_send(BridgeMessage::Overlay(OverlayCommand::ShowMainWindow));
+            });
+        }
 
         let (tray_tx, tray_rx) = async_channel::unbounded();
         let tray = match ArunTray::new(&initial_status, tray_tx) {

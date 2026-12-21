@@ -1,11 +1,10 @@
 //! GPUI multi-window lifecycle management for অরুণ : ARUN.
 //!
-//! Opens the 4 non-activating transparent floating overlay windows (`Candidate`, `Voice`,
-//! `TopBar`, `OnScreenKeyboard`) and the main `Settings Studio` window, extracts and registers
-//! all Win32 `HWND`s into [`WindowHandles`], wires close-to-tray, applies DWM backdrop
-//! styling, and starts live Win32 keyboard/mouse hooks.
+//! Pre-creates the lightweight non-activating `Candidate` overlay for sub-5ms first-keystroke
+//! readiness, and lazily opens `MainStudioWindow`, `TopBar`, `Voice`, and `OnScreenKeyboard`
+//! on demand to keep idle RAM and D3D11 swapchain allocations minimal on 2–4 GB PCs.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use arun_core::WindowKind as ArunWindowKind;
@@ -18,7 +17,8 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::platform::{
-    apply_dwm_backdrop, extract_hwnd, hide_window, DwmBackdropMode, MAIN_WINDOW_TITLE,
+    apply_dwm_backdrop, extract_hwnd, hide_window, show_and_focus_window, DwmBackdropMode,
+    MAIN_WINDOW_TITLE,
 };
 use crate::ui::screens::MainStudioView;
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
@@ -50,10 +50,22 @@ const MAIN_LOGICAL_HEIGHT: f32 = 680.0;
 const MAIN_MIN_WIDTH: f32 = 820.0;
 const MAIN_MIN_HEIGHT: f32 = 540.0;
 
-/// Opens all 5 ARUN desktop windows, populates [`WindowHandles`], configures non-activating
-/// Win32 overlays, wires close-to-tray on `MainStudioWindow`, and starts live Win32 hooks.
+static MAIN_OPENING: AtomicBool = AtomicBool::new(false);
+static TOPBAR_OPENING: AtomicBool = AtomicBool::new(false);
+static VOICE_OPENING: AtomicBool = AtomicBool::new(false);
+static OSK_OPENING: AtomicBool = AtomicBool::new(false);
+
+/// Opens initial ARUN windows (`Candidate`, plus `Main` unless `--autostart`, plus `TopBar`
+/// if `default_ui_mode == "top-bar"`), configures non-activating Win32 overlays, and starts
+/// live Win32 keyboard/mouse hooks.
 pub fn open_all_windows(store: Entity<ArunStore>, flags: LaunchFlags, cx: &mut App) {
-    let handles = store.read(cx).handles.clone();
+    let (handles, want_topbar) = {
+        let s = store.read(cx);
+        (
+            Arc::clone(&s.handles),
+            s.config.general.default_ui_mode == "top-bar",
+        )
+    };
 
     let candidate_store = store.clone();
     let candidate_task = open_overlay_window(
@@ -65,53 +77,63 @@ pub fn open_all_windows(store: Entity<ArunStore>, flags: LaunchFlags, cx: &mut A
         cx,
     );
 
-    let voice_store = store.clone();
-    let voice_task = open_overlay_window(
-        VOICE_LOGICAL_WIDTH,
-        VOICE_LOGICAL_HEIGHT,
-        Arc::clone(&handles),
-        |h| &h.voice,
-        move |cx| VoicePillWindowView::new(voice_store, cx),
-        cx,
-    );
+    let topbar_task = if want_topbar {
+        TOPBAR_OPENING.store(true, Ordering::Release);
+        let topbar_store = store.clone();
+        Some(open_overlay_window(
+            TOPBAR_LOGICAL_WIDTH,
+            TOPBAR_LOGICAL_HEIGHT,
+            Arc::clone(&handles),
+            |h| &h.topbar,
+            move |cx| TopBarWindowView::new(topbar_store, cx),
+            cx,
+        ))
+    } else {
+        None
+    };
 
-    let topbar_store = store.clone();
-    let topbar_task = open_overlay_window(
-        TOPBAR_LOGICAL_WIDTH,
-        TOPBAR_LOGICAL_HEIGHT,
-        Arc::clone(&handles),
-        |h| &h.topbar,
-        move |cx| TopBarWindowView::new(topbar_store, cx),
-        cx,
-    );
-
-    let osk_store = store.clone();
-    let osk_task = open_overlay_window(
-        OSK_LOGICAL_WIDTH,
-        OSK_LOGICAL_HEIGHT,
-        Arc::clone(&handles),
-        |h| &h.osk,
-        move |cx| OskWindowView::new(osk_store, cx),
-        cx,
-    );
-
-    let main_task = open_main_studio_window(store.clone(), flags, Arc::clone(&handles), cx);
+    let main_task = if !flags.autostart {
+        MAIN_OPENING.store(true, Ordering::Release);
+        Some(open_main_studio_window(
+            store.clone(),
+            true,
+            Arc::clone(&handles),
+            cx,
+        ))
+    } else {
+        None
+    };
 
     cx.spawn(async move |cx: &mut AsyncApp| {
-        if let Err(err) = candidate_task.await {
-            tracing::error!(error = %err, "failed to open candidate overlay window");
+        if candidate_task.await.is_ok() {
+            sync_overlay_physical_size(
+                handles.candidate.load(Ordering::Acquire),
+                CANDIDATE_LOGICAL_WIDTH,
+                CANDIDATE_LOGICAL_HEIGHT,
+            );
+        } else {
+            tracing::error!("failed to open candidate overlay window");
         }
-        if let Err(err) = voice_task.await {
-            tracing::error!(error = %err, "failed to open voice overlay window");
+
+        if let Some(task) = topbar_task {
+            match task.await {
+                Ok(_) => {
+                    sync_overlay_physical_size(
+                        handles.topbar.load(Ordering::Acquire),
+                        TOPBAR_LOGICAL_WIDTH,
+                        TOPBAR_LOGICAL_HEIGHT,
+                    );
+                }
+                Err(err) => tracing::error!(error = %err, "failed to open topbar overlay window"),
+            }
+            TOPBAR_OPENING.store(false, Ordering::Release);
         }
-        if let Err(err) = topbar_task.await {
-            tracing::error!(error = %err, "failed to open topbar overlay window");
-        }
-        if let Err(err) = osk_task.await {
-            tracing::error!(error = %err, "failed to open osk overlay window");
-        }
-        if let Err(err) = main_task.await {
-            tracing::error!(error = %err, "failed to open MainStudioWindow");
+
+        if let Some(task) = main_task {
+            if let Err(err) = task.await {
+                tracing::error!(error = %err, "failed to open MainStudioWindow");
+            }
+            MAIN_OPENING.store(false, Ordering::Release);
         }
 
         cx.update(|cx| {
@@ -121,6 +143,195 @@ pub fn open_all_windows(store: Entity<ArunStore>, flags: LaunchFlags, cx: &mut A
                 tracing::error!(error = %err, "failed to start live Win32 keyboard hooks");
             }
         });
+    })
+    .detach();
+}
+
+/// Shows and focuses `MainStudioWindow`, lazily opening it if deferred during `--autostart`.
+pub fn ensure_main_window_and_focus(store: &Entity<ArunStore>, cx: &mut App) {
+    let handles = store.read(cx).handles.clone();
+    let existing = handles.main.load(Ordering::Acquire);
+    if existing != 0 {
+        show_and_focus_window(existing);
+        return;
+    }
+
+    if MAIN_OPENING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let task = open_main_studio_window(store.clone(), true, Arc::clone(&handles), cx);
+    let store_ref = store.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        match task.await {
+            Ok(_) => {
+                let hwnd = handles.main.load(Ordering::Acquire);
+                if hwnd != 0 {
+                    cx.update(|cx| {
+                        store_ref.read(cx).state.register_arun_hwnd(hwnd);
+                    });
+                    show_and_focus_window(hwnd);
+                }
+            }
+            Err(err) => tracing::error!(error = %err, "failed to lazily open MainStudioWindow"),
+        }
+        MAIN_OPENING.store(false, Ordering::Release);
+    })
+    .detach();
+}
+
+/// Target physical screen geometry and visibility for [`ensure_overlay_and_position`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub show: bool,
+}
+
+/// Lazily opens and positions `TopBar`, `Voice`, or `OnScreenKeyboard` when first shown.
+pub fn ensure_overlay_and_position(
+    kind: ArunWindowKind,
+    store: &Entity<ArunStore>,
+    bounds: OverlayBounds,
+    cx: &mut App,
+) {
+    let OverlayBounds {
+        x,
+        y,
+        width,
+        height,
+        show,
+    } = bounds;
+    let handles = store.read(cx).handles.clone();
+    let (slot_fn, guard, logical_w, logical_h): (
+        fn(&WindowHandles) -> &AtomicIsize,
+        &'static AtomicBool,
+        i32,
+        i32,
+    ) = match kind {
+        ArunWindowKind::TopBar => (
+            |h| &h.topbar,
+            &TOPBAR_OPENING,
+            TOPBAR_LOGICAL_WIDTH,
+            TOPBAR_LOGICAL_HEIGHT,
+        ),
+        ArunWindowKind::Voice => (
+            |h| &h.voice,
+            &VOICE_OPENING,
+            VOICE_LOGICAL_WIDTH,
+            VOICE_LOGICAL_HEIGHT,
+        ),
+        ArunWindowKind::OnScreenKeyboard => (
+            |h| &h.osk,
+            &OSK_OPENING,
+            OSK_LOGICAL_WIDTH,
+            OSK_LOGICAL_HEIGHT,
+        ),
+        ArunWindowKind::Candidate | ArunWindowKind::Main => return,
+    };
+
+    let hwnd = slot_fn(&handles).load(Ordering::Acquire);
+    if hwnd != 0 {
+        set_overlay_bounds(hwnd, x, y, width, height, show);
+        return;
+    }
+
+    if !show
+        || guard
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return;
+    }
+
+    let store_for_view = store.clone();
+    let store_for_reg = store.clone();
+    let handles_for_task = Arc::clone(&handles);
+
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let opened_hwnd = match kind {
+            ArunWindowKind::TopBar => {
+                let task = cx.update(|cx| {
+                    open_overlay_window(
+                        logical_w,
+                        logical_h,
+                        Arc::clone(&handles_for_task),
+                        |h| &h.topbar,
+                        move |cx| TopBarWindowView::new(store_for_view, cx),
+                        cx,
+                    )
+                });
+                if task.await.is_ok() {
+                    let h = handles_for_task.topbar.load(Ordering::Acquire);
+                    cx.update(|cx| {
+                        let st = &store_for_reg.read(cx).state;
+                        st.topbar_hwnd.store(h, Ordering::Release);
+                        st.register_arun_hwnd(h);
+                    });
+                    h
+                } else {
+                    0
+                }
+            }
+            ArunWindowKind::Voice => {
+                let task = cx.update(|cx| {
+                    open_overlay_window(
+                        logical_w,
+                        logical_h,
+                        Arc::clone(&handles_for_task),
+                        |h| &h.voice,
+                        move |cx| VoicePillWindowView::new(store_for_view, cx),
+                        cx,
+                    )
+                });
+                if task.await.is_ok() {
+                    let h = handles_for_task.voice.load(Ordering::Acquire);
+                    cx.update(|cx| {
+                        let st = &store_for_reg.read(cx).state;
+                        st.voice_runtime.set_voice_hwnd(h);
+                        st.register_arun_hwnd(h);
+                    });
+                    h
+                } else {
+                    0
+                }
+            }
+            ArunWindowKind::OnScreenKeyboard => {
+                let task = cx.update(|cx| {
+                    open_overlay_window(
+                        logical_w,
+                        logical_h,
+                        Arc::clone(&handles_for_task),
+                        |h| &h.osk,
+                        move |cx| OskWindowView::new(store_for_view, cx),
+                        cx,
+                    )
+                });
+                if task.await.is_ok() {
+                    let h = handles_for_task.osk.load(Ordering::Acquire);
+                    cx.update(|cx| {
+                        let st = &store_for_reg.read(cx).state;
+                        st.osk_hwnd.store(h, Ordering::Release);
+                        st.register_arun_hwnd(h);
+                    });
+                    h
+                } else {
+                    0
+                }
+            }
+            ArunWindowKind::Candidate | ArunWindowKind::Main => 0,
+        };
+
+        if opened_hwnd != 0 {
+            let (pw, ph) = physical_size_for_hwnd(opened_hwnd, logical_w, logical_h, width, height);
+            set_overlay_bounds(opened_hwnd, x, y, pw, ph, true);
+        }
+        guard.store(false, Ordering::Release);
     })
     .detach();
 }
@@ -155,7 +366,7 @@ fn open_overlay_window<V: Render + 'static>(
         move |window, cx| {
             let hwnd = extract_hwnd(window);
             slot(&handles).store(hwnd, Ordering::Release);
-            configure_overlay_hwnd(hwnd, logical_width, logical_height);
+            configure_overlay_hwnd(hwnd);
             cx.new(build_view)
         },
     )
@@ -163,7 +374,7 @@ fn open_overlay_window<V: Render + 'static>(
 
 fn open_main_studio_window(
     store: Entity<ArunStore>,
-    flags: LaunchFlags,
+    show_main: bool,
     handles: Arc<WindowHandles>,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<MainStudioView>>> {
@@ -172,7 +383,6 @@ fn open_main_studio_window(
         size(px(MAIN_LOGICAL_WIDTH), px(MAIN_LOGICAL_HEIGHT)),
         cx,
     );
-    let show_main = !flags.autostart;
 
     let store_for_view = store.clone();
     let store_for_dwm = store.clone();
@@ -253,8 +463,55 @@ fn dwm_backdrop_for_appearance(appearance: &ResolvedAppearance) -> DwmBackdropMo
     }
 }
 
+fn physical_size_for_hwnd(
+    hwnd: isize,
+    logical_width: i32,
+    logical_height: i32,
+    fallback_w: i32,
+    fallback_h: i32,
+) -> (i32, i32) {
+    #[cfg(windows)]
+    {
+        let dpi = arun_hook::caret::window_dpi(hwnd);
+        if dpi > 0 {
+            return arun_hook::CaretPosition::logical_size_to_physical(
+                logical_width,
+                logical_height,
+                dpi,
+            );
+        }
+        (fallback_w, fallback_h)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, logical_width, logical_height);
+        (fallback_w, fallback_h)
+    }
+}
+
+fn set_overlay_bounds(hwnd: isize, x: i32, y: i32, width: i32, height: i32, show: bool) {
+    #[cfg(windows)]
+    arun_hook::window::set_overlay_bounds_no_activate(hwnd, x, y, width, height, show);
+    #[cfg(not(windows))]
+    let _ = (hwnd, x, y, width, height, show);
+}
+
 #[cfg(windows)]
-fn configure_overlay_hwnd(hwnd: isize, logical_width: i32, logical_height: i32) {
+fn sync_overlay_physical_size(hwnd: isize, logical_width: i32, logical_height: i32) {
+    if hwnd == 0 {
+        return;
+    }
+    let dpi = arun_hook::caret::window_dpi(hwnd);
+    let (pw, ph) =
+        arun_hook::CaretPosition::logical_size_to_physical(logical_width, logical_height, dpi);
+    arun_hook::window::set_overlay_bounds_no_activate(hwnd, 0, 0, pw, ph, false);
+}
+
+#[cfg(not(windows))]
+fn sync_overlay_physical_size(_hwnd: isize, _logical_width: i32, _logical_height: i32) {}
+
+#[cfg(windows)]
+fn configure_overlay_hwnd(hwnd: isize) {
     if hwnd == 0 {
         return;
     }
@@ -263,12 +520,8 @@ fn configure_overlay_hwnd(hwnd: isize, logical_width: i32, logical_height: i32) 
         tracing::warn!(error = %err, hwnd, "failed to configure non-activating overlay");
     }
 
-    let dpi = arun_hook::caret::window_dpi(hwnd);
-    let (pw, ph) =
-        arun_hook::CaretPosition::logical_size_to_physical(logical_width, logical_height, dpi);
-    arun_hook::window::set_overlay_bounds_no_activate(hwnd, 0, 0, pw, ph, false);
     arun_hook::window::hide_overlay(hwnd);
 }
 
 #[cfg(not(windows))]
-fn configure_overlay_hwnd(_hwnd: isize, _logical_width: i32, _logical_height: i32) {}
+fn configure_overlay_hwnd(_hwnd: isize) {}

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use arun_core::{
     ArunConfig, InputMethodMode, TextEditDelta, TypingPreviewMode, VoiceEvent, VoiceState,
+    WindowKind as ArunWindowKind,
 };
 use arun_runtime::services::{
     dock_topbar_window, hide_main_window, hide_osk_window, hide_topbar_window,
@@ -24,6 +25,41 @@ use gpui::{App, AsyncApp, Context, Entity};
 
 use crate::platform::{hide_window, show_and_focus_window, system_prefers_dark_mode};
 use crate::tray::{ArunTray, TrayAction};
+use crate::ui::windows::{
+    ensure_main_window_and_focus, ensure_overlay_and_position, OverlayBounds,
+};
+
+enum Win32WindowOp {
+    SetOverlay {
+        hwnd: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        show: bool,
+    },
+    HideOverlay(isize),
+    ShowMain(isize),
+    HideMain(isize),
+}
+
+impl Win32WindowOp {
+    fn execute(self) {
+        match self {
+            Self::SetOverlay {
+                hwnd,
+                x,
+                y,
+                width,
+                height,
+                show,
+            } => set_overlay_bounds(hwnd, x, y, width, height, show),
+            Self::HideOverlay(hwnd) => hide_overlay_window(hwnd),
+            Self::ShowMain(hwnd) => show_and_focus_window(hwnd),
+            Self::HideMain(hwnd) => hide_window(hwnd),
+        }
+    }
+}
 
 /// Navigation tabs in the Settings Studio main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -658,6 +694,17 @@ pub fn apply_overlay_command(
     store: &Entity<ArunStore>,
     cx: &mut App,
 ) {
+    if let Some(op) = apply_overlay_command_deferred(cmd, handles, store, cx) {
+        op.execute();
+    }
+}
+
+fn apply_overlay_command_deferred(
+    cmd: OverlayCommand,
+    handles: &WindowHandles,
+    store: &Entity<ArunStore>,
+    cx: &mut App,
+) -> Option<Win32WindowOp> {
     match cmd {
         OverlayCommand::PositionCandidate {
             x,
@@ -667,11 +714,18 @@ pub fn apply_overlay_command(
             show,
         } => {
             let hwnd = handles.candidate.load(Ordering::Acquire);
-            set_overlay_bounds(hwnd, x, y, width, height, show);
+            Some(Win32WindowOp::SetOverlay {
+                hwnd,
+                x,
+                y,
+                width,
+                height,
+                show,
+            })
         }
         OverlayCommand::HideCandidate => {
             let hwnd = handles.candidate.load(Ordering::Acquire);
-            hide_overlay_window(hwnd);
+            Some(Win32WindowOp::HideOverlay(hwnd))
         }
         OverlayCommand::PositionVoice {
             x,
@@ -681,11 +735,33 @@ pub fn apply_overlay_command(
             show,
         } => {
             let hwnd = handles.voice.load(Ordering::Acquire);
-            set_overlay_bounds(hwnd, x, y, width, height, show);
+            if hwnd != 0 {
+                return Some(Win32WindowOp::SetOverlay {
+                    hwnd,
+                    x,
+                    y,
+                    width,
+                    height,
+                    show,
+                });
+            }
+            ensure_overlay_and_position(
+                ArunWindowKind::Voice,
+                store,
+                OverlayBounds {
+                    x,
+                    y,
+                    width,
+                    height,
+                    show,
+                },
+                cx,
+            );
+            None
         }
         OverlayCommand::HideVoice => {
             let hwnd = handles.voice.load(Ordering::Acquire);
-            hide_overlay_window(hwnd);
+            Some(Win32WindowOp::HideOverlay(hwnd))
         }
         OverlayCommand::PositionTopBar {
             x,
@@ -694,8 +770,6 @@ pub fn apply_overlay_command(
             height,
             show,
         } => {
-            let hwnd = handles.topbar.load(Ordering::Acquire);
-            set_overlay_bounds(hwnd, x, y, width, height, show);
             if show {
                 store.update(cx, |s, cx| {
                     if !s.topbar_visible {
@@ -704,16 +778,40 @@ pub fn apply_overlay_command(
                     }
                 });
             }
+            let hwnd = handles.topbar.load(Ordering::Acquire);
+            if hwnd != 0 {
+                return Some(Win32WindowOp::SetOverlay {
+                    hwnd,
+                    x,
+                    y,
+                    width,
+                    height,
+                    show,
+                });
+            }
+            ensure_overlay_and_position(
+                ArunWindowKind::TopBar,
+                store,
+                OverlayBounds {
+                    x,
+                    y,
+                    width,
+                    height,
+                    show,
+                },
+                cx,
+            );
+            None
         }
         OverlayCommand::HideTopBar => {
             let hwnd = handles.topbar.load(Ordering::Acquire);
-            hide_overlay_window(hwnd);
             store.update(cx, |s, cx| {
                 if s.topbar_visible {
                     s.topbar_visible = false;
                     cx.notify();
                 }
             });
+            Some(Win32WindowOp::HideOverlay(hwnd))
         }
         OverlayCommand::PositionOsk {
             x,
@@ -722,8 +820,6 @@ pub fn apply_overlay_command(
             height,
             show,
         } => {
-            let hwnd = handles.osk.load(Ordering::Acquire);
-            set_overlay_bounds(hwnd, x, y, width, height, show);
             if show {
                 store.update(cx, |s, cx| {
                     if !s.osk_visible {
@@ -732,29 +828,59 @@ pub fn apply_overlay_command(
                     }
                 });
             }
+            let hwnd = handles.osk.load(Ordering::Acquire);
+            if hwnd != 0 {
+                return Some(Win32WindowOp::SetOverlay {
+                    hwnd,
+                    x,
+                    y,
+                    width,
+                    height,
+                    show,
+                });
+            }
+            ensure_overlay_and_position(
+                ArunWindowKind::OnScreenKeyboard,
+                store,
+                OverlayBounds {
+                    x,
+                    y,
+                    width,
+                    height,
+                    show,
+                },
+                cx,
+            );
+            None
         }
         OverlayCommand::HideOsk => {
             let hwnd = handles.osk.load(Ordering::Acquire);
-            hide_overlay_window(hwnd);
             store.update(cx, |s, cx| {
                 if s.osk_visible {
                     s.osk_visible = false;
                     cx.notify();
                 }
             });
+            Some(Win32WindowOp::HideOverlay(hwnd))
         }
         OverlayCommand::ShowMainWindow => {
             let hwnd = handles.main.load(Ordering::Acquire);
-            show_and_focus_window(hwnd);
+            if hwnd != 0 {
+                Some(Win32WindowOp::ShowMain(hwnd))
+            } else {
+                ensure_main_window_and_focus(store, cx);
+                None
+            }
         }
         OverlayCommand::HideMainWindow => {
             let hwnd = handles.main.load(Ordering::Acquire);
-            hide_window(hwnd);
+            Some(Win32WindowOp::HideMain(hwnd))
         }
         OverlayCommand::ExitApp => {
             let state = store.read(cx).state.clone();
             state.shutdown_live_hooks();
             cx.quit();
+            None
         }
     }
 }
@@ -795,23 +921,26 @@ pub fn start_bridge_loop(
             let handles_ref = Arc::clone(&handles);
             let tray_opt = tray.clone();
             let store_ref = store.clone();
-            let should_exit = cx.update(|cx| match msg {
+            let (should_exit, pending_op) = cx.update(|cx| match msg {
                 BridgeMessage::Runtime(event) => {
                     let is_exit = matches!(event, RuntimeEvent::ExitRequested);
                     store_ref.update(cx, |s, cx| {
                         s.apply_runtime_event(event, tray_opt.as_deref(), cx);
                     });
-                    is_exit
+                    (is_exit, None)
                 }
                 BridgeMessage::Overlay(cmd) => {
                     let is_exit = matches!(cmd, OverlayCommand::ExitApp);
-                    apply_overlay_command(cmd, &handles_ref, &store_ref, cx);
-                    is_exit
+                    let op = apply_overlay_command_deferred(cmd, &handles_ref, &store_ref, cx);
+                    (is_exit, op)
                 }
                 BridgeMessage::Tray(action) => {
                     apply_tray_action(action, &handles_ref, &store_ref, tray_opt.as_deref(), cx)
                 }
             });
+            if let Some(op) = pending_op {
+                op.execute();
+            }
             if should_exit {
                 break;
             }
@@ -826,26 +955,26 @@ fn apply_tray_action(
     store: &Entity<ArunStore>,
     tray: Option<&ArunTray>,
     cx: &mut App,
-) -> bool {
+) -> (bool, Option<Win32WindowOp>) {
     match action {
         TrayAction::ToggleLanguage => {
             let status = store.update(cx, |s, cx| s.toggle_language(cx));
             if let Some(t) = tray {
                 t.sync_state(&status);
             }
-            false
+            (false, None)
         }
         TrayAction::ToggleTopBar => {
             store.update(cx, |s, cx| {
                 s.toggle_topbar(cx);
             });
-            false
+            (false, None)
         }
         TrayAction::ToggleOsk => {
             store.update(cx, |s, cx| {
                 s.toggle_osk(cx);
             });
-            false
+            (false, None)
         }
         TrayAction::VoiceTyping => {
             let state = store.read(cx).state.clone();
@@ -857,18 +986,22 @@ fn apply_tray_action(
             if let Some(t) = tray {
                 t.sync_state(&status);
             }
-            false
+            (false, None)
         }
         TrayAction::ShowMainWindow => {
             let hwnd = handles.main.load(Ordering::Acquire);
-            show_and_focus_window(hwnd);
-            false
+            if hwnd != 0 {
+                (false, Some(Win32WindowOp::ShowMain(hwnd)))
+            } else {
+                ensure_main_window_and_focus(store, cx);
+                (false, None)
+            }
         }
         TrayAction::Exit => {
             let state = store.read(cx).state.clone();
             state.shutdown_live_hooks();
             cx.quit();
-            true
+            (true, None)
         }
     }
 }

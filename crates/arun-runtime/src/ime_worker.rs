@@ -1246,6 +1246,13 @@ impl LiveImeRuntime {
         let _ = self.control_tx.send(ImeControlCommand::SyncFilter);
     }
 
+    /// Registers an additional ARUN window `HWND` with the active lock-free hook filter.
+    pub fn register_hwnd(&self, hwnd: isize) {
+        if hwnd != 0 {
+            self.filter.register_arun_hwnd(hwnd);
+        }
+    }
+
     pub fn select_candidate(&self, index: usize) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.control_tx

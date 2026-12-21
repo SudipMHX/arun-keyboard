@@ -1050,6 +1050,21 @@ impl AppState {
         }
     }
 
+    /// Registers a lazily-created ARUN window `HWND` with the live Win32 mouse/keyboard filter.
+    pub fn register_arun_hwnd(&self, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        if let Some(runtime) = self
+            .live_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            runtime.register_hwnd(hwnd);
+        }
+    }
+
     /// Returns the initialized SQLite table names (verifies [`LearningStore`] wiring).
     pub fn learning_table_names(&self) -> Result<Vec<String>, String> {
         self.learning_store

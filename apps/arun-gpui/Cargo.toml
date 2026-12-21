@@ -26,3 +26,6 @@ unicode-segmentation = "1.10"
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0"
