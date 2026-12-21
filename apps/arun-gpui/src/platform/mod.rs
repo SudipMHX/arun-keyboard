@@ -5,9 +5,9 @@ pub mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    apply_dwm_backdrop, extract_hwnd, hide_window, show_and_focus_window, system_prefers_dark_mode,
-    DwmBackdropMode, SingleInstanceGuard, SingleInstanceOutcome, MAIN_WINDOW_TITLE,
-    SINGLE_INSTANCE_MUTEX_NAME,
+    apply_dwm_backdrop, configure_main_window_chrome_and_icon, extract_hwnd, hide_window,
+    show_and_focus_window, system_prefers_dark_mode, DwmBackdropMode, SingleInstanceGuard,
+    SingleInstanceOutcome, MAIN_WINDOW_TITLE, SINGLE_INSTANCE_MUTEX_NAME,
 };
 
 #[cfg(not(windows))]
@@ -62,6 +62,8 @@ mod fallback {
 
     pub fn apply_dwm_backdrop(_hwnd: isize, _is_dark: bool, _mode: DwmBackdropMode) {}
 
+    pub fn configure_main_window_chrome_and_icon(_hwnd: isize) {}
+
     pub fn system_prefers_dark_mode() -> bool {
         false
     }
@@ -69,7 +71,7 @@ mod fallback {
 
 #[cfg(not(windows))]
 pub use fallback::{
-    apply_dwm_backdrop, extract_hwnd, hide_window, show_and_focus_window, system_prefers_dark_mode,
-    DwmBackdropMode, SingleInstanceGuard, SingleInstanceOutcome, MAIN_WINDOW_TITLE,
-    SINGLE_INSTANCE_MUTEX_NAME,
+    apply_dwm_backdrop, configure_main_window_chrome_and_icon, extract_hwnd, hide_window,
+    show_and_focus_window, system_prefers_dark_mode, DwmBackdropMode, SingleInstanceGuard,
+    SingleInstanceOutcome, MAIN_WINDOW_TITLE, SINGLE_INSTANCE_MUTEX_NAME,
 };

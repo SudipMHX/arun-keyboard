@@ -9,7 +9,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE,
-    HWND,
+    HWND, LPARAM, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -25,8 +25,13 @@ use windows::Win32::System::Threading::{
     INFINITE,
 };
 use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+    CreateIconFromResourceEx, FindWindowW, GetWindowLongPtrW, IsIconic, SendMessageW,
+    SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GCLP_HICON,
+    GCLP_HICONSM, GWL_STYLE, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WM_SETICON,
+    WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 /// Named Win32 mutex used to enforce a single running desktop instance of অরুণ : ARUN.
@@ -339,6 +344,137 @@ unsafe fn set_window_composition_accent(hwnd: HWND, state: u32, abgr_tint: u32) 
         cb_data: size_of::<AccentPolicy>(),
     };
     let _ = func(hwnd, &mut data);
+}
+
+const ARUN_ICON_ICO: &[u8] = include_bytes!("../../../../assets/icons/arun-icon.ico");
+
+fn extract_ico_frame_bytes(ico: &[u8], target_dim: u8) -> Option<&[u8]> {
+    if ico.len() < 6 || u16::from_le_bytes([ico[2], ico[3]]) != 1 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(u32, &[u8])> = None;
+
+    for idx in 0..count {
+        let off = 6 + idx * 16;
+        if off + 16 > ico.len() {
+            break;
+        }
+        let dim = if ico[off] == 0 {
+            256u32
+        } else {
+            u32::from(ico[off])
+        };
+        let size =
+            u32::from_le_bytes([ico[off + 8], ico[off + 9], ico[off + 10], ico[off + 11]]) as usize;
+        let data_off =
+            u32::from_le_bytes([ico[off + 12], ico[off + 13], ico[off + 14], ico[off + 15]])
+                as usize;
+        if data_off.saturating_add(size) > ico.len() || size == 0 {
+            continue;
+        }
+        let slice = &ico[data_off..data_off + size];
+        if dim == u32::from(target_dim) {
+            return Some(slice);
+        }
+        let diff = dim.abs_diff(u32::from(target_dim));
+        if best.is_none_or(|(best_diff, _)| diff < best_diff) {
+            best = Some((diff, slice));
+        }
+    }
+
+    best.map(|(_, slice)| slice)
+}
+
+fn cached_window_hicons() -> (isize, isize) {
+    static HICONS: OnceLock<(isize, isize)> = OnceLock::new();
+    *HICONS.get_or_init(|| {
+        let make_icon = |dim: u8| -> isize {
+            let Some(frame) = extract_ico_frame_bytes(ARUN_ICON_ICO, dim) else {
+                return 0;
+            };
+            // SAFETY: `frame` points to valid embedded PNG/ICO image bytes for process lifetime.
+            let handle = unsafe {
+                CreateIconFromResourceEx(
+                    frame,
+                    true,
+                    0x0003_0000,
+                    i32::from(dim),
+                    i32::from(dim),
+                    LR_DEFAULTCOLOR,
+                )
+            };
+            handle.map_or(0, |h| h.0 as isize)
+        };
+        (make_icon(48), make_icon(16))
+    })
+}
+
+/// Strips OS titlebar & native caption buttons (`WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`)
+/// while preserving resize borders (`WS_THICKFRAME`) and taskbar identity (`WS_EX_APPWINDOW`),
+/// and explicitly binds the updated ARUN taskbar/window icons (`WM_SETICON` + class icon).
+///
+/// Safely no-ops for `hwnd == 0` or invalid handles.
+pub fn configure_main_window_chrome_and_icon(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd_win = HWND(hwnd as *mut c_void);
+
+    // Strip caption/system menu bits so Windows DWM does not draw ghost `— □ ×` caption buttons
+    // on top of the borderless client canvas when `DwmExtendFrameIntoClientArea` is active.
+    let style = unsafe { GetWindowLongPtrW(hwnd_win, GWL_STYLE) } as u32;
+    let strip_mask = WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+    let next_style = style & !strip_mask;
+    if style != 0 && next_style != style {
+        // SAFETY: Updating window style bits with `SetWindowPos(SWP_FRAMECHANGED)` on `hwnd_win`.
+        unsafe {
+            SetWindowLongPtrW(hwnd_win, GWL_STYLE, next_style as isize);
+            let _ = SetWindowPos(
+                hwnd_win,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    let (big_icon, small_icon) = cached_window_hicons();
+    if big_icon != 0 {
+        // SAFETY: `big_icon` is a process-lifetime `HICON` handle created by `CreateIconFromResourceEx`.
+        unsafe {
+            let _ = SendMessageW(
+                hwnd_win,
+                WM_SETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(big_icon),
+            );
+            let _ = SetClassLongPtrW(hwnd_win, GCLP_HICON, big_icon);
+        }
+    }
+    if small_icon != 0 {
+        // SAFETY: `small_icon` is a process-lifetime `HICON` handle created by `CreateIconFromResourceEx`.
+        unsafe {
+            let _ = SendMessageW(
+                hwnd_win,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(small_icon),
+            );
+            let _ = SetClassLongPtrW(hwnd_win, GCLP_HICONSM, small_icon);
+        }
+    }
+
+    let _ = HICON::default();
+    static SHELL_NOTIFIED: AtomicBool = AtomicBool::new(false);
+    if !SHELL_NOTIFIED.swap(true, Ordering::AcqRel) {
+        // Ask Explorer to drop any stale path-cached taskbar icon without blocking.
+        // SAFETY: Null pointers are documented for `SHCNE_ASSOCCHANGED`.
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT, None, None) };
+    }
 }
 
 /// Applies Win32 DWM dark-mode frame (`DWMWA_USE_IMMERSIVE_DARK_MODE = 20`), extends the

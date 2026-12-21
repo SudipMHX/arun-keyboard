@@ -17,8 +17,8 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::platform::{
-    apply_dwm_backdrop, extract_hwnd, hide_window, show_and_focus_window, DwmBackdropMode,
-    MAIN_WINDOW_TITLE,
+    apply_dwm_backdrop, configure_main_window_chrome_and_icon, extract_hwnd, hide_window,
+    show_and_focus_window, DwmBackdropMode, MAIN_WINDOW_TITLE,
 };
 use crate::ui::screens::MainStudioView;
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
@@ -423,6 +423,7 @@ fn open_main_studio_window(
                 )
             };
             window.set_background_appearance(gpui_window_background_for_appearance(&appearance));
+            configure_main_window_chrome_and_icon(hwnd);
             apply_dwm_backdrop(
                 hwnd,
                 appearance.is_dark,

@@ -23,8 +23,7 @@ use gpui::{
 use crate::app_bridge::{ArunStore, StudioTab};
 use crate::ui::components::{
     arun_button, arun_logo_element, badge, bangla_font, feedback_banner, glass_panel,
-    glass_sidebar, glass_toolbar, vector_icon, BadgeTone, ButtonVariant, GlassToolbar, ICON_CLOSE,
-    ICON_MINIMIZE,
+    glass_sidebar, glass_toolbar, vector_icon, BadgeTone, ButtonVariant, ICON_CLOSE, ICON_MINIMIZE,
 };
 use crate::ui::themes::{resolve_window_appearance, theme_display_name, ResolvedAppearance};
 
@@ -240,96 +239,6 @@ impl MainStudioView {
         });
     }
 
-    fn render_custom_titlebar(
-        &self,
-        active_tab: StudioTab,
-        appearance: &ResolvedAppearance,
-        _cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
-        let danger_bg = p.danger_bg;
-        let danger_fg = p.danger;
-        let icon_muted = p.text_secondary;
-        let store_close = self.store.clone();
-
-        let drag_region = div()
-            .id("studio-titlebar-drag")
-            .window_control_area(WindowControlArea::Drag)
-            .flex()
-            .items_center()
-            .gap_2p5()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_3p5()
-            .child(arun_logo_element(18.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_primary)
-                    .child("Arun"),
-            )
-            .child(div().text_xs().text_color(p.text_muted).child("·"))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_secondary)
-                    .truncate()
-                    .child(SharedString::from(active_tab.label())),
-            );
-
-        let min_btn = div()
-            .id("studio-window-minimize")
-            .role(Role::Button)
-            .aria_label("Minimize window")
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(40.0))
-            .h_full()
-            .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(hover_bg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(|_, window, _cx| {
-                window.minimize_window();
-            })
-            .child(vector_icon(ICON_MINIMIZE, 12.0, icon_muted));
-
-        let close_btn = div()
-            .id("studio-window-close")
-            .role(Role::Button)
-            .aria_label("Hide window to tray")
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(42.0))
-            .h_full()
-            .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(move |_, _window, cx| {
-                store_close.read(cx).hide_main_window();
-            })
-            .child(vector_icon(ICON_CLOSE, 12.0, icon_muted));
-
-        GlassToolbar::titlebar(appearance).child(drag_region).child(
-            div()
-                .flex()
-                .items_center()
-                .h_full()
-                .flex_shrink_0()
-                .child(min_btn)
-                .child(close_btn),
-        )
-    }
-
     fn render_header(
         &self,
         appearance: &ResolvedAppearance,
@@ -342,6 +251,11 @@ impl MainStudioView {
         let active_mode_label = format_input_mode_label(&typing_status.input_mode);
         let p = &appearance.palette;
         let store_lang = self.store.clone();
+        let store_close = self.store.clone();
+        let hover_bg = p.hover;
+        let danger_bg = p.danger_bg;
+        let danger_fg = p.danger;
+        let icon_muted = p.text_secondary;
 
         let brand_badge = div()
             .flex()
@@ -351,8 +265,16 @@ impl MainStudioView {
             .size(px(44.0))
             .rounded(px(appearance.radius_md_px().max(8.0)))
             .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
+            .border_color(if appearance.is_glass_backdrop {
+                appearance.glass_border
+            } else {
+                p.border
+            })
+            .bg(if appearance.is_glass_backdrop {
+                appearance.glass_panel_bg
+            } else {
+                p.elevated
+            })
             .child(arun_logo_element(32.0));
 
         let title_row = div()
@@ -378,10 +300,14 @@ impl MainStudioView {
             )));
 
         let left = div()
+            .id("studio-header-drag")
+            .window_control_area(WindowControlArea::Drag)
             .flex()
             .items_center()
+            .flex_1()
             .gap_3p5()
             .min_w_0()
+            .cursor(CursorStyle::OpenHand)
             .child(brand_badge)
             .child(
                 div()
@@ -402,7 +328,10 @@ impl MainStudioView {
             cx.listener(|this, _, _, cx| {
                 this.cycle_input_mode(cx);
             }),
-        );
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        });
 
         let lang_variant = if is_bangla {
             ButtonVariant::Primary
@@ -476,13 +405,75 @@ impl MainStudioView {
 
         let _ = lang_variant;
 
+        let min_btn = div()
+            .id("studio-window-minimize")
+            .role(Role::Button)
+            .aria_label("Minimize window")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(30.0))
+            .rounded(px(appearance.radius_sm_px()))
+            .border_1()
+            .border_color(if appearance.is_glass_backdrop {
+                appearance.glass_border
+            } else {
+                p.border
+            })
+            .bg(if appearance.is_glass_backdrop {
+                appearance.glass_panel_bg
+            } else {
+                p.solid
+            })
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(|_, window, _cx| {
+                window.minimize_window();
+            })
+            .child(vector_icon(ICON_MINIMIZE, 11.0, icon_muted));
+
+        let close_btn = div()
+            .id("studio-window-close")
+            .role(Role::Button)
+            .aria_label("Hide window to tray")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(30.0))
+            .rounded(px(appearance.radius_sm_px()))
+            .border_1()
+            .border_color(if appearance.is_glass_backdrop {
+                appearance.glass_border
+            } else {
+                p.border
+            })
+            .bg(if appearance.is_glass_backdrop {
+                appearance.glass_panel_bg
+            } else {
+                p.solid
+            })
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _window, cx| {
+                store_close.read(cx).hide_main_window();
+            })
+            .child(vector_icon(ICON_CLOSE, 11.0, icon_muted));
+
         let right = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2p5()
             .child(mode_cycle_btn)
-            .child(lang_btn);
+            .child(lang_btn)
+            .child(min_btn)
+            .child(close_btn);
 
         glass_toolbar(appearance)
             .flex_row()
@@ -615,7 +606,6 @@ impl Render for MainStudioView {
             (appearance, snap.active_tab, snap.feedback.clone())
         };
 
-        let titlebar = self.render_custom_titlebar(active_tab, &appearance, cx);
         let header = self.render_header(&appearance, cx);
         let sidebar = self.render_sidebar(active_tab, &appearance, cx);
         let screen_el = self.render_active_screen(active_tab, cx);
@@ -626,7 +616,6 @@ impl Render for MainStudioView {
             .flex_1()
             .min_h_0()
             .p_4()
-            .pt_3()
             .gap_3p5()
             .child(header);
 
@@ -645,7 +634,6 @@ impl Render for MainStudioView {
             .bg(appearance.window_wash)
             .text_color(appearance.palette.text_primary)
             .font_family(appearance.font_ui)
-            .child(titlebar)
             .child(
                 content_shell.child(
                     div()
