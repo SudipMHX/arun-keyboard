@@ -8,7 +8,7 @@ Solutions for common Windows permission, caret tracking, voice recognition, Bang
 
 1. [Typing in Administrator / Elevated Apps (Windows UIPI)](#1-typing-in-administrator--elevated-apps-windows-uipi)
 2. [Caret Tracking Fallback in Browsers, Electron, and Office](#2-caret-tracking-fallback-in-browsers-electron-and-office)
-3. [Voice Typing: Offline Models & WebView2 Web Speech Behavior](#3-voice-typing-offline-models--webview2-web-speech-behavior)
+3. [Voice Typing: Offline Models & Native Provider Setup](#3-voice-typing-offline-models--native-provider-setup)
 4. [Unicode vs. Bijoy 2000 Font Encoding](#4-unicode-vs-bijoy-2000-font-encoding)
 5. [Resetting or Recovering Quarantined Corrupt Settings & Learning DB](#5-resetting-or-recovering-quarantined-corrupt-settings--learning-db)
 6. [Portable Mode (`arun.portable`) & Data Locations](#6-portable-mode-arunportable--data-locations)
@@ -50,14 +50,11 @@ Certain custom-rendered Electron apps, canvas-based editors, remote desktop/VM w
 
 ---
 
-## 3. Voice Typing: Offline Models & WebView2 Web Speech Behavior
+## 3. Voice Typing: Offline Models & Native Provider Setup
 
-### A. `web-speech` (Browser Web Speech API) Errors
-- **`network` or `service-not-allowed` error**: `web-speech` relies on the WebView2 `SpeechRecognition` API, which requires internet access and depends on OS/browser cloud speech service availability in your region. On some Windows WebView2 configurations, `SpeechRecognition` returns a `network` error even when online.
-  - **Fix**: Switch **Voice Typing → Speech-to-Text Provider** to an offline provider (**Local Whisper** or **Sherpa-ONNX**) or **Cloud Whisper (BYOK)**.
-- **`not-allowed` error**: Microphone access is blocked.
-  - **Fix**: Open **Windows Settings → Privacy & security → Microphone**, enable **Microphone access** and **Let desktop apps access your microphone**, then click **Retry** on the Voice Pill.
-- **`no-speech` / `audio-capture` error**: Check that your microphone is connected and selected in **Settings Studio → Voice Typing → Microphone**.
+### A. Upgrading from Legacy `web-speech` Configurations
+- ARUN's native GPUI desktop shell removed the legacy WebView2 browser runtime (`SpeechRecognition` bridge).
+- **Fix**: Open **Settings Studio → Voice Typing** and choose **Local Whisper** (default), **Sherpa-ONNX**, or **Cloud Whisper (BYOK)**. If microphone access fails on Windows, open **Windows Settings → Privacy & security → Microphone** and enable **Microphone access** and **Let desktop apps access your microphone**.
 
 ### B. `local-whisper` (Offline `whisper.cpp`) Missing Model or Binary
 ARUN searches **`%LOCALAPPDATA%\arun\models\whisper\`** (and `...\whisper\bin\` for the executable). Both of the following are required:

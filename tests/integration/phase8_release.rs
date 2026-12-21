@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use arun_desktop_lib::autostart::{format_autostart_command, AUTOSTART_VALUE_NAME, RUN_SUBKEY};
-use arun_desktop_lib::cli::{
+use arun_runtime::autostart::{format_autostart_command, AUTOSTART_VALUE_NAME, RUN_SUBKEY};
+use arun_runtime::cli::{
     is_portable_mode, parse_launch_flags, resolve_portable_paths, version_banner, LaunchFlags,
     PORTABLE_MARKER_FILE,
 };
@@ -62,76 +62,23 @@ fn parse_ico_resolutions(bytes: &[u8]) -> Vec<(u32, u32)> {
 }
 
 #[test]
-fn tauri_conf_phase8_bundle_metadata_and_icon_resolutions_are_valid() {
+fn gpui_nsis_packaging_metadata_and_icon_resolutions_are_valid() {
     let root = workspace_root();
-    let tauri_dir = root.join("apps/arun-desktop/src-tauri");
-    let conf_raw =
-        std::fs::read_to_string(tauri_dir.join("tauri.conf.json")).expect("read tauri.conf.json");
-    let conf: serde_json::Value =
-        serde_json::from_str(&conf_raw).expect("parse tauri.conf.json JSON");
+    let nsis_dir = root.join("packaging/nsis");
+    let installer =
+        std::fs::read_to_string(nsis_dir.join("installer.nsi")).expect("read installer.nsi");
 
-    let bundle = &conf["bundle"];
-    assert_eq!(bundle["active"].as_bool(), Some(true));
+    assert!(installer.contains("RequestExecutionLevel user"));
+    assert!(installer.contains(r#"!include "hooks.nsh""#));
+    assert!(installer.contains("!insertmacro NSIS_HOOK_POSTUNINSTALL"));
+    assert!(installer.contains("MPL-2.0") || root.join("LICENSE.txt").is_file());
+    assert!(installer.contains(r#"LICENSE.txt"#));
+    assert!(installer.contains(r#"Database.db3"#));
+    assert!(installer.contains(r#"autodict.dct"#));
+    assert!(installer.contains(r#"arun-icon.ico"#));
 
-    let targets = bundle["targets"]
-        .as_array()
-        .expect("bundle.targets must be an array");
-    assert!(
-        targets.iter().any(|v| v.as_str() == Some("nsis")),
-        "bundle.targets must include \"nsis\""
-    );
-
-    assert!(
-        !bundle["publisher"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .is_empty(),
-        "bundle.publisher must be non-empty"
-    );
-    assert!(
-        !bundle["copyright"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .is_empty(),
-        "bundle.copyright must be non-empty"
-    );
-    assert_eq!(bundle["license"].as_str(), Some("MPL-2.0"));
-
-    let license_rel = bundle["licenseFile"]
-        .as_str()
-        .expect("bundle.licenseFile must be present");
-    let resolved_license = tauri_dir
-        .join(license_rel)
-        .canonicalize()
-        .expect("resolve licenseFile");
-    let expected_license = root
-        .join("LICENSE.txt")
-        .canonicalize()
-        .expect("canonicalize LICENSE.txt");
-    assert_eq!(resolved_license, expected_license);
-
-    let windows_cfg = &bundle["windows"];
-    assert_eq!(windows_cfg["allowDowngrades"].as_bool(), Some(false));
-
-    let nsis = &windows_cfg["nsis"];
-    assert_eq!(nsis["installMode"].as_str(), Some("currentUser"));
-
-    let hooks_rel = nsis["installerHooks"]
-        .as_str()
-        .expect("bundle.windows.nsis.installerHooks must be present");
-    let resolved_hooks = tauri_dir
-        .join(hooks_rel)
-        .canonicalize()
-        .expect("resolve installerHooks");
-    let expected_hooks = tauri_dir
-        .join("nsis/hooks.nsh")
-        .canonicalize()
-        .expect("canonicalize nsis/hooks.nsh");
-    assert_eq!(resolved_hooks, expected_hooks);
-
-    let ico_bytes = std::fs::read(tauri_dir.join("icons/icon.ico")).expect("read icons/icon.ico");
+    let ico_bytes =
+        std::fs::read(root.join("assets/icons/arun-icon.ico")).expect("read arun-icon.ico");
     let dims: BTreeSet<(u32, u32)> = parse_ico_resolutions(&ico_bytes).into_iter().collect();
     for required in [(16, 16), (32, 32), (48, 48), (256, 256)] {
         assert!(
@@ -143,8 +90,8 @@ fn tauri_conf_phase8_bundle_metadata_and_icon_resolutions_are_valid() {
 
 #[test]
 fn nsis_hooks_cleans_hkcu_run_arun_entry_on_postuninstall() {
-    let hooks_path = workspace_root().join("apps/arun-desktop/src-tauri/nsis/hooks.nsh");
-    let hooks = std::fs::read_to_string(&hooks_path).expect("read nsis/hooks.nsh");
+    let hooks_path = workspace_root().join("packaging/nsis/hooks.nsh");
+    let hooks = std::fs::read_to_string(&hooks_path).expect("read packaging/nsis/hooks.nsh");
 
     assert!(hooks.contains("!macro NSIS_HOOK_POSTUNINSTALL"));
     assert!(hooks.contains("!macroend"));
@@ -155,6 +102,43 @@ fn nsis_hooks_cleans_hkcu_run_arun_entry_on_postuninstall() {
         "hooks.nsh must delete HKCU Run\\ARUN value on uninstall"
     );
     assert!(hooks.contains("ClearErrors"));
+}
+
+#[test]
+fn gpui_migration_has_zero_tauri_react_or_webview2_remnants() {
+    let root = workspace_root();
+    assert!(
+        !root.join("apps/arun-desktop").exists(),
+        "apps/arun-desktop must be removed after GPUI migration"
+    );
+
+    let root_cargo = std::fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
+    assert!(!root_cargo.contains("arun-desktop"));
+    assert!(!root_cargo.contains("tauri"));
+
+    let gpui_cargo =
+        std::fs::read_to_string(root.join("apps/arun-gpui/Cargo.toml")).expect("read gpui Cargo.toml");
+    assert!(gpui_cargo.contains("gpui = \"0.3.0\""));
+    assert!(gpui_cargo.contains("name = \"arun-desktop\""));
+    for forbidden in ["tauri", "wry", "tao", "webview2"] {
+        assert!(
+            !gpui_cargo.to_ascii_lowercase().contains(forbidden),
+            "unexpected {forbidden} dependency in apps/arun-gpui/Cargo.toml"
+        );
+    }
+
+    let themes_reg = std::fs::read_to_string(root.join("apps/arun-gpui/src/ui/themes/registry.rs"))
+        .expect("read themes/registry.rs");
+    for theme_id in arun_core::BUILTIN_THEME_IDS {
+        assert!(
+            themes_reg.contains(&format!("\"{theme_id}\"")),
+            "missing GPUI theme {theme_id}"
+        );
+    }
+
+    let app_bridge = std::fs::read_to_string(root.join("apps/arun-gpui/src/app_bridge.rs"))
+        .expect("read app_bridge.rs");
+    assert!(app_bridge.contains("pub const ALL: [StudioTab; 11]"));
 }
 
 #[test]

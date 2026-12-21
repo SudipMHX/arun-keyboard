@@ -6,8 +6,8 @@ use arun_core::{
     ArunConfig, InputMethodMode, OutputEncoding, TextEditDelta, TypingLanguage, TypingPreviewMode,
     VoiceState,
 };
-use arun_desktop_lib::ime_worker::{ImeCompositionState, ImeOutputAction};
-use arun_desktop_lib::state::TypingStatus;
+use arun_runtime::ime_worker::{ImeCompositionState, ImeOutputAction};
+use arun_runtime::state::TypingStatus;
 use arun_hook::{
     build_delta_plan, build_virtual_key_tap, HookFilterOutcome, HookFilterState, InjectedEvent,
     KeyEvent, ARUN_INJECTED_TAG,
@@ -39,13 +39,8 @@ fn static_source_invariants_hold_for_phase3_hook_and_desktop() {
     let root = workspace_root();
     let mut rs_files = Vec::new();
     collect_rs_files(root.join("crates").join("arun-hook"), &mut rs_files);
-    collect_rs_files(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
-            .join("src"),
-        &mut rs_files,
-    );
+    collect_rs_files(root.join("crates").join("arun-runtime").join("src"), &mut rs_files);
+    collect_rs_files(root.join("apps").join("arun-gpui").join("src"), &mut rs_files);
 
     assert!(!rs_files.is_empty());
 
@@ -132,45 +127,31 @@ fn static_source_invariants_hold_for_phase3_hook_and_desktop() {
     assert!(window_src.contains("WM_MOUSEACTIVATE"));
     assert!(window_src.contains("MA_NOACTIVATE"));
 
-    // Verify CandidatePopup.tsx prevents mouse focus steal & index.css avoids backdrop-filter blur.
-    let popup_tsx = std::fs::read_to_string(
+    // Verify GPUI Candidate overlay window is non-focusable (`focus: false`, `WindowKind::PopUp`).
+    let gpui_windows = std::fs::read_to_string(
         root.join("apps")
-            .join("arun-desktop")
+            .join("arun-gpui")
             .join("src")
-            .join("components")
-            .join("CandidatePopup.tsx"),
+            .join("ui")
+            .join("windows")
+            .join("mod.rs"),
     )
-    .expect("read CandidatePopup.tsx");
-    assert!(popup_tsx.contains("onMouseDown={(event) => event.preventDefault()}"));
+    .expect("read apps/arun-gpui/src/ui/windows/mod.rs");
+    assert!(gpui_windows.contains("CandidateWindowView"));
+    assert!(gpui_windows.contains("focus: false"));
+    assert!(gpui_windows.contains("WindowKind::PopUp"));
+    assert!(gpui_windows.contains("configure_overlay_hwnd(hwnd)"));
 
-    let index_css = std::fs::read_to_string(
+    let candidate_view = std::fs::read_to_string(
         root.join("apps")
-            .join("arun-desktop")
+            .join("arun-gpui")
             .join("src")
-            .join("styles")
-            .join("index.css"),
+            .join("ui")
+            .join("windows")
+            .join("candidate_window.rs"),
     )
-    .expect("read index.css");
-    let candidate_surface_block = index_css
-        .split(".arun-candidate-surface")
-        .nth(1)
-        .and_then(|s| s.split('}').next())
-        .expect(".arun-candidate-surface CSS block must exist");
-    assert!(
-        !candidate_surface_block.contains("backdrop-filter"),
-        "candidate popup surface must not use backdrop-filter blur"
-    );
-
-    // Verify tauri.conf.json marks candidate window non-focusable.
-    let tauri_conf = std::fs::read_to_string(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
-            .join("tauri.conf.json"),
-    )
-    .expect("read tauri.conf.json");
-    assert!(tauri_conf.contains("\"label\": \"candidate\""));
-    assert!(tauri_conf.contains("\"focusable\": false"));
+    .expect("read candidate_window.rs");
+    assert!(candidate_view.contains("MAX_VISIBLE_PREDICTIONS"));
 }
 
 #[test]

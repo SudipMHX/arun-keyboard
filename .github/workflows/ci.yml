@@ -8,7 +8,7 @@ on:
 
 jobs:
   rust:
-    name: Rust Workspace (Windows)
+    name: Rust & GPUI Workspace (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,19 +17,6 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/arun-desktop/pnpm-lock.yaml
-      - name: Build frontend assets for Tauri embed
-        working-directory: apps/arun-desktop
-        run: |
-          pnpm install --frozen-lockfile || pnpm install
-          pnpm build
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Cargo check
@@ -42,24 +29,3 @@ jobs:
         run: cargo test --manifest-path tests/Cargo.toml
       - name: Check benchmarks compile
         run: cargo check --manifest-path benchmarks/Cargo.toml
-
-  frontend:
-    name: Frontend (React + TypeScript)
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: apps/arun-desktop
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/arun-desktop/pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile || pnpm install
-      - name: Typecheck & build
-        run: pnpm build

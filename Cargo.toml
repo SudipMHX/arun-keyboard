@@ -8,7 +8,6 @@ members = [
     "crates/arun-hook",
     "crates/arun-voice",
     "crates/arun-runtime",
-    "apps/arun-desktop/src-tauri",
     "apps/arun-gpui",
 ]
 

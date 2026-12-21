@@ -5,8 +5,8 @@ use arun_core::{
     unicode_to_bijoy, ArunConfig, InputMethodMode, OutputEncoding, TypingLanguage,
     TypingPreviewMode, VoiceState,
 };
-use arun_desktop_lib::ime_worker::{ImeCompositionState, ImeOutputAction};
-use arun_desktop_lib::state::{PopupMode, TypingStatus};
+use arun_runtime::ime_worker::{ImeCompositionState, ImeOutputAction};
+use arun_runtime::state::{PopupMode, TypingStatus};
 use arun_hook::{
     build_delta_plan, build_virtual_key_tap, HookFilterOutcome, HookFilterState, InjectedEvent,
     KeyEvent, ARUN_INJECTED_TAG,

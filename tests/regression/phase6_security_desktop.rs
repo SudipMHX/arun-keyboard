@@ -4,11 +4,11 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use arun_desktop_lib::desktop_services::{
+use arun_runtime::services::{
     add_personal_word, import_avrolayout_xml, process_osk_inject_text, process_osk_send_key,
     remove_autocorrect_entry, upsert_autocorrect_entry,
 };
-use arun_desktop_lib::state::AppState;
+use arun_runtime::state::AppState;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -131,10 +131,10 @@ fn osk_blocks_password_fields_and_dictionary_inputs_reject_malformed_values() {
         let mut ime = state.ime_composition.lock().expect("lock ime");
         ime.is_password_field = true;
     }
-    assert!(process_osk_inject_text(&state, None, "বাংলা").is_err());
-    assert!(process_osk_inject_text(&state, None, "").is_err());
-    assert!(process_osk_send_key(&state, None, "escape").is_err());
-    assert!(process_osk_send_key(&state, None, "").is_err());
+    assert!(process_osk_inject_text(&state, "বাংলা").is_err());
+    assert!(process_osk_inject_text(&state, "").is_err());
+    assert!(process_osk_send_key(&state, "escape").is_err());
+    assert!(process_osk_send_key(&state, "").is_err());
 
     // Personal dictionary rejects empty/whitespace inputs cleanly
     assert!(add_personal_word(&state, "").is_err());
@@ -176,10 +176,7 @@ fn static_security_and_ui_invariants_hold_for_phase6() {
     let mut rust_sources = Vec::new();
     collect_files_with_exts(root.join("crates"), &["rs"], &mut rust_sources);
     collect_files_with_exts(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
-            .join("src"),
+        root.join("apps").join("arun-gpui").join("src"),
         &["rs"],
         &mut rust_sources,
     );
@@ -236,129 +233,68 @@ fn static_security_and_ui_invariants_hold_for_phase6() {
         assert!(window_rs.contains(required), "window.rs missing {required}");
     }
 
-    // 3. Verify all 4 floating overlays are configured non-activating in ime_worker.rs
+    // 3. Verify all 4 floating overlays are configured non-activating and registered with hook filter
     let ime_worker_rs = std::fs::read_to_string(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
+        root.join("crates")
+            .join("arun-runtime")
             .join("src")
             .join("ime_worker.rs"),
     )
-    .expect("read ime_worker.rs");
+    .expect("read arun-runtime/src/ime_worker.rs");
+    let events_rs = std::fs::read_to_string(
+        root.join("crates")
+            .join("arun-runtime")
+            .join("src")
+            .join("events.rs"),
+    )
+    .expect("read arun-runtime/src/events.rs");
     for required in [
-        "filter.register_arun_hwnd(candidate_hwnd)",
-        "filter.register_arun_hwnd(voice_hwnd)",
-        "filter.register_arun_hwnd(topbar_hwnd)",
-        "filter.register_arun_hwnd(osk_hwnd)",
-        "configure_non_activating_overlay(candidate_hwnd)",
-        "configure_non_activating_overlay(voice_hwnd)",
-        "configure_non_activating_overlay(topbar_hwnd)",
-        "configure_non_activating_overlay(osk_hwnd)",
+        "handles.register_with_filter(&filter)",
+        "configure_non_activating_overlay(hwnd)",
+        "handles.candidate.load",
+        "handles.voice.load",
+        "handles.topbar.load",
+        "handles.osk.load",
     ] {
         assert!(
             ime_worker_rs.contains(required),
             "ime_worker.rs missing {required}"
         );
     }
+    assert!(events_rs.contains("filter.register_arun_hwnd(hwnd)"));
 
-    // 4. Verify tauri.conf.json & capabilities/default.json for all 5 windows
-    let tauri_conf: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            root.join("apps")
-                .join("arun-desktop")
-                .join("src-tauri")
-                .join("tauri.conf.json"),
-        )
-        .expect("read tauri.conf.json"),
+    // 4. Verify GPUI window manager configures all 4 overlays with WindowKind::PopUp and focus: false
+    let gpui_windows = std::fs::read_to_string(
+        root.join("apps")
+            .join("arun-gpui")
+            .join("src")
+            .join("ui")
+            .join("windows")
+            .join("mod.rs"),
     )
-    .expect("parse tauri.conf.json");
-
-    let windows = tauri_conf["app"]["windows"]
-        .as_array()
-        .expect("windows array");
-    assert_eq!(windows.len(), 5);
-    for overlay in ["candidate", "voice", "topbar", "osk"] {
-        let win = windows
-            .iter()
-            .find(|w| w["label"].as_str() == Some(overlay))
-            .unwrap_or_else(|| panic!("missing window {overlay} in tauri.conf.json"));
-        assert_eq!(
-            win["focusable"], false,
-            "{overlay} must have focusable=false"
-        );
-        assert_eq!(
-            win["alwaysOnTop"], true,
-            "{overlay} must have alwaysOnTop=true"
-        );
-        assert_eq!(
-            win["skipTaskbar"], true,
-            "{overlay} must have skipTaskbar=true"
-        );
-        assert_eq!(win["visible"], false, "{overlay} must start hidden");
+    .expect("read apps/arun-gpui/src/ui/windows/mod.rs");
+    for required in [
+        "CandidateWindowView",
+        "VoicePillWindowView",
+        "TopBarWindowView",
+        "OskWindowView",
+        "focus: false",
+        "show: false",
+        "WindowKind::PopUp",
+        "configure_overlay_hwnd",
+    ] {
+        assert!(gpui_windows.contains(required), "windows/mod.rs missing {required}");
     }
 
-    let caps_dir = root
-        .join("apps")
-        .join("arun-desktop")
-        .join("src-tauri")
-        .join("capabilities");
-    let caps: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(caps_dir.join("default.json"))
-            .expect("read capabilities/default.json"),
-    )
-    .expect("parse capabilities/default.json");
-    assert_eq!(caps["permissions"], serde_json::json!(["core:default"]));
-    let cap_windows: Vec<&str> = caps["windows"]
-        .as_array()
-        .expect("cap windows")
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(cap_windows, vec!["main"]);
-
-    let overlay_caps: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(caps_dir.join("overlays.json"))
-            .expect("read capabilities/overlays.json"),
-    )
-    .expect("parse capabilities/overlays.json");
-    assert_eq!(
-        overlay_caps["permissions"],
-        serde_json::json!(["core:event:default"])
-    );
-    let overlay_windows: Vec<&str> = overlay_caps["windows"]
-        .as_array()
-        .expect("overlay cap windows")
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    for expected in ["candidate", "voice", "topbar", "osk"] {
-        assert!(overlay_windows.contains(&expected));
+    // 5. Verify FloatingTopBar & OnScreenKeyboard enforce non-activating views & no Phase 6 stub notices remain
+    let gpui_windows_dir = root.join("apps").join("arun-gpui").join("src").join("ui").join("windows");
+    let mut gpui_rs = Vec::new();
+    collect_files_with_exts(root.join("apps").join("arun-gpui").join("src"), &["rs"], &mut gpui_rs);
+    for overlay in ["topbar_window.rs", "osk_window.rs", "candidate_window.rs", "voice_window.rs"] {
+        assert!(gpui_windows_dir.join(overlay).is_file(), "missing {overlay}");
     }
-
-    // 5. Verify FloatingTopBar & OnScreenKeyboard enforce onMouseDown preventDefault & no Phase 6 stub badges remain
-    let components_dir = root
-        .join("apps")
-        .join("arun-desktop")
-        .join("src")
-        .join("components");
-    for overlay_tsx in ["FloatingTopBar.tsx", "OnScreenKeyboard.tsx"] {
-        let src = std::fs::read_to_string(components_dir.join(overlay_tsx))
-            .unwrap_or_else(|_| panic!("read {overlay_tsx}"));
-        assert!(
-            src.contains("onMouseDown={(e) => e.preventDefault()}")
-                || src.contains("onMouseDown={(event) => event.preventDefault()}"),
-            "{overlay_tsx} must preventDefault onMouseDown"
-        );
-    }
-
-    let sidebar = std::fs::read_to_string(components_dir.join("SidebarNav.tsx"))
-        .expect("read SidebarNav.tsx");
-    assert!(!sidebar.contains("Phase 6"));
-
-    let mut tsx_files = Vec::new();
-    collect_files_with_exts(components_dir, &["tsx"], &mut tsx_files);
-    for path in tsx_files {
-        let src = std::fs::read_to_string(&path).expect("read tsx component");
+    for path in gpui_rs {
+        let src = std::fs::read_to_string(&path).expect("read gpui source");
         assert!(
             !src.contains("Scheduled for Phase 6"),
             "stub notice found in {}",

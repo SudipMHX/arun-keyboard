@@ -9,10 +9,10 @@ use arun_core::{
     AppearanceConfig, ArunConfig, ConfigStore, WindowAppearanceOverride, WindowKind,
     BUILTIN_THEME_IDS,
 };
-use arun_desktop_lib::desktop_services::{
+use arun_runtime::services::{
     export_theme_preset, import_theme_preset, ThemePresetPackage,
 };
-use arun_desktop_lib::state::AppState;
+use arun_runtime::state::AppState;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -392,78 +392,36 @@ fn backward_compatibility_loads_phase1_to_phase6_config_without_phase6_1_fields(
 }
 
 #[test]
-fn static_check_all_13_themes_in_registry_and_css_and_overlay_perf_invariants() {
+fn static_check_all_13_themes_in_gpui_registry_and_overlay_perf_invariants() {
     let root = workspace_root();
-    let frontend_src = root.join("apps").join("arun-desktop").join("src");
+    let gpui_ui = root.join("apps").join("arun-gpui").join("src").join("ui");
 
-    let registry_ts = std::fs::read_to_string(frontend_src.join("themes").join("registry.ts"))
-        .expect("read registry.ts");
-    let tokens_css = std::fs::read_to_string(frontend_src.join("styles").join("tokens.css"))
-        .expect("read tokens.css");
-    let themes_css = std::fs::read_to_string(frontend_src.join("styles").join("themes.css"))
-        .expect("read themes.css");
-    let index_css = std::fs::read_to_string(frontend_src.join("styles").join("index.css"))
-        .expect("read index.css");
+    let registry_rs =
+        std::fs::read_to_string(gpui_ui.join("themes").join("registry.rs")).expect("read registry.rs");
+    let resolver_rs =
+        std::fs::read_to_string(gpui_ui.join("themes").join("resolver.rs")).expect("read resolver.rs");
 
-    // 1. All 13 BUILTIN_THEME_IDS must be registered in registry.ts and styled in CSS
-    assert!(
-        tokens_css.contains("liquid-glass"),
-        "tokens.css must define base liquid-glass tokens"
-    );
-    let mut css_theme_overrides = 0usize;
+    // 1. All 13 BUILTIN_THEME_IDS must be registered in GPUI theme registry
     for theme_id in BUILTIN_THEME_IDS {
         assert!(
-            registry_ts.contains(&format!("\"{theme_id}\"")),
-            "themes/registry.ts missing built-in theme ID {theme_id:?}"
+            registry_rs.contains(&format!("\"{theme_id}\"")),
+            "GPUI themes/registry.rs missing built-in theme ID {theme_id:?}"
         );
-        if theme_id == "liquid-glass" {
-            assert!(
-                themes_css.contains("liquid-glass") || tokens_css.contains(":root {"),
-                "base liquid-glass must exist in tokens.css"
-            );
-        } else {
-            let selector = format!(":root[data-theme=\"{theme_id}\"]");
-            assert!(
-                themes_css.contains(&selector),
-                "styles/themes.css missing selector {selector}"
-            );
-            css_theme_overrides += 1;
-        }
     }
-    assert_eq!(css_theme_overrides, 12);
+    assert!(resolver_rs.contains("low_performance_mode"));
 
-    // 2. Floating overlay surfaces must NOT use backdrop-filter: blur() or continuous animations
+    // 2. Floating GPUI overlay views must NOT use continuous timers/polling
     for overlay in [
-        "CandidatePopup.tsx",
-        "VoicePill.tsx",
-        "FloatingTopBar.tsx",
-        "OnScreenKeyboard.tsx",
+        "candidate_window.rs",
+        "voice_window.rs",
+        "topbar_window.rs",
+        "osk_window.rs",
     ] {
-        let tsx = std::fs::read_to_string(frontend_src.join("components").join(overlay))
+        let src = std::fs::read_to_string(gpui_ui.join("windows").join(overlay))
             .unwrap_or_else(|_| panic!("read {overlay}"));
         assert!(
-            !tsx.contains("arun-glass"),
-            "{overlay} must not use .arun-glass (backdrop-filter blur)"
-        );
-        assert!(
-            !tsx.contains("backdrop-blur") && !tsx.contains("backdrop-filter"),
-            "{overlay} must not apply backdrop blur"
-        );
-        assert!(
-            !tsx.contains("animate-pulse")
-                && !tsx.contains("animate-bounce")
-                && !tsx.contains("animate-spin")
-                && !tsx.contains("animate-ping"),
-            "{overlay} must not use constantly animated background classes"
+            !src.contains("std::thread::sleep") && !src.contains("tokio::time::interval"),
+            "{overlay} must not run polling sleep/interval loops"
         );
     }
-
-    // Check index.css overlay surface rule has no backdrop-filter and no @keyframes
-    let overlay_block = index_css
-        .split(".arun-candidate-surface")
-        .nth(1)
-        .expect("overlay surface block in index.css");
-    let overlay_rule = overlay_block.split('}').next().unwrap_or("");
-    assert!(!overlay_rule.contains("backdrop-filter"));
-    assert!(!themes_css.contains("@keyframes") && !index_css.contains("@keyframes"));
 }

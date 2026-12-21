@@ -12,9 +12,9 @@ use arun_core::{
     bijoy_to_unicode, unicode_to_bijoy, AppearanceConfig, ArunConfig, InputMethodMode,
     OutputEncoding, TypingLanguage, TypingPreviewMode, VoiceState,
 };
-use arun_desktop_lib::desktop_services::ThemePresetPackage;
-use arun_desktop_lib::ime_worker::{ImeCompositionState, ImeOutputAction};
-use arun_desktop_lib::state::TypingStatus;
+use arun_runtime::ime_worker::{ImeCompositionState, ImeOutputAction};
+use arun_runtime::services::ThemePresetPackage;
+use arun_runtime::state::TypingStatus;
 use arun_hook::{build_delta_plan, HookFilterState, HotkeyBinding, HotkeySet, KeyEvent};
 use arun_layouts::{
     load_builtin, parse_avrolayout_xml, BuiltInLayout, KeyCode, LayoutEngine, LayoutStyle,

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "অরুণ : ARUN — Native GPUI Desktop Application"
 
+[[bin]]
+name = "arun-desktop"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
 arun-core.workspace = true

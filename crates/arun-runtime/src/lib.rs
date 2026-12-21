@@ -79,7 +79,8 @@ mod tests {
         assert_eq!(info.bangla_name, "অরুণ");
         assert_eq!(info.platform, std::env::consts::OS);
         assert!(info.hook_ready);
-        assert!(info.voice_ready);
+        // Default provider is `"local-whisper"`, which requires model/CLI files on disk.
+        assert!(!info.voice_ready);
         let tables = state.learning_table_names().unwrap();
         assert!(tables.contains(&"user_words".to_string()));
         assert!(tables.contains(&"learned_bigrams".to_string()));
@@ -176,7 +177,7 @@ mod tests {
         assert!(info_json["version"].is_string());
         assert!(info_json["platform"].is_string());
         assert_eq!(info_json["hook_ready"], true);
-        assert_eq!(info_json["voice_ready"], true);
+        assert!(info_json["voice_ready"].is_boolean());
 
         let status_json = serde_json::to_value(state.get_typing_status()).unwrap();
         assert_eq!(status_json["language"], "Bangla");

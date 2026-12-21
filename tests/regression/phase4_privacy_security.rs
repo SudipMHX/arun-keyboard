@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use arun_core::{
     ArunConfig, InputMethodMode, OutputEncoding, TypingLanguage, TypingPreviewMode, VoiceState,
 };
-use arun_desktop_lib::ime_worker::ImeCompositionState;
-use arun_desktop_lib::state::{PopupMode, TypingStatus};
+use arun_runtime::ime_worker::ImeCompositionState;
+use arun_runtime::state::{PopupMode, TypingStatus};
 use arun_hook::KeyEvent;
 use arun_layouts::{load_builtin, BuiltInLayout, LayoutEngine, LayoutStyle};
 use arun_phonetic::{PhoneticOptions, PhoneticSession};
@@ -365,18 +365,18 @@ fn predictor_memory_budget_under_2mib_and_phase4_static_security_invariants() {
     .expect("read predictor.rs");
     assert!(predictor_src.contains("max_suggestions.min(5)"));
 
-    let popup_tsx = std::fs::read_to_string(
+    let candidate_rs = std::fs::read_to_string(
         root.join("apps")
-            .join("arun-desktop")
+            .join("arun-gpui")
             .join("src")
-            .join("components")
-            .join("CandidatePopup.tsx"),
+            .join("ui")
+            .join("windows")
+            .join("candidate_window.rs"),
     )
-    .expect("read CandidatePopup.tsx");
-    assert!(popup_tsx.contains("MAX_VISIBLE_PREDICTIONS = 5"));
-    assert!(popup_tsx.contains("onMouseDown={(event) => event.preventDefault()}"));
+    .expect("read candidate_window.rs");
+    assert!(candidate_rs.contains("MAX_VISIBLE_PREDICTIONS: usize = 5"));
 
-    // 3. Verify no placeholder macros, OutputDebugString, or LowLevelHooksTimeout in Phase 4 crates/apps.
+    // 3. Verify no placeholder macros, OutputDebugString, or LowLevelHooksTimeout in Phase 4+ crates/apps.
     let mut rs_files = Vec::new();
     collect_rs_files(
         root.join("crates").join("arun-predict").join("src"),
@@ -387,10 +387,11 @@ fn predictor_memory_budget_under_2mib_and_phase4_static_security_invariants() {
         &mut rs_files,
     );
     collect_rs_files(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
-            .join("src"),
+        root.join("crates").join("arun-runtime").join("src"),
+        &mut rs_files,
+    );
+    collect_rs_files(
+        root.join("apps").join("arun-gpui").join("src"),
         &mut rs_files,
     );
     for path in &rs_files {

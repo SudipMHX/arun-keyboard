@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arun_core::{ConfigStore, VoiceState};
-use arun_desktop_lib::state::AppState;
-use arun_desktop_lib::voice_runtime::{
+use arun_runtime::state::AppState;
+use arun_runtime::voice_runtime::{
     process_final_voice_transcript, start_voice_typing, submit_voice_transcript,
 };
 use arun_voice::{
@@ -59,17 +59,12 @@ fn collect_files_with_exts(dir: PathBuf, exts: &[&str], out: &mut Vec<PathBuf>) 
 fn static_security_invariants_voice_endpoints_keys_unwraps_subprocess_and_overlay() {
     let root = workspace_root();
 
-    // 1. Scan all Rust, TS/TSX, and config JSON sources for unofficial Google speech endpoints.
+    // 1. Scan all Rust sources for unofficial Google speech endpoints.
     let mut all_sources = Vec::new();
     collect_files_with_exts(root.join("crates"), &["rs"], &mut all_sources);
     collect_files_with_exts(
-        root.join("apps").join("arun-desktop").join("src"),
-        &["ts", "tsx"],
-        &mut all_sources,
-    );
-    collect_files_with_exts(
-        root.join("apps").join("arun-desktop").join("src-tauri"),
-        &["rs", "json"],
+        root.join("apps").join("arun-gpui").join("src"),
+        &["rs"],
         &mut all_sources,
     );
     assert!(!all_sources.is_empty());
@@ -84,14 +79,11 @@ fn static_security_invariants_voice_endpoints_keys_unwraps_subprocess_and_overla
         );
     }
 
-    // 2. Verify 0 hardcoded secrets/tokens and 0 non-test `.unwrap()` across crates/ and src-tauri/src/.
+    // 2. Verify 0 hardcoded secrets/tokens and 0 non-test `.unwrap()` across crates/ and apps/arun-gpui/src/.
     let mut rust_sources = Vec::new();
     collect_files_with_exts(root.join("crates"), &["rs"], &mut rust_sources);
     collect_files_with_exts(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
-            .join("src"),
+        root.join("apps").join("arun-gpui").join("src"),
         &["rs"],
         &mut rust_sources,
     );
@@ -151,46 +143,42 @@ fn static_security_invariants_voice_endpoints_keys_unwraps_subprocess_and_overla
     assert!(providers_src.contains("impl Drop for TempWavFile"));
     assert!(providers_src.contains("std::fs::remove_file(&self.0)"));
 
-    // 4. Verify non-activating overlay setup and focusable: false for "voice" window
-    let tauri_conf = std::fs::read_to_string(
+    // 4. Verify non-activating overlay setup for GPUI Voice Pill window
+    let gpui_windows = std::fs::read_to_string(
         root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
-            .join("tauri.conf.json"),
+            .join("arun-gpui")
+            .join("src")
+            .join("ui")
+            .join("windows")
+            .join("mod.rs"),
     )
-    .expect("read tauri.conf.json");
-    let conf_json: serde_json::Value =
-        serde_json::from_str(&tauri_conf).expect("parse tauri.conf.json");
-    let voice_win = conf_json["app"]["windows"]
-        .as_array()
-        .expect("windows array")
-        .iter()
-        .find(|w| w["label"] == "voice")
-        .expect("voice window config");
-    assert_eq!(voice_win["focusable"], serde_json::Value::Bool(false));
-    assert_eq!(voice_win["alwaysOnTop"], serde_json::Value::Bool(true));
-    assert_eq!(voice_win["skipTaskbar"], serde_json::Value::Bool(true));
-    assert_eq!(voice_win["visible"], serde_json::Value::Bool(false));
+    .expect("read apps/arun-gpui/src/ui/windows/mod.rs");
+    assert!(gpui_windows.contains("VoicePillWindowView"));
+    assert!(gpui_windows.contains("focus: false"));
+    assert!(gpui_windows.contains("show: false"));
+    assert!(gpui_windows.contains("WindowKind::PopUp"));
 
     let ime_worker_src = std::fs::read_to_string(
-        root.join("apps")
-            .join("arun-desktop")
-            .join("src-tauri")
+        root.join("crates")
+            .join("arun-runtime")
             .join("src")
             .join("ime_worker.rs"),
     )
-    .expect("read ime_worker.rs");
-    assert!(ime_worker_src.contains("configure_non_activating_overlay(voice_hwnd)"));
+    .expect("read arun-runtime/src/ime_worker.rs");
+    assert!(ime_worker_src.contains("configure_non_activating_overlay(hwnd)"));
+    assert!(ime_worker_src.contains("handles.register_with_filter(&filter)"));
+    assert!(gpui_windows.contains("configure_overlay_hwnd(hwnd)"));
 
-    let voice_pill_tsx = std::fs::read_to_string(
+    let voice_pill_rs = std::fs::read_to_string(
         root.join("apps")
-            .join("arun-desktop")
+            .join("arun-gpui")
             .join("src")
-            .join("components")
-            .join("VoicePill.tsx"),
+            .join("ui")
+            .join("windows")
+            .join("voice_window.rs"),
     )
-    .expect("read VoicePill.tsx");
-    assert!(voice_pill_tsx.contains("onMouseDown={(event) => event.preventDefault()}"));
+    .expect("read voice_window.rs");
+    assert!(voice_pill_rs.contains("Renders zero continuous timers"));
 }
 
 #[test]
@@ -292,7 +280,9 @@ fn password_field_blocks_voice_injection_and_excluded_apps_and_paused_suppress_l
     let dir = temp_dir("privacy_guards");
     let config_path = dir.join("config.json");
     let db_path = dir.join("learning.db");
-    let state = AppState::initialize(config_path, Some(&db_path)).expect("init AppState");
+    let state = std::sync::Arc::new(
+        AppState::initialize(config_path, Some(&db_path)).expect("init AppState"),
+    );
 
     let mut cfg = state.get_config();
     cfg.voice.enabled = true;
@@ -300,7 +290,7 @@ fn password_field_blocks_voice_injection_and_excluded_apps_and_paused_suppress_l
     cfg.prediction.excluded_apps = vec!["keepassxc.exe".into(), "1password.exe".into()];
     state.update_config(cfg.clone()).expect("update config");
 
-    start_voice_typing(&state, None).expect("start web-speech");
+    start_voice_typing(&state).expect("start web-speech");
 
     // 1. Password field blocks process_final_voice_transcript & submit_voice_transcript completely
     {
@@ -311,7 +301,7 @@ fn password_field_blocks_voice_injection_and_excluded_apps_and_paused_suppress_l
     let blocked_proc = process_final_voice_transcript(&state, "গোপনপাসওয়ার্ড");
     assert!(blocked_proc.is_err());
 
-    let blocked_submit = submit_voice_transcript(&state, None, "গোপনপাসওয়ার্ড".into(), true);
+    let blocked_submit = submit_voice_transcript(&state, "গোপনপাসওয়ার্ড".into(), true);
     assert!(blocked_submit.is_err());
     assert_eq!(state.voice_runtime.get_status().state, VoiceState::Error);
     assert_eq!(
@@ -372,7 +362,9 @@ fn password_field_blocks_voice_injection_and_excluded_apps_and_paused_suppress_l
 fn runtime_api_key_is_ram_only_and_never_written_to_config_json() {
     let dir = temp_dir("ram_only_key");
     let config_path = dir.join("config.json");
-    let state = AppState::initialize(config_path.clone(), None).expect("init AppState");
+    let state = std::sync::Arc::new(
+        AppState::initialize(config_path.clone(), None).expect("init AppState"),
+    );
 
     let secret = "sk-arun-phase5-ram-only-99887766";
     let pill_with_key = state.voice_runtime.set_api_key(Some(secret.into()));
@@ -401,7 +393,7 @@ fn runtime_api_key_is_ram_only_and_never_written_to_config_json() {
     // Also verify remote Cloud Whisper refuses to start if API key is cleared
     let cleared = state.voice_runtime.set_api_key(None);
     assert!(!cleared.has_api_key);
-    let err = start_voice_typing(&state, None).expect_err("missing API key must fail pre-check");
+    let err = start_voice_typing(&state).expect_err("missing API key must fail pre-check");
     assert!(err.contains("API key"));
 
     let _ = std::fs::remove_dir_all(&dir);

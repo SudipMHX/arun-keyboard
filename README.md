@@ -2,7 +2,7 @@
 
 **Bangla Typing, Reimagined.**
 
-অরুণ : ARUN is a lightweight, privacy-first Bangla Keyboard and Input Suite for **Windows 10 and Windows 11**, built with **Rust**, **Tauri 2**, **React**, **TypeScript**, and native Windows APIs (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`, `SetWinEventHook`, `SendInput`, and UIA/MSAA caret tracking).
+অরুণ : ARUN is a lightweight, privacy-first Bangla Keyboard and Input Suite for **Windows 10 and Windows 11**, built purely with **Rust**, **GPUI** (`gpui 0.3.0`, Direct3D 11 / DirectWrite), and native Windows APIs (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`, `SetWinEventHook`, `SendInput`, and UIA/MSAA caret tracking) — with zero browser or WebView runtime overhead.
 
 ---
 
@@ -19,11 +19,11 @@
 - **Next-Word Prediction (100% Offline)**
   - Local unigram, bigram, and trigram prediction engine backed by SQLite (`learning.db`), offering up to 5 next-word suggestions after committing a word.
   - Full user control: view live learned word/N-gram counts and memory footprint, **Pause Learning**, **Clear Learned History**, or exclude sensitive apps (`keepassxc.exe`, `1password.exe`, `bitwarden.exe`, etc.).
-- **Voice Typing (4 Pluggable STT Providers)**
-  - **Browser Web Speech API** (`web-speech`): WebView2 `SpeechRecognition` bridge.
-  - **Local Whisper** (`local-whisper`): 100% offline transcription via `whisper.cpp` (`whisper-cli.exe` + `ggml-*.bin`).
+- **Voice Typing (Native STT Providers)**
+  - **Local Whisper** (`local-whisper`, default): 100% offline transcription via `whisper.cpp` (`whisper-cli.exe` + `ggml-*.bin`).
   - **Sherpa-ONNX** (`sherpa-onnx`): 100% offline transcription via `sherpa-onnx-offline.exe` + ONNX model bundles.
   - **Cloud Whisper API (BYOK)** (`cloud-whisper`): Bring-your-own OpenAI-compatible `/audio/transcriptions` endpoint over HTTPS (or local loopback HTTP); API keys stay strictly in RAM and are never written to disk.
+  - *(Legacy `web-speech` configs from pre-GPUI releases remain valid on load and prompt inside Voice Settings to switch to a native provider, since WebView2 has been retired.)*
   - Supports **Push-to-Talk** or **Toggle** capture, `bn-BD` / `en-US` languages, Voice Activity Detection (VAD) silence & max-utterance timeouts, and spoken Bangla punctuation commands (`দাঁড়ি`, `কমা`, `প্রশ্নবোধক`, `নতুন লাইন`).
 - **Unicode ↔ Bijoy 2000**
   - Toggle live output encoding anywhere between **Unicode** and **Bijoy ANSI** (`Shift+F12`).
@@ -64,7 +64,7 @@
    - While typing a word, press **`Up` / `Down`** or **`Tab`** to cycle phonetic candidates, and **`Space`** or **`Enter`** to commit.
    - After committing a word, press **`1`–`5`**, **`Tab`**, or **`Enter`** to accept a predicted next word.
 4. **Switch keyboard layouts**: Open the layout picker in the **Floating Top Bar**, **Settings Studio → Keyboard Layouts**, or the **On-Screen Keyboard** (`Ctrl+Shift+K`).
-5. **Try Voice Typing**: Enable Voice Typing in **Settings Studio → Voice Typing**, choose a provider (`Web Speech`, `Local Whisper`, `Sherpa-ONNX`, or `Cloud Whisper`), and press/hold **`Ctrl+Shift+V`**.
+5. **Try Voice Typing**: Enable Voice Typing in **Settings Studio → Voice Typing**, choose a provider (`Local Whisper`, `Sherpa-ONNX`, or `Cloud Whisper`), and press/hold **`Ctrl+Shift+V`**.
 6. **Minimize to Tray**: Closing the Settings Studio window hides it quietly to the Windows system tray so ARUN keeps running in the background. Right-click the tray icon for quick actions or **Exit**.
 
 ---
@@ -92,32 +92,27 @@ For elevated apps, caret fallback, offline voice setup, encoding issues, and rec
 
 - **Windows 10 / 11** (`x86_64-pc-windows-msvc`)
 - **Rust toolchain** (stable; see `rust-toolchain.toml`) with `cargo`, `clippy`, and `rustfmt`
-- **Node.js 22+** and **pnpm 9+**
-- **WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10) and Visual Studio C++ Build Tools (MSVC)
+- **Visual Studio C++ Build Tools (MSVC)** and Windows 10/11 SDK
+- **NSIS 3.x** (`makensis.exe`, optional — required only when building the Windows installer via `scripts/build-release.ps1`)
 
 ### Commands
 
 ```powershell
-# 1. Install frontend dependencies and build/test the React + TypeScript UI
-cd apps/arun-desktop
-pnpm install
-pnpm test
-pnpm build
-
-# 2. Verify and test all Rust workspace crates
-cd ../..
+# 1. Verify formatting, compilation, and lints across the Rust + GPUI workspace
 cargo fmt --all -- --check
 cargo check --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 
-# 3. Run workspace integration & security regression suites
+# 2. Run all unit tests (workspace) + integration/security regression suites
+cargo test --workspace
 cargo test --manifest-path tests/Cargo.toml
 
-# 4. Run the desktop app in development mode or build the NSIS installer
-cd apps/arun-desktop
-pnpm tauri dev
-pnpm tauri build
+# 3. Run release-mode IME / prediction / memory benchmarks
+cargo run --manifest-path benchmarks/Cargo.toml --release
+
+# 4. Run the native GPUI app or build release installer + Portable ZIP
+cargo run -p arun-gpui --bin arun-desktop
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
 ```
 
 ---
@@ -127,24 +122,25 @@ pnpm tauri build
 ```text
 arun-app/
 ├── apps/
-│   └── arun-desktop/          # Tauri 2 desktop shell + React 19 / TypeScript / Tailwind CSS v4 UI
-│       ├── src/               # Settings Studio, 13-theme engine, Candidate/Voice/TopBar/OSK overlays
-│       └── src-tauri/         # Rust Tauri host, tray icon, IPC commands, NSIS hooks
+│   └── arun-gpui/             # Native Rust GPUI 0.3 desktop UI (Settings Studio, 13-theme engine, 4 floating overlays, tray)
 ├── assets/
 │   ├── dictionaries/          # Bundled Bangla word DB (Database.db3) & AutoCorrect (autodict.dct)
 │   ├── fonts/                 # Font assets
 │   ├── icons/                 # Application icons (.ico, .png, .svg)
 │   ├── layouts/               # Bundled .avrolayout XML presets (Probhat, National, Munir Optima, Bornona, Avro Easy)
 │   └── models/                # Placeholder directory for offline voice models
-├── benchmarks/                # Criterion/Rust performance benchmarks
+├── benchmarks/                # Release performance & memory benchmark harness
 ├── crates/
 │   ├── arun-core/             # Bangla Unicode utilities, text diffing, config schema, Unicode ↔ Bijoy 2000
 │   ├── arun-phonetic/         # Avro-compatible phonetic transliteration, autocorrect, personal dictionary
 │   ├── arun-layouts/          # Fixed keyboard layouts (.avrolayout XML parser, Modern & Old-style engines)
 │   ├── arun-predict/          # Dictionary lookup, spell checker, N-gram + SQLite next-word prediction
 │   ├── arun-hook/             # Non-blocking Win32 keyboard/mouse/event hooks, 3-tier caret resolver, SendInput
-│   └── arun-voice/            # Native audio capture (cpal), VAD, spoken punctuation, pluggable STT providers
-├── docs/                      # User documentation (SHORTCUTS.md, TROUBLESHOOTING.md)
+│   ├── arun-voice/            # Native audio capture (cpal), VAD, spoken punctuation, pluggable STT providers
+│   └── arun-runtime/          # UI-agnostic orchestration, IME worker, voice runtime, services, CLI/autostart
+├── docs/                      # User & architecture docs (SHORTCUTS.md, TROUBLESHOOTING.md, GPUI migration reports)
+├── packaging/
+│   └── nsis/                  # Standalone per-user NSIS installer & uninstall hooks
 ├── security/                  # Security & privacy verification checklists
 └── tests/                     # Cross-crate integration and security regression test suites
 ```

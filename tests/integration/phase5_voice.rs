@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arun_core::{unicode_to_bijoy, OutputEncoding, TypingLanguage, VoiceState};
-use arun_desktop_lib::state::AppState;
-use arun_desktop_lib::voice_runtime::{
+use arun_runtime::state::AppState;
+use arun_runtime::voice_runtime::{
     decide_voice_hotkey, list_voice_providers, process_final_voice_transcript, start_voice_typing,
     stop_voice_typing, submit_voice_transcript, toggle_voice_typing, VoiceHotkeyDecision,
 };
@@ -142,7 +142,9 @@ fn app_state_voice_runtime_hotkey_composition_commit_encoding_sendinput_and_lear
     let dir = temp_dir("runtime_pipeline");
     let config_path = dir.join("config.json");
     let db_path = dir.join("learning.db");
-    let state = AppState::initialize(config_path, Some(&db_path)).expect("init AppState");
+    let state = std::sync::Arc::new(
+        AppState::initialize(config_path, Some(&db_path)).expect("init AppState"),
+    );
 
     let mut cfg = state.get_config();
     cfg.voice.enabled = true;
@@ -183,7 +185,7 @@ fn app_state_voice_runtime_hotkey_composition_commit_encoding_sendinput_and_lear
         decide_voice_hotkey(true, true, state.get_typing_status().voice_state),
         VoiceHotkeyDecision::Start
     );
-    let started = start_voice_typing(&state, None).expect("start web-speech");
+    let started = start_voice_typing(&state).expect("start web-speech");
     assert_eq!(started.state, VoiceState::Listening);
 
     // Key repeat while Listening in Push-to-Talk is a NoOp
@@ -204,7 +206,7 @@ fn app_state_voice_runtime_hotkey_composition_commit_encoding_sendinput_and_lear
         decide_voice_hotkey(true, false, state.get_typing_status().voice_state),
         VoiceHotkeyDecision::StopAndFlush
     );
-    let stopped = stop_voice_typing(&state, None).expect("stop voice typing");
+    let stopped = stop_voice_typing(&state).expect("stop voice typing");
     assert_eq!(stopped.state, VoiceState::Idle);
 
     // Toggle mode transitions Start -> StopAndFlush on consecutive key_down events
@@ -222,11 +224,11 @@ fn app_state_voice_runtime_hotkey_composition_commit_encoding_sendinput_and_lear
     );
 
     // 2. Restart via toggle_voice_typing and submit interim + final transcript with active phonetic composition
-    let active = toggle_voice_typing(&state, None).expect("toggle on");
+    let active = toggle_voice_typing(&state).expect("toggle on");
     assert_eq!(active.state, VoiceState::Listening);
 
     let interim =
-        submit_voice_transcript(&state, None, "আমার সোনার".into(), false).expect("submit interim");
+        submit_voice_transcript(&state, "আমার সোনার".into(), false).expect("submit interim");
     assert_eq!(interim.interim_text, "আমার সোনার");
 
     // Seed active phonetic composition ("am" -> "আম") before finalized voice transcript arrives
@@ -257,7 +259,7 @@ fn app_state_voice_runtime_hotkey_composition_commit_encoding_sendinput_and_lear
     }
 
     // Submit finalized Bangla voice transcript with spoken punctuation
-    let final_pill = submit_voice_transcript(&state, None, "অরুণস্বপ্ন কমা অরুণআলো দাঁড়ি".into(), true)
+    let final_pill = submit_voice_transcript(&state, "অরুণস্বপ্ন কমা অরুণআলো দাঁড়ি".into(), true)
         .expect("submit final transcript");
     assert_eq!(final_pill.interim_text, "");
     assert_eq!(final_pill.final_text, "অরুণস্বপ্ন, অরুণআলো।");

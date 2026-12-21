@@ -6,16 +6,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arun_core::{unicode_to_bijoy, InputMethodMode};
-use arun_desktop_lib::desktop_services::{
+use arun_runtime::ime_worker::ImeOutputAction;
+use arun_runtime::services::{
     add_personal_word, check_spelling, compute_dock_position, convert_bijoy_to_unicode,
-    convert_unicode_to_bijoy, get_diagnostic_info, get_layout_definition, import_avrolayout_xml,
-    list_layouts, list_personal_words, preview_phonetic, process_osk_inject_text,
-    process_osk_send_key, remove_autocorrect_entry, remove_personal_word, search_autocorrect,
-    upsert_autocorrect_entry, validate_hotkey,
+    convert_unicode_to_bijoy, format_tray_status_label, format_tray_tooltip, get_diagnostic_info,
+    get_layout_definition, import_avrolayout_xml, list_layouts, list_personal_words,
+    preview_phonetic, process_osk_inject_text, process_osk_send_key, remove_autocorrect_entry,
+    remove_personal_word, search_autocorrect, upsert_autocorrect_entry, validate_hotkey,
 };
-use arun_desktop_lib::ime_worker::ImeOutputAction;
-use arun_desktop_lib::state::AppState;
-use arun_desktop_lib::tray::{format_tray_status_label, format_tray_tooltip};
+use arun_runtime::state::AppState;
 use arun_hook::{build_delta_plan, InjectedEvent, KeyEvent, ARUN_INJECTED_TAG};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -355,7 +354,7 @@ fn osk_injection_dock_positioning_and_tray_labels_work_end_to_end() {
     }
 
     let delta_unicode =
-        process_osk_inject_text(&state, None, "বাংলা").expect("inject Unicode via OSK");
+        process_osk_inject_text(&state, "বাংলা").expect("inject Unicode via OSK");
     assert_eq!(delta_unicode.insert, "বাংলা");
     assert!(state
         .phonetic
@@ -368,24 +367,24 @@ fn osk_injection_dock_positioning_and_tray_labels_work_end_to_end() {
 
     // Switch to BijoyAnsi and verify OSK encodes injected text to Bijoy ANSI
     let _ = state.toggle_output_encoding();
-    let delta_bijoy = process_osk_inject_text(&state, None, "বাংলা").expect("inject Bijoy via OSK");
+    let delta_bijoy = process_osk_inject_text(&state, "বাংলা").expect("inject Bijoy via OSK");
     assert_eq!(delta_bijoy.insert, unicode_to_bijoy("বাংলা"));
 
     // OSK virtual-key mapping
     assert_eq!(
-        process_osk_send_key(&state, None, "backspace").expect("backspace"),
+        process_osk_send_key(&state, "backspace").expect("backspace"),
         0x08
     );
     assert_eq!(
-        process_osk_send_key(&state, None, "space").expect("space"),
+        process_osk_send_key(&state, "space").expect("space"),
         0x20
     );
     assert_eq!(
-        process_osk_send_key(&state, None, "enter").expect("enter"),
+        process_osk_send_key(&state, "enter").expect("enter"),
         0x0D
     );
     assert_eq!(
-        process_osk_send_key(&state, None, "tab").expect("tab"),
+        process_osk_send_key(&state, "tab").expect("tab"),
         0x09
     );
 

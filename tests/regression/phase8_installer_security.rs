@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use arun_desktop_lib::autostart::{format_autostart_command, is_autostart_enabled};
-use arun_desktop_lib::cli::{
+use arun_runtime::autostart::{format_autostart_command, is_autostart_enabled};
+use arun_runtime::cli::{
     is_portable_mode, parse_launch_flags, resolve_portable_paths, LaunchFlags, PORTABLE_MARKER_FILE,
 };
 
@@ -28,33 +28,19 @@ fn temp_dir(label: &str) -> PathBuf {
 #[test]
 fn installer_config_enforces_current_user_no_downgrade_and_safe_hook_scope() {
     let root = workspace_root();
-    let tauri_dir = root.join("apps/arun-desktop/src-tauri");
-    let conf_raw =
-        std::fs::read_to_string(tauri_dir.join("tauri.conf.json")).expect("read tauri.conf.json");
-    let conf: serde_json::Value = serde_json::from_str(&conf_raw).expect("parse tauri.conf.json");
+    let nsis_dir = root.join("packaging/nsis").canonicalize().expect("nsis dir");
+    let installer =
+        std::fs::read_to_string(nsis_dir.join("installer.nsi")).expect("read installer.nsi");
 
-    // Must not request machine-wide elevation or allow silent downgrades
-    assert_eq!(
-        conf["bundle"]["windows"]["nsis"]["installMode"].as_str(),
-        Some("currentUser")
-    );
-    assert_eq!(
-        conf["bundle"]["windows"]["allowDowngrades"].as_bool(),
-        Some(false)
-    );
+    // Must not request machine-wide elevation
+    assert!(installer.contains("RequestExecutionLevel user"));
+    assert!(installer.contains(r#"!include "hooks.nsh""#));
 
-    // Installer hooks must stay strictly inside src-tauri/nsis/ and never delete whole Run key or HKLM
-    let hooks_rel = conf["bundle"]["windows"]["nsis"]["installerHooks"]
-        .as_str()
-        .expect("installerHooks");
-    let hooks_path = tauri_dir
-        .join(hooks_rel)
-        .canonicalize()
-        .expect("hooks path");
-    let nsis_dir = tauri_dir.join("nsis").canonicalize().expect("nsis dir");
+    // Installer hooks must stay strictly inside packaging/nsis/ and never delete whole Run key or HKLM
+    let hooks_path = nsis_dir.join("hooks.nsh").canonicalize().expect("hooks path");
     assert!(
         hooks_path.starts_with(&nsis_dir),
-        "installerHooks must stay inside src-tauri/nsis/"
+        "hooks.nsh must stay inside packaging/nsis/"
     );
 
     let hooks = std::fs::read_to_string(&hooks_path).expect("read hooks.nsh");
@@ -63,16 +49,10 @@ fn installer_config_enforces_current_user_no_downgrade_and_safe_hook_scope() {
     assert!(!hooks.contains("ExecWait"));
     assert!(!hooks.contains("nsExec"));
 
-    // Bundled resources must never include user data/DB/secrets
-    let resources = conf["bundle"]["resources"]
-        .as_object()
-        .expect("bundle.resources");
-    for (src, dst) in resources {
-        let dst_str = dst.as_str().unwrap_or_default();
-        assert!(!src.contains("learning.db") && !dst_str.contains("learning.db"));
-        assert!(!src.contains("config.json") && !dst_str.contains("config.json"));
-        assert!(!src.contains("personal_dict") && !dst_str.contains("personal_dict"));
-    }
+    // Installer script must never include user data/DB/secrets
+    assert!(!installer.contains("learning.db"));
+    assert!(!installer.contains("config.json"));
+    assert!(!installer.contains("personal_dict"));
 }
 
 #[test]

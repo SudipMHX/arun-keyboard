@@ -10,11 +10,11 @@ use arun_core::{
     bijoy_to_unicode, compute_edit_delta, unicode_to_bijoy, ArunConfig, ArunError, ConfigStore,
     WindowAppearanceOverride, WindowKind, BUILTIN_THEME_IDS,
 };
-use arun_desktop_lib::desktop_services::{
+use arun_runtime::services::{
     check_spelling, compute_dock_position, export_theme_preset, import_theme_preset, list_layouts,
     preview_phonetic, process_osk_inject_text,
 };
-use arun_desktop_lib::state::AppState;
+use arun_runtime::state::AppState;
 use arun_hook::{
     build_delta_plan, CaretPosition, HookConfig, HookController, HookError, HookFilterOutcome,
     HookFilterState, HotkeyAction, HotkeyBinding, HotkeySet, InjectedEvent, KeyEvent,
@@ -336,7 +336,7 @@ fn fuzz_like_edge_inputs_huge_strings_nul_control_chars_and_utf16_boundaries() {
     }
 
     // OSK text injection with emoji surrogate pair & empty text
-    let delta_emoji = process_osk_inject_text(&state, None, "অরুণ😀").unwrap();
+    let delta_emoji = process_osk_inject_text(&state, "অরুণ😀").unwrap();
     assert_eq!(delta_emoji.insert, "অরুণ😀");
     let plan_emoji = build_delta_plan(&delta_emoji);
     assert_eq!(plan_emoji.len(), (4 + 2) * 2); // 4 BMP + 2 UTF-16 surrogates, each down+up
@@ -536,11 +536,13 @@ fn packaging_assets_licenses_icons_and_zero_gpl_fonts_verified() {
         "unexpected font files in assets/fonts (must ship zero GPL fonts): {font_files:?}"
     );
 
-    // Tauri bundle icons exist
-    let icons_dir = root.join("apps/arun-desktop/src-tauri/icons");
-    for icon in ["32x32.png", "128x128.png", "icon.ico", "icon.png"] {
-        assert!(icons_dir.join(icon).is_file(), "missing bundle icon {icon}");
-    }
+    // GPUI bundle & Win32 icon assets exist
+    let arun_ico = root.join("assets/icons/arun-icon.ico");
+    assert!(arun_ico.is_file(), "missing assets/icons/arun-icon.ico");
+    assert!(
+        root.join("apps/arun-gpui/resources/arun.rc").is_file(),
+        "missing apps/arun-gpui/resources/arun.rc"
+    );
 
     // Built-in layouts list matches expected 6 entries (phonetic + 5 fixed)
     let dir = temp_dir("pkg_layouts");

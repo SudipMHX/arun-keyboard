@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arun_core::{AppearanceConfig, ArunConfig, ConfigStore, InputMethodMode};
-use arun_desktop_lib::desktop_services::{
+use arun_runtime::services::{
     import_avrolayout_xml, import_theme_preset, load_custom_layout_by_id, process_osk_inject_text,
     sanitize_layout_id,
 };
-use arun_desktop_lib::state::AppState;
-use arun_desktop_lib::voice_runtime::submit_voice_transcript;
+use arun_runtime::state::AppState;
+use arun_runtime::voice_runtime::submit_voice_transcript;
 use arun_predict::{LearningStore, NextWordPredictor, PredictionContext, PrivacyGuard};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -214,8 +214,8 @@ fn privacy_controls_sql_injection_and_zero_persisted_secrets_verified() {
         ime.is_password_field = true;
         ime.target_process = Some("notepad.exe".into());
     }
-    assert!(process_osk_inject_text(&state, None, "গোপন").is_err());
-    assert!(submit_voice_transcript(&state, None, "গোপন কথা".to_owned(), true).is_err());
+    assert!(process_osk_inject_text(&state, "গোপন").is_err());
+    assert!(submit_voice_transcript(&state, "গোপন কথা".to_owned(), true).is_err());
 
     let guard = PrivacyGuard::new(false, cfg.prediction.excluded_apps.clone());
     let mut predictor = NextWordPredictor::new();
@@ -273,133 +273,44 @@ fn privacy_controls_sql_injection_and_zero_persisted_secrets_verified() {
 }
 
 #[test]
-fn static_security_csp_overlay_focus_and_supply_chain_invariants() {
+fn static_security_gpui_overlay_focus_and_supply_chain_invariants() {
     let root = workspace_root();
 
-    // 1. tauri.conf.json strict CSP & all 4 floating overlays non-focusable
-    let tauri_conf_raw =
-        std::fs::read_to_string(root.join("apps/arun-desktop/src-tauri/tauri.conf.json"))
-            .expect("read tauri.conf.json");
-    let tauri_conf: serde_json::Value =
-        serde_json::from_str(&tauri_conf_raw).expect("parse tauri.conf.json");
-    let csp = tauri_conf["app"]["security"]["csp"]
-        .as_str()
-        .expect("CSP string");
-    assert!(csp.contains("default-src 'self'"));
-    assert!(!csp.contains("unsafe-eval"));
-    assert!(!csp.contains('*'));
-
-    let windows = tauri_conf["app"]["windows"]
-        .as_array()
-        .expect("windows array");
-    for label in ["candidate", "voice", "topbar", "osk"] {
-        let win = windows
-            .iter()
-            .find(|w| w["label"].as_str() == Some(label))
-            .unwrap_or_else(|| panic!("missing overlay window {label}"));
-        assert_eq!(
-            win["focusable"].as_bool(),
-            Some(false),
-            "{label} must be focusable: false"
-        );
-        assert_eq!(
-            win["decorations"].as_bool(),
-            Some(false),
-            "{label} must be decorations: false"
-        );
-        assert_eq!(
-            win["alwaysOnTop"].as_bool(),
-            Some(true),
-            "{label} must be alwaysOnTop: true"
-        );
-        assert_eq!(
-            win["skipTaskbar"].as_bool(),
-            Some(true),
-            "{label} must be skipTaskbar: true"
-        );
+    // 1. GPUI window manager configures all 4 floating overlays as non-focusing PopUp windows
+    let windows_mod = std::fs::read_to_string(root.join("apps/arun-gpui/src/ui/windows/mod.rs"))
+        .expect("read windows/mod.rs");
+    for symbol in [
+        "CandidateWindowView",
+        "VoicePillWindowView",
+        "TopBarWindowView",
+        "OskWindowView",
+    ] {
+        assert!(windows_mod.contains(symbol), "missing GPUI overlay {symbol}");
     }
+    assert!(windows_mod.contains("focus: false"));
+    assert!(windows_mod.contains("show: false"));
+    assert!(windows_mod.contains("WindowKind::PopUp"));
 
-    // 1b. tauri.conf.json bundle.resources includes dictionaries and MPL-2.0 licenses,
-    // and capabilities/ split restricts overlays to core:event:default only.
-    let resources = tauri_conf["bundle"]["resources"]
-        .as_object()
-        .expect("bundle.resources object");
+    // 1b. Standalone NSIS installer packages dictionaries and MPL-2.0 licenses,
+    //     and GPUI contains zero WebView2 / HTML / React / Tauri references.
+    let installer = std::fs::read_to_string(root.join("packaging/nsis/installer.nsi"))
+        .expect("read packaging/nsis/installer.nsi");
     for required_target in [
-        "assets/dictionaries/Database.db3",
-        "assets/dictionaries/autodict.dct",
-        "assets/dictionaries/LICENSE.txt",
-        "assets/layouts/LICENSE.txt",
+        "Database.db3",
+        "autodict.dct",
+        "assets\\dictionaries\\LICENSE.txt",
+        "assets\\layouts\\LICENSE.txt",
     ] {
         assert!(
-            resources
-                .values()
-                .any(|v| v.as_str() == Some(required_target)),
+            installer.contains(required_target),
             "missing bundled resource target {required_target}"
         );
     }
-    let caps_dir = root.join("apps/arun-desktop/src-tauri/capabilities");
-    let default_caps: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(caps_dir.join("default.json")).expect("read default.json"),
-    )
-    .expect("parse default.json");
-    assert_eq!(default_caps["windows"], serde_json::json!(["main"]));
-    let overlay_caps: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(caps_dir.join("overlays.json")).expect("read overlays.json"),
-    )
-    .expect("parse overlays.json");
-    assert_eq!(
-        overlay_caps["permissions"],
-        serde_json::json!(["core:event:default"])
-    );
 
-    // 2. Frontend code must never use eval / innerHTML / dangerouslySetInnerHTML / new Function
-    let mut frontend_files = Vec::new();
-    collect_files(
-        root.join("apps/arun-desktop/src"),
-        &["ts", "tsx", "css"],
-        &mut frontend_files,
-    );
-    assert!(!frontend_files.is_empty());
-    for file in &frontend_files {
-        let content = std::fs::read_to_string(file).expect("read frontend file");
-        let is_test = file.to_string_lossy().contains(".test.");
-        if !is_test {
-            assert!(
-                !content.contains("dangerouslySetInnerHTML")
-                    && !content.contains(".innerHTML")
-                    && !content.contains("eval(")
-                    && !content.contains("new Function("),
-                "dangerous DOM/JS pattern in {}",
-                file.display()
-            );
-        }
-    }
-
-    // 3. index.css must never apply backdrop-filter blur to floating overlay surface classes
-    let index_css = std::fs::read_to_string(root.join("apps/arun-desktop/src/styles/index.css"))
-        .expect("read index.css");
-    if let Some(overlay_section_idx) = index_css.find(".arun-candidate-surface") {
-        let overlay_css = &index_css[overlay_section_idx..];
-        // Ensure no `backdrop-filter:` property rule appears in the overlay section (comment mention allowed)
-        for line in overlay_css.lines() {
-            let trimmed = line.trim();
-            if !trimmed.starts_with("/*") && !trimmed.starts_with('*') {
-                assert!(
-                    !trimmed.contains("backdrop-filter:"),
-                    "floating overlays must NOT use backdrop-filter: blur(): {trimmed}"
-                );
-            }
-        }
-    }
-
-    // 4. Rust production code (outside #[cfg(test)]) must contain zero todo!/unimplemented!/panic! and zero hardcoded secrets
+    // 2. Rust production code (outside #[cfg(test)]) must contain zero todo!/unimplemented!/panic! and zero hardcoded secrets
     let mut rust_files = Vec::new();
     collect_files(root.join("crates"), &["rs"], &mut rust_files);
-    collect_files(
-        root.join("apps/arun-desktop/src-tauri/src"),
-        &["rs"],
-        &mut rust_files,
-    );
+    collect_files(root.join("apps/arun-gpui/src"), &["rs"], &mut rust_files);
     for file in &rust_files {
         if file.to_string_lossy().contains("\\tests\\")
             || file.to_string_lossy().contains("/tests/")

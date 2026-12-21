@@ -11,8 +11,8 @@ use arun_core::{
     unicode_to_bijoy, ArunConfig, CandidateSource, InputMethodMode, OutputEncoding, TypingLanguage,
     TypingPreviewMode, VoiceState,
 };
-use arun_desktop_lib::ime_worker::{ImeCompositionState, ImeOutputAction};
-use arun_desktop_lib::state::TypingStatus;
+use arun_runtime::ime_worker::{ImeCompositionState, ImeOutputAction};
+use arun_runtime::state::TypingStatus;
 use arun_hook::{
     build_delta_plan, build_virtual_key_tap, CaretPosition, HookFilterOutcome, HookFilterState,
     InjectedEvent, KeyEvent, ARUN_INJECTED_TAG,

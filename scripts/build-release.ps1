@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Builds the Windows NSIS installer, Portable ZIP archive, and SHA-256 checksums for অরুণ : ARUN.
+    Builds the native GPUI Windows NSIS installer, Portable ZIP archive, and SHA-256 checksums for অরুণ : ARUN.
 .DESCRIPTION
     Must be run from Windows PowerShell inside D:\Projects\arun\arun-app (or any subdirectory).
     Outputs release artifacts to <repo_root>\dist-release\.
@@ -14,55 +14,79 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$DesktopDir = Join-Path $RepoRoot "apps\arun-desktop"
-$TauriConfPath = Join-Path $DesktopDir "src-tauri\tauri.conf.json"
-$TauriConf = Get-Content -Raw -Path $TauriConfPath | ConvertFrom-Json
-$Version = [string]$TauriConf.version
+$WorkspaceCargo = Get-Content -Raw -Path (Join-Path $RepoRoot "Cargo.toml")
+if ($WorkspaceCargo -match '(?m)^version\s*=\s*"([^"]+)"') {
+    $Version = $Matches[1]
+} else {
+    $Version = "0.1.0"
+}
 
 $ReleaseOutDir = Join-Path $RepoRoot "dist-release"
 $PortableStageName = "ARUN-$Version-windows-x64-portable"
 $PortableStageDir = Join-Path $ReleaseOutDir $PortableStageName
 $PortableZipPath = Join-Path $ReleaseOutDir "$PortableStageName.zip"
+$ReleaseExe = Join-Path $RepoRoot "target\release\arun-desktop.exe"
+$NsisScript = Join-Path $RepoRoot "packaging\nsis\installer.nsi"
+$SetupExeName = "ARUN_${Version}_x64-setup.exe"
+$OutSetupPath = Join-Path $ReleaseOutDir $SetupExeName
 
-Write-Host "=== অরুণ : ARUN Release Packager (v$Version) ===" -ForegroundColor Cyan
+function Find-MakeNsis {
+    $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $localCandidates = @(
+        (Join-Path $env:LOCALAPPDATA "tauri\NSIS-3.13\makensis.exe"),
+        (Join-Path $env:LOCALAPPDATA "tauri\NSIS-3.13\Bin\makensis.exe"),
+        "C:\Program Files (x86)\NSIS\makensis.exe",
+        "C:\Program Files\NSIS\makensis.exe"
+    )
+    foreach ($candidate in $localCandidates) {
+        if (Test-Path $candidate) { return $candidate }
+    }
+    throw "makensis.exe not found in PATH or standard NSIS installation folders."
+}
 
-Push-Location $DesktopDir
+Write-Host "=== অরুণ : ARUN Release Packager (GPUI Native v$Version) ===" -ForegroundColor Cyan
+
+Push-Location $RepoRoot
 try {
     if (-not $SkipInstallerBuild) {
-        Write-Host "[1/4] Building NSIS installer with Tauri 2..." -ForegroundColor Yellow
-        & pnpm exec tauri build --bundles nsis
+        Write-Host "[1/4] Building native GPUI release binary (arun-desktop.exe)..." -ForegroundColor Yellow
+        & cargo build --release -p arun-gpui --bin arun-desktop
         if ($LASTEXITCODE -ne 0) {
-            throw "pnpm tauri build --bundles nsis failed with exit code $LASTEXITCODE"
+            throw "cargo build --release -p arun-gpui --bin arun-desktop failed with exit code $LASTEXITCODE"
         }
     } else {
-        Write-Host "[1/4] Skipping Tauri build (-SkipInstallerBuild)." -ForegroundColor DarkGray
+        Write-Host "[1/4] Skipping cargo/NSIS rebuild (-SkipInstallerBuild)." -ForegroundColor DarkGray
     }
 }
 finally {
     Pop-Location
 }
 
-$ReleaseExe = Join-Path $RepoRoot "target\release\arun-desktop.exe"
 if (-not (Test-Path $ReleaseExe)) {
     throw "Release executable not found at $ReleaseExe"
 }
 
-$NsisDir = Join-Path $RepoRoot "target\release\bundle\nsis"
-$SetupExe = Get-ChildItem -Path $NsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $SetupExe) {
-    throw "NSIS installer executable not found in $NsisDir"
-}
+if (-not $SkipInstallerBuild -or -not (Test-Path $OutSetupPath)) {
+    if (Test-Path $ReleaseOutDir) {
+        Remove-Item -Recurse -Force $ReleaseOutDir
+    }
+    New-Item -ItemType Directory -Path $ReleaseOutDir | Out-Null
 
-if (Test-Path $ReleaseOutDir) {
-    Remove-Item -Recurse -Force $ReleaseOutDir
+    Write-Host "[2/4] Building NSIS installer with makensis..." -ForegroundColor Yellow
+    $MakeNsis = Find-MakeNsis
+    & $MakeNsis "/DVERSION=$Version" "/DRELEASE_EXE=$ReleaseExe" "/DOUT_FILE=$OutSetupPath" $NsisScript
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutSetupPath)) {
+        throw "makensis failed with exit code $LASTEXITCODE"
+    }
+} else {
+    Write-Host "[2/4] Reusing existing NSIS installer at $OutSetupPath." -ForegroundColor DarkGray
 }
-New-Item -ItemType Directory -Path $ReleaseOutDir | Out-Null
-
-Write-Host "[2/4] Copying NSIS installer..." -ForegroundColor Yellow
-$OutSetupPath = Join-Path $ReleaseOutDir $SetupExe.Name
-Copy-Item -Path $SetupExe.FullName -Destination $OutSetupPath -Force
 
 Write-Host "[3/4] Staging Portable ZIP..." -ForegroundColor Yellow
+if (Test-Path $PortableStageDir) {
+    Remove-Item -Recurse -Force $PortableStageDir
+}
 New-Item -ItemType Directory -Path $PortableStageDir | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $PortableStageDir "assets\dictionaries") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $PortableStageDir "assets\layouts") -Force | Out-Null

@@ -16,7 +16,7 @@
 
 ## 2. Phased Migration Roadmap
 
-### Phase 1 — Audit & Architecture *(Current — Complete)*
+### Phase 1 — Audit & Architecture *(Complete)*
 - Produce `docs/GPUI_MIGRATION_AUDIT.md`, `docs/EXISTING_FEATURE_INVENTORY.md`, `docs/ARCHITECTURE_BEFORE_AFTER.md`, and `docs/GPUI_MIGRATION_PLAN.md`.
 - Commit: `docs: add GPUI migration audit and architecture plan`.
 

@@ -344,7 +344,7 @@ impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            provider: "web-speech".into(),
+            provider: "local-whisper".into(),
             language: "bn-BD".into(),
             push_to_talk: true,
             spoken_punctuation: true,

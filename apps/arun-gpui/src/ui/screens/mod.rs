@@ -97,58 +97,113 @@ impl MainStudioView {
     }
 
     fn ensure_active_screen(&mut self, tab: StudioTab, cx: &mut Context<Self>) {
+        let store = self.store.clone();
         match tab {
-            StudioTab::Dashboard if self.dashboard.is_none() => {
-                self.dashboard = Some(cx.new(|cx| DashboardScreen::new(self.store.clone(), cx)));
+            StudioTab::Dashboard => {
+                self.dashboard
+                    .get_or_insert_with(|| cx.new(|cx| DashboardScreen::new(store, cx)));
             }
-            StudioTab::General if self.general.is_none() => {
-                self.general = Some(cx.new(|cx| GeneralScreen::new(self.store.clone(), cx)));
+            StudioTab::General => {
+                self.general
+                    .get_or_insert_with(|| cx.new(|cx| GeneralScreen::new(store, cx)));
             }
-            StudioTab::Phonetic if self.phonetic.is_none() => {
-                self.phonetic = Some(cx.new(|cx| PhoneticScreen::new(self.store.clone(), cx)));
+            StudioTab::Phonetic => {
+                self.phonetic
+                    .get_or_insert_with(|| cx.new(|cx| PhoneticScreen::new(store, cx)));
             }
-            StudioTab::Layouts if self.layouts.is_none() => {
-                self.layouts = Some(cx.new(|cx| LayoutsScreen::new(self.store.clone(), cx)));
+            StudioTab::Layouts => {
+                self.layouts
+                    .get_or_insert_with(|| cx.new(|cx| LayoutsScreen::new(store, cx)));
             }
-            StudioTab::Prediction if self.prediction.is_none() => {
-                self.prediction = Some(cx.new(|cx| PredictionScreen::new(self.store.clone(), cx)));
+            StudioTab::Prediction => {
+                self.prediction
+                    .get_or_insert_with(|| cx.new(|cx| PredictionScreen::new(store, cx)));
             }
-            StudioTab::Voice if self.voice.is_none() => {
-                self.voice = Some(cx.new(|cx| VoiceScreen::new(self.store.clone(), cx)));
+            StudioTab::Voice => {
+                self.voice
+                    .get_or_insert_with(|| cx.new(|cx| VoiceScreen::new(store, cx)));
             }
-            StudioTab::Appearance if self.appearance.is_none() => {
-                self.appearance = Some(cx.new(|cx| AppearanceScreen::new(self.store.clone(), cx)));
+            StudioTab::Appearance => {
+                self.appearance
+                    .get_or_insert_with(|| cx.new(|cx| AppearanceScreen::new(store, cx)));
             }
-            StudioTab::Shortcuts if self.shortcuts.is_none() => {
-                self.shortcuts = Some(cx.new(|cx| ShortcutsScreen::new(self.store.clone(), cx)));
+            StudioTab::Shortcuts => {
+                self.shortcuts
+                    .get_or_insert_with(|| cx.new(|cx| ShortcutsScreen::new(store, cx)));
             }
-            StudioTab::Dictionary if self.dictionary.is_none() => {
-                self.dictionary = Some(cx.new(|cx| DictionaryScreen::new(self.store.clone(), cx)));
+            StudioTab::Dictionary => {
+                self.dictionary
+                    .get_or_insert_with(|| cx.new(|cx| DictionaryScreen::new(store, cx)));
             }
-            StudioTab::Tools if self.tools.is_none() => {
-                self.tools = Some(cx.new(|cx| ToolsScreen::new(self.store.clone(), cx)));
+            StudioTab::Tools => {
+                self.tools
+                    .get_or_insert_with(|| cx.new(|cx| ToolsScreen::new(store, cx)));
             }
-            StudioTab::About if self.about.is_none() => {
-                self.about = Some(cx.new(|cx| AboutScreen::new(self.store.clone(), cx)));
+            StudioTab::About => {
+                self.about
+                    .get_or_insert_with(|| cx.new(|cx| AboutScreen::new(store, cx)));
             }
-            _ => {}
         }
     }
 
     fn render_active_screen(&mut self, tab: StudioTab, cx: &mut Context<Self>) -> AnyElement {
-        self.ensure_active_screen(tab, cx);
+        let store = self.store.clone();
         match tab {
-            StudioTab::Dashboard => self.dashboard.clone().unwrap().into_any_element(),
-            StudioTab::General => self.general.clone().unwrap().into_any_element(),
-            StudioTab::Phonetic => self.phonetic.clone().unwrap().into_any_element(),
-            StudioTab::Layouts => self.layouts.clone().unwrap().into_any_element(),
-            StudioTab::Prediction => self.prediction.clone().unwrap().into_any_element(),
-            StudioTab::Voice => self.voice.clone().unwrap().into_any_element(),
-            StudioTab::Appearance => self.appearance.clone().unwrap().into_any_element(),
-            StudioTab::Shortcuts => self.shortcuts.clone().unwrap().into_any_element(),
-            StudioTab::Dictionary => self.dictionary.clone().unwrap().into_any_element(),
-            StudioTab::Tools => self.tools.clone().unwrap().into_any_element(),
-            StudioTab::About => self.about.clone().unwrap().into_any_element(),
+            StudioTab::Dashboard => self
+                .dashboard
+                .get_or_insert_with(|| cx.new(|cx| DashboardScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::General => self
+                .general
+                .get_or_insert_with(|| cx.new(|cx| GeneralScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Phonetic => self
+                .phonetic
+                .get_or_insert_with(|| cx.new(|cx| PhoneticScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Layouts => self
+                .layouts
+                .get_or_insert_with(|| cx.new(|cx| LayoutsScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Prediction => self
+                .prediction
+                .get_or_insert_with(|| cx.new(|cx| PredictionScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Voice => self
+                .voice
+                .get_or_insert_with(|| cx.new(|cx| VoiceScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Appearance => self
+                .appearance
+                .get_or_insert_with(|| cx.new(|cx| AppearanceScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Shortcuts => self
+                .shortcuts
+                .get_or_insert_with(|| cx.new(|cx| ShortcutsScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Dictionary => self
+                .dictionary
+                .get_or_insert_with(|| cx.new(|cx| DictionaryScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::Tools => self
+                .tools
+                .get_or_insert_with(|| cx.new(|cx| ToolsScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
+            StudioTab::About => self
+                .about
+                .get_or_insert_with(|| cx.new(|cx| AboutScreen::new(store, cx)))
+                .clone()
+                .into_any_element(),
         }
     }
 
