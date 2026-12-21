@@ -1,7 +1,6 @@
-//! About, Developer & Avro Credits, Diagnostics, Keyboard Cheat Sheet, and Licenses screen.
+//! About, Developer & Avro Credits, and Open-Source Licenses screen.
 
 use arun_core::WindowKind;
-use arun_runtime::services::get_diagnostic_info;
 use gpui::{
     div, prelude::*, px, Context, CursorStyle, Div, Entity, FontWeight, Render, Role, SharedString,
     Subscription, Window,
@@ -11,18 +10,6 @@ use crate::app_bridge::ArunStore;
 use crate::ui::components::{arun_card, arun_logo_element, badge, section_header, BadgeTone};
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
-fn format_thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (idx, ch) in digits.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out.chars().rev().collect()
-}
-
 /// Non-numerical contributor acknowledgement entries honoring the original Avro Keyboard authors.
 const AVRO_CREDITS: [(&str, &str); 4] = [
     ("Mehdi Hasan Khan", "Original Developer & Maintainer"),
@@ -31,8 +18,7 @@ const AVRO_CREDITS: [(&str, &str); 4] = [
     ("Muhammad Mominul Huque", "Core Contributor"),
 ];
 
-/// About & Diagnostics screen displaying branding, developer/AI/project info, Avro credits,
-/// storage diagnostics, shortcuts, and open-source licenses.
+/// About screen displaying branding, developer/AI/project info, Avro credits, and open-source licenses.
 pub struct AboutScreen {
     store: Entity<ArunStore>,
     _store_subscription: Subscription,
@@ -116,52 +102,13 @@ impl AboutScreen {
             )
         }
     }
-
-    fn render_diag_row(
-        &self,
-        label: &'static str,
-        value: impl Into<SharedString>,
-        appearance: &ResolvedAppearance,
-    ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .px_3()
-            .py_2()
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.text_muted)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .font_family(appearance.font_mono)
-                    .text_xs()
-                    .text_color(appearance.palette.text_primary)
-                    .child(value.into()),
-            )
-    }
 }
 
 impl Render for AboutScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = self.resolved_appearance(cx);
         let p = &appearance.palette;
-        let (app_info, shortcuts, diagnostics) = {
-            let s = self.store.read(cx);
-            (
-                s.state.app_info(),
-                s.config.shortcuts.clone(),
-                get_diagnostic_info(&s.state),
-            )
-        };
+        let app_info = self.store.read(cx).state.app_info();
 
         let root = div().flex().flex_col().gap_4().w_full();
 
@@ -230,11 +177,11 @@ impl Render for AboutScreen {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_primary)
-                        .child(format!("v{} · {}", diagnostics.version, diagnostics.platform)),
+                        .child(format!("v{} · {}", app_info.version, app_info.platform)),
                 ),
         );
 
-        // Developer, AI Development & Project Cards
+        // Developer, AI Development & Project Card
         let developer_card = arun_card(&appearance)
             .gap_3()
             .child(section_header(
@@ -327,140 +274,6 @@ impl Render for AboutScreen {
             .child(developer_card)
             .child(avro_credits_card);
 
-        // Diagnostics & Local Storage Paths Card
-        let learning_db = diagnostics
-            .learning_db_path
-            .unwrap_or_else(|| "In-memory / Not configured".to_string());
-        let personal_dict = diagnostics
-            .personal_dict_path
-            .unwrap_or_else(|| "Not configured".to_string());
-
-        let diagnostics_card = arun_card(&appearance)
-            .gap_3()
-            .min_w_0()
-            .child(section_header(
-                "Diagnostics & Local Storage Paths",
-                "All personal learning and configuration data stay 100% local",
-                Some((SharedString::from("100% Local"), BadgeTone::Success)),
-                &appearance,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.render_diag_row(
-                        "Config File",
-                        diagnostics.config_path,
-                        &appearance,
-                    ))
-                    .child(self.render_diag_row(
-                        "Learning SQLite Database",
-                        learning_db,
-                        &appearance,
-                    ))
-                    .child(self.render_diag_row("Personal Dictionary", personal_dict, &appearance))
-                    .child(self.render_diag_row(
-                        "Custom Layouts Directory",
-                        diagnostics.layouts_dir,
-                        &appearance,
-                    ))
-                    .child(self.render_diag_row(
-                        "Voice Models Directory",
-                        diagnostics.models_dir,
-                        &appearance,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.elevated)
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text_muted)
-                                    .child("Loaded Bangla Dictionary Words"),
-                            )
-                            .child(badge(
-                                format_thousands(diagnostics.dictionary_word_count),
-                                BadgeTone::Accent,
-                                &appearance,
-                            )),
-                    ),
-            );
-
-        // Keyboard Shortcuts Cheat Sheet Card
-        let shortcut_items: [(&str, String); 6] = [
-            ("Toggle বাংলা / English", shortcuts.toggle_language),
-            (
-                "Toggle Unicode / Bijoy ANSI",
-                shortcuts.toggle_output_encoding,
-            ),
-            ("Voice Typing Pill", shortcuts.voice_typing),
-            (
-                "On-Screen Keyboard (Avro Mouse)",
-                shortcuts.on_screen_keyboard,
-            ),
-            (
-                "Cycle Candidates / Accept Prediction",
-                "↑ / ↓ / Tab".to_string(),
-            ),
-            (
-                "Commit / Dismiss Candidate",
-                "Space / Enter / Esc".to_string(),
-            ),
-        ];
-
-        let mut shortcut_list = div().flex().flex_col().gap_1p5();
-        for (label, binding) in shortcut_items {
-            shortcut_list = shortcut_list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
-                    .child(div().text_xs().text_color(p.text_secondary).child(label))
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.solid)
-                            .font_family(appearance.font_mono)
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.accent)
-                            .child(SharedString::from(binding)),
-                    ),
-            );
-        }
-
-        let shortcuts_card = arun_card(&appearance)
-            .gap_3()
-            .child(section_header(
-                "Keyboard Shortcuts Cheat Sheet",
-                "Active global hotkeys and inline candidate navigation",
-                None,
-                &appearance,
-            ))
-            .child(shortcut_list);
-
         // Open-Source Attribution & Licenses Card
         let licenses_card = arun_card(&appearance)
             .gap_3()
@@ -509,22 +322,8 @@ impl Render for AboutScreen {
                     ),
             );
 
-        let right_col = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .min_w_0()
-            .child(shortcuts_card)
-            .child(licenses_card);
-
-        let main_grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_4()
-            .w_full()
-            .child(diagnostics_card)
-            .child(right_col);
-
-        root.child(hero_card).child(credits_grid).child(main_grid)
+        root.child(hero_card)
+            .child(credits_grid)
+            .child(licenses_card)
     }
 }

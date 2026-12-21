@@ -1,4 +1,4 @@
-//! Minimal, non-activating Floating Bar overlay with logo dropdown menu, language toggle, and mic.
+//! Minimal, compact, non-activating Floating Bar overlay with logo dropdown menu.
 
 use std::sync::atomic::Ordering;
 
@@ -12,17 +12,16 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_logo_element, bangla_font, card_box_shadow, vector_icon, ICON_AVRO_MOUSE,
-    ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC, ICON_MIC_ACTIVE, ICON_SETTINGS,
-    ICON_TRAY,
+    arun_logo_element, bangla_font, vector_icon, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN,
+    ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC, ICON_MIC_ACTIVE, ICON_SETTINGS, ICON_TRAY,
 };
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
-const COMPACT_WIDTH: i32 = 228;
-const COMPACT_HEIGHT: i32 = 50;
-const EXPANDED_WIDTH: i32 = 248;
-const MENU_HEIGHT: i32 = 236;
-const MENU_WITH_LAYOUTS_HEIGHT: i32 = 364;
+const COMPACT_WIDTH: i32 = 174;
+const COMPACT_HEIGHT: i32 = 42;
+const EXPANDED_WIDTH: i32 = 216;
+const MENU_HEIGHT: i32 = 204;
+const MENU_WITH_LAYOUTS_HEIGHT: i32 = 320;
 
 /// Minimal non-activating GPUI Floating Bar overlay.
 pub struct TopBarWindowView {
@@ -114,19 +113,15 @@ impl TopBarWindowView {
         let danger_bg = p.danger_bg;
         let mut menu_box = div()
             .id("topbar-logo-dropdown")
-            .w(px((EXPANDED_WIDTH - 8) as f32))
+            .w(px((EXPANDED_WIDTH - 4) as f32))
             .rounded(px(appearance.radius_md_px()))
             .border_1()
             .border_color(p.border)
             .bg(p.popup)
-            .p_1p5()
+            .p_1()
             .flex()
             .flex_col()
-            .gap_1();
-
-        if let Some(shadow) = card_box_shadow(appearance) {
-            menu_box = menu_box.shadow(vec![shadow]);
-        }
+            .gap_0p5();
 
         // 1. Avro Mouse
         let avro_mouse_item = div()
@@ -137,8 +132,8 @@ impl TopBarWindowView {
             .items_center()
             .justify_between()
             .gap_2()
-            .px_2p5()
-            .py_1p5()
+            .px_2()
+            .py_1()
             .rounded(px(appearance.radius_sm_px()))
             .bg(if osk_visible {
                 p.accent_soft
@@ -162,7 +157,7 @@ impl TopBarWindowView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(vector_icon(ICON_AVRO_MOUSE, 15.0, icon_color))
+                    .child(vector_icon(ICON_AVRO_MOUSE, 14.0, icon_color))
                     .child("Avro Mouse"),
             )
             .child(div().size(px(6.0)).rounded_full().bg(if osk_visible {
@@ -179,9 +174,9 @@ impl TopBarWindowView {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_2p5()
-            .py_1p5()
+            .gap_1p5()
+            .px_2()
+            .py_1()
             .rounded(px(appearance.radius_sm_px()))
             .bg(if self.layouts_expanded {
                 p.accent_soft
@@ -206,7 +201,7 @@ impl TopBarWindowView {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .child(vector_icon(ICON_LAYOUT, 15.0, icon_color))
+                    .child(vector_icon(ICON_LAYOUT, 14.0, icon_color))
                     .child("Change Layout"),
             )
             .child(
@@ -219,7 +214,7 @@ impl TopBarWindowView {
                         div()
                             .text_size(px(10.0))
                             .text_color(p.text_muted)
-                            .max_w(px(74.0))
+                            .max_w(px(62.0))
                             .truncate()
                             .child(SharedString::from(active_layout_name.to_string())),
                     )
@@ -229,7 +224,7 @@ impl TopBarWindowView {
                         } else {
                             ICON_CHEVRON_RIGHT
                         },
-                        12.0,
+                        11.0,
                         p.text_muted,
                     )),
             );
@@ -242,9 +237,9 @@ impl TopBarWindowView {
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .max_h(px(122.0))
+                .max_h(px(110.0))
                 .overflow_y_scroll()
-                .px_1p5()
+                .px_1()
                 .py_1()
                 .rounded(px(appearance.radius_sm_px()))
                 .border_1()
@@ -308,8 +303,8 @@ impl TopBarWindowView {
             .flex()
             .items_center()
             .gap_2()
-            .px_2p5()
-            .py_1p5()
+            .px_2()
+            .py_1()
             .rounded(px(appearance.radius_sm_px()))
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
@@ -321,7 +316,7 @@ impl TopBarWindowView {
                 this.store.read(cx).show_main_window();
                 this.close_menu(cx);
             }))
-            .child(vector_icon(ICON_SETTINGS, 15.0, icon_color))
+            .child(vector_icon(ICON_SETTINGS, 14.0, icon_color))
             .child("Settings");
 
         // Divider + 4. Jump to Tray
@@ -334,8 +329,8 @@ impl TopBarWindowView {
             .flex()
             .items_center()
             .gap_2()
-            .px_2p5()
-            .py_1p5()
+            .px_2()
+            .py_1()
             .rounded(px(appearance.radius_sm_px()))
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
@@ -349,7 +344,7 @@ impl TopBarWindowView {
                     s.hide_topbar(cx);
                 });
             }))
-            .child(vector_icon(ICON_TRAY, 15.0, icon_color))
+            .child(vector_icon(ICON_TRAY, 14.0, icon_color))
             .child("Jump to Tray");
 
         menu_box
@@ -395,8 +390,8 @@ impl Render for TopBarWindowView {
             .aria_label("Open Arun menu")
             .flex()
             .items_center()
-            .gap_1()
-            .h(px(30.0))
+            .gap_0p5()
+            .h(px(26.0))
             .px_1p5()
             .rounded(px(appearance.radius_sm_px()))
             .bg(if self.menu_open {
@@ -416,10 +411,10 @@ impl Render for TopBarWindowView {
                 this.sync_hwnd_for_menu_state(cx);
                 cx.notify();
             }))
-            .child(arun_logo_element(22.0))
-            .child(vector_icon(ICON_CHEVRON_DOWN, 11.0, p.text_muted));
+            .child(arun_logo_element(18.0))
+            .child(vector_icon(ICON_CHEVRON_DOWN, 10.0, p.text_muted));
 
-        // Clean Language Toggle ("বাংলা" or "English")
+        // Compact Language Toggle ("বাংলা" or "English")
         let lang_bg = if is_bangla { p.accent } else { p.elevated };
         let lang_fg = if is_bangla {
             p.pill_text
@@ -444,14 +439,14 @@ impl Render for TopBarWindowView {
             .items_center()
             .justify_center()
             .flex_1()
-            .h(px(28.0))
-            .px_3()
+            .h(px(26.0))
+            .px_2()
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
             .border_color(lang_border)
             .bg(lang_bg)
             .text_color(lang_fg)
-            .text_xs()
+            .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor(CursorStyle::PointingHand)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -474,7 +469,7 @@ impl Render for TopBarWindowView {
                 .child("English");
         }
 
-        // Recognizable vector Microphone icon button
+        // Recognizable compact vector Microphone icon button
         let mic_btn = div()
             .id("topbar-voice-toggle")
             .role(Role::Button)
@@ -487,7 +482,7 @@ impl Render for TopBarWindowView {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .size(px(28.0))
+            .size(px(26.0))
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
             .border_color(if is_voice_active {
@@ -516,7 +511,7 @@ impl Render for TopBarWindowView {
                 } else {
                     ICON_MIC
                 },
-                15.0,
+                14.0,
                 if is_voice_active {
                     p.pill_text
                 } else {
@@ -525,15 +520,15 @@ impl Render for TopBarWindowView {
             ));
 
         let border_w = f32::from(appearance.border_width_px.max(1));
-        let mut pill = div()
+        let pill = div()
             .id("floating-topbar-pill")
-            .w(px((COMPACT_WIDTH - 8) as f32))
-            .h(px((COMPACT_HEIGHT - 8) as f32))
+            .w(px((COMPACT_WIDTH - 4) as f32))
+            .h(px((COMPACT_HEIGHT - 4) as f32))
             .flex()
             .items_center()
             .justify_between()
-            .gap_1p5()
-            .px_2()
+            .gap_1()
+            .px_1p5()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
             .border_color(p.border)
@@ -556,18 +551,14 @@ impl Render for TopBarWindowView {
             .child(lang_btn)
             .child(mic_btn);
 
-        if let Some(shadow) = card_box_shadow(&appearance) {
-            pill = pill.shadow(vec![shadow]);
-        }
-
         let mut container = div()
             .id("floating-topbar")
             .size_full()
-            .p(px(4.0))
+            .p(px(2.0))
             .flex()
             .flex_col()
             .items_start()
-            .gap_1p5()
+            .gap_1()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if !this.dragging {
                     return;

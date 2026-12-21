@@ -26,8 +26,8 @@ use crate::events::{OverlayCommand, RuntimeEvent};
 use crate::ime_worker::encode_output;
 use crate::state::{AppState, TypingStatus};
 
-const TOPBAR_LOGICAL_WIDTH: i32 = 228;
-const TOPBAR_LOGICAL_HEIGHT: i32 = 50;
+const TOPBAR_LOGICAL_WIDTH: i32 = 174;
+const TOPBAR_LOGICAL_HEIGHT: i32 = 42;
 const TOPBAR_DOCK_MARGIN: i32 = 12;
 
 const OSK_LOGICAL_WIDTH: i32 = 780;

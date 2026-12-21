@@ -5,12 +5,17 @@ use std::ffi::c_void;
 use windows::Win32::Foundation::{
     GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-    MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, WM_MOUSEACTIVATE, WM_NCDESTROY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WS_BORDER,
+    WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::error::HookError;
@@ -28,6 +33,7 @@ unsafe extern "system" fn overlay_subclass_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0),
         WM_NCDESTROY => {
             let _ = RemoveWindowSubclass(hwnd, Some(overlay_subclass_proc), uid_subclass);
             DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -37,8 +43,10 @@ unsafe extern "system" fn overlay_subclass_proc(
 }
 
 /// Configures `hwnd` as a floating non-activating topmost tool overlay:
+/// - Converts window style to borderless `WS_POPUP` with zero non-client frame/inset
 /// - Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`
-/// - Subclasses `WM_MOUSEACTIVATE` to return `MA_NOACTIVATE`
+/// - Disables DWM rectangular non-client rendering (`DWMNCRP_DISABLED`) so transparent shapes draw cleanly
+/// - Subclasses `WM_MOUSEACTIVATE` (`MA_NOACTIVATE`) and `WM_NCCALCSIZE` (`0`)
 /// - Applies `SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)`
 pub fn configure_non_activating_overlay(hwnd: isize) -> Result<(), HookError> {
     if hwnd == 0 {
@@ -46,6 +54,20 @@ pub fn configure_non_activating_overlay(hwnd: isize) -> Result<(), HookError> {
     }
 
     let hwnd_win = HWND(hwnd as *mut c_void);
+    let current_win_style = unsafe { GetWindowLongPtrW(hwnd_win, GWL_STYLE) };
+    let chrome_mask = (WS_CAPTION.0
+        | WS_THICKFRAME.0
+        | WS_MINIMIZEBOX.0
+        | WS_MAXIMIZEBOX.0
+        | WS_SYSMENU.0
+        | WS_BORDER.0
+        | WS_DLGFRAME.0) as isize;
+    let desired_win_style = (current_win_style & !chrome_mask) | (WS_POPUP.0 as isize);
+    unsafe {
+        SetLastError(ERROR_SUCCESS);
+        let _ = SetWindowLongPtrW(hwnd_win, GWL_STYLE, desired_win_style);
+    }
+
     let current_style = unsafe { GetWindowLongPtrW(hwnd_win, GWL_EXSTYLE) };
     let desired_style = current_style
         | (WS_EX_NOACTIVATE.0 as isize)
@@ -62,6 +84,24 @@ pub fn configure_non_activating_overlay(hwnd: isize) -> Result<(), HookError> {
                 err
             )));
         }
+    }
+
+    let nc_policy: i32 = DWMNCRP_DISABLED.0;
+    let corner_pref: i32 = DWMWCP_DONOTROUND.0;
+    // Ignore unsupported attribute errors on older Windows 10 builds cleanly.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_NCRENDERING_POLICY,
+            (&nc_policy as *const i32).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner_pref as *const i32).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        );
     }
 
     let subclass_ok = unsafe {
