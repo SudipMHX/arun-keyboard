@@ -9,6 +9,7 @@ use gpui::{
     Stateful, Toggled, Window,
 };
 
+use crate::ui::components::glass::glass_button;
 use crate::ui::themes::ResolvedAppearance;
 
 /// Visual emphasis variant for [`arun_button`].
@@ -116,6 +117,10 @@ pub fn arun_button(
     appearance: &ResolvedAppearance,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    if appearance.is_glass_backdrop {
+        return glass_button(id, label, variant, disabled, appearance, on_click);
+    }
+
     let label = label.into();
     let (bg, fg, border, hover_bg, active_bg) = button_colors(variant, appearance);
     let border_w = f32::from(appearance.border_width_px.max(1));

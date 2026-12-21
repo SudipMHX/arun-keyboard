@@ -5,6 +5,7 @@ use gpui::{
     SharedString,
 };
 
+use crate::ui::components::glass::{glass_card, layered_glass_shadow, GlassElevation};
 use crate::ui::themes::{ResolvedAppearance, DEFAULT_BANGLA_FONT_FALLBACKS};
 
 /// Semantic visual tone for [`badge`] pills.
@@ -84,6 +85,10 @@ pub fn badge_colors(tone: BadgeTone, appearance: &ResolvedAppearance) -> (Hsla, 
 /// Uses zero idle animations or timers. Callers may chain additional layout utilities
 /// (e.g. `.p_4()`, `.gap_3()`) directly on the returned [`Div`].
 pub fn arun_card(appearance: &ResolvedAppearance) -> Div {
+    if appearance.is_glass_backdrop {
+        return glass_card(appearance).into_element();
+    }
+
     let mut card = div()
         .flex()
         .flex_col()
@@ -100,8 +105,9 @@ pub fn arun_card(appearance: &ResolvedAppearance) -> Div {
         card = card.border(px(f32::from(appearance.border_width_px)));
     }
 
-    if let Some(shadow) = card_box_shadow(appearance) {
-        card = card.shadow(vec![shadow]);
+    let shadows = layered_glass_shadow(appearance, GlassElevation::Card);
+    if !shadows.is_empty() {
+        card = card.shadow(shadows);
     }
 
     card
