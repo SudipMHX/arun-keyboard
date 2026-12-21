@@ -8,8 +8,21 @@ description = "অরুণ : ARUN — Native GPUI Desktop Application"
 [dependencies]
 anyhow.workspace = true
 arun-core.workspace = true
+arun-phonetic.workspace = true
+arun-layouts.workspace = true
+arun-predict.workspace = true
 arun-hook.workspace = true
+arun-voice.workspace = true
+arun-runtime.workspace = true
+async-channel = "2.5"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 raw-window-handle = "0.6"
+serde_json.workspace = true
 tracing.workspace = true
+tray-icon = "0.28.0"
+unicode-segmentation = "1.10"
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

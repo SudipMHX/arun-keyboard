@@ -1,0 +1,946 @@
+//! Non-blocking bridge between `arun-runtime`, Windows system tray, and GPUI `Entity<ArunStore>`.
+
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use arun_core::{
+    ArunConfig, InputMethodMode, TextEditDelta, TypingPreviewMode, VoiceEvent, VoiceState,
+};
+use arun_runtime::services::{
+    dock_topbar_window, hide_main_window, hide_osk_window, hide_topbar_window,
+    move_topbar_by_window, process_osk_inject_text, process_osk_send_key, request_exit,
+    show_main_window, show_osk_window, show_topbar_window, toggle_osk_window, toggle_topbar_window,
+};
+use arun_runtime::voice_runtime::{
+    dismiss_voice_error, handle_tray_voice_typing, set_voice_api_key, start_voice_typing,
+    stop_voice_typing, toggle_voice_typing,
+};
+use arun_runtime::{
+    AppState, CandidatePopupState, HookEnvironmentStatus, OverlayCommand, PredictionStats,
+    RuntimeEvent, RuntimeEventSink, TypingStatus, VoicePillState, WindowHandles,
+};
+use gpui::{App, AsyncApp, Context, Entity};
+
+use crate::platform::{hide_window, show_and_focus_window, system_prefers_dark_mode};
+use crate::tray::{ArunTray, TrayAction};
+
+/// Navigation tabs in the Settings Studio main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StudioTab {
+    #[default]
+    Dashboard,
+    General,
+    Phonetic,
+    Layouts,
+    Prediction,
+    Voice,
+    Appearance,
+    Shortcuts,
+    Dictionary,
+    Tools,
+    About,
+}
+
+impl StudioTab {
+    /// All Settings Studio tabs in sidebar display order.
+    pub const ALL: [StudioTab; 11] = [
+        StudioTab::Dashboard,
+        StudioTab::General,
+        StudioTab::Phonetic,
+        StudioTab::Layouts,
+        StudioTab::Prediction,
+        StudioTab::Voice,
+        StudioTab::Appearance,
+        StudioTab::Shortcuts,
+        StudioTab::Dictionary,
+        StudioTab::Tools,
+        StudioTab::About,
+    ];
+
+    /// Human-readable sidebar label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            StudioTab::Dashboard => "Dashboard",
+            StudioTab::General => "General",
+            StudioTab::Phonetic => "Phonetic",
+            StudioTab::Layouts => "Layouts",
+            StudioTab::Prediction => "Prediction",
+            StudioTab::Voice => "Voice",
+            StudioTab::Appearance => "Appearance",
+            StudioTab::Shortcuts => "Shortcuts",
+            StudioTab::Dictionary => "Dictionary",
+            StudioTab::Tools => "Tools",
+            StudioTab::About => "About",
+        }
+    }
+}
+
+/// Unified message delivered onto the GPUI UI thread without polling.
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum BridgeMessage {
+    Runtime(RuntimeEvent),
+    Overlay(OverlayCommand),
+    Tray(TrayAction),
+}
+
+/// Non-blocking [`RuntimeEventSink`] forwarding runtime events and overlay commands to GPUI.
+#[derive(Debug, Clone)]
+pub struct GpuiRuntimeSink {
+    tx: async_channel::Sender<BridgeMessage>,
+}
+
+impl GpuiRuntimeSink {
+    /// Creates a new [`GpuiRuntimeSink`] sending into `tx`.
+    pub fn new(tx: async_channel::Sender<BridgeMessage>) -> Self {
+        Self { tx }
+    }
+
+    /// Returns the underlying non-blocking channel sender.
+    pub fn sender(&self) -> &async_channel::Sender<BridgeMessage> {
+        &self.tx
+    }
+}
+
+impl RuntimeEventSink for GpuiRuntimeSink {
+    fn emit(&self, event: RuntimeEvent) {
+        // `try_send` never blocks the IME worker, audio relay, or hook thread.
+        let _ = self.tx.try_send(BridgeMessage::Runtime(event));
+    }
+
+    fn dispatch_overlay(&self, cmd: OverlayCommand) {
+        // `try_send` ensures Win32 overlay commands marshal onto the GPUI thread without blocking.
+        let _ = self.tx.try_send(BridgeMessage::Overlay(cmd));
+    }
+}
+
+/// Reactive GPUI state store wrapping [`arun_runtime::AppState`] and all window snapshots.
+pub struct ArunStore {
+    pub state: Arc<AppState>,
+    pub handles: Arc<WindowHandles>,
+    pub config: ArunConfig,
+    pub typing_status: TypingStatus,
+    pub candidate_state: CandidatePopupState,
+    pub hook_status: HookEnvironmentStatus,
+    pub voice_pill: VoicePillState,
+    pub voice_level: f32,
+    pub voice_speech_active: bool,
+    pub topbar_visible: bool,
+    pub osk_visible: bool,
+    pub system_is_dark: bool,
+    pub active_tab: StudioTab,
+    pub feedback: Option<(bool, String)>,
+    tray: Option<Rc<ArunTray>>,
+}
+
+impl ArunStore {
+    /// Creates a new [`ArunStore`] initialized from `state` and `handles`.
+    ///
+    /// Configures `VoiceRuntime::set_webview_available(false)` because GPUI runs natively
+    /// without an embedded WebView2 `SpeechRecognition` bridge.
+    pub fn new(state: Arc<AppState>, handles: Arc<WindowHandles>, system_is_dark: bool) -> Self {
+        state.voice_runtime.set_webview_available(false);
+        let config = state.get_config();
+        let typing_status = state.get_typing_status();
+        let candidate_state = state.get_candidate_state();
+        let hook_status = state.get_hook_status();
+        let voice_pill = state.voice_runtime.get_status();
+        let voice_level = voice_pill.level;
+        let voice_speech_active = voice_pill.speech_active;
+        let topbar_visible = state.is_topbar_visible();
+        let osk_visible = state.is_osk_visible();
+
+        Self {
+            state,
+            handles,
+            config,
+            typing_status,
+            candidate_state,
+            hook_status,
+            voice_pill,
+            voice_level,
+            voice_speech_active,
+            topbar_visible,
+            osk_visible,
+            system_is_dark,
+            active_tab: StudioTab::Dashboard,
+            feedback: None,
+            tray: None,
+        }
+    }
+
+    /// Attaches or replaces the Windows system tray handle for immediate synchronization.
+    pub fn set_tray(&mut self, tray: Option<Rc<ArunTray>>) {
+        self.tray = tray;
+        self.sync_tray();
+    }
+
+    fn sync_tray(&self) {
+        if let Some(tray) = &self.tray {
+            tray.sync_state(&self.typing_status);
+        }
+    }
+
+    /// Switches the active Settings Studio sidebar tab and notifies observers.
+    pub fn set_active_tab(&mut self, tab: StudioTab, cx: &mut Context<Self>) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+            cx.notify();
+        }
+    }
+
+    /// Records a status (`ok = true`) or error (`ok = false`) feedback banner.
+    pub fn set_feedback(&mut self, ok: bool, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.feedback = Some((ok, message.into()));
+        cx.notify();
+    }
+
+    /// Clears the active feedback banner.
+    pub fn clear_feedback(&mut self, cx: &mut Context<Self>) {
+        if self.feedback.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Re-reads the Windows `AppsUseLightTheme` preference and updates `system_is_dark`.
+    pub fn refresh_system_dark_mode(&mut self, cx: &mut Context<Self>) {
+        let dark = system_prefers_dark_mode();
+        if self.system_is_dark != dark {
+            self.system_is_dark = dark;
+            cx.notify();
+        }
+    }
+
+    /// Refreshes all snapshot fields from [`AppState`], syncs the tray, and notifies GPUI views.
+    pub fn sync_from_runtime(&mut self, cx: &mut Context<Self>) {
+        self.config = self.state.get_config();
+        self.typing_status = self.state.get_typing_status();
+        self.candidate_state = self.state.get_candidate_state();
+        self.hook_status = self.state.get_hook_status();
+        self.voice_pill = self.state.voice_runtime.get_status();
+        self.voice_level = self.voice_pill.level;
+        self.voice_speech_active = self.voice_pill.speech_active;
+        self.topbar_visible = self.state.is_topbar_visible();
+        self.osk_visible = self.state.is_osk_visible();
+        self.sync_tray();
+        cx.notify();
+    }
+
+    /// Toggles active typing language (`Bangla` <-> `English`), syncs tray, and notifies views.
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) -> TypingStatus {
+        let status = self.state.toggle_typing_language();
+        self.typing_status = status.clone();
+        self.sync_tray();
+        cx.notify();
+        status
+    }
+
+    /// Switches active input method (`Phonetic` or `FixedLayout`), syncs tray, and notifies views.
+    pub fn set_input_mode(
+        &mut self,
+        mode: InputMethodMode,
+        cx: &mut Context<Self>,
+    ) -> TypingStatus {
+        let status = self.state.set_input_mode(mode);
+        self.typing_status = status.clone();
+        self.config = self.state.get_config();
+        self.sync_tray();
+        cx.notify();
+        status
+    }
+
+    /// Toggles output character encoding (`Unicode` <-> `BijoyAnsi`), syncs tray, and notifies views.
+    pub fn toggle_output_encoding(&mut self, cx: &mut Context<Self>) -> TypingStatus {
+        let status = self.state.toggle_output_encoding();
+        self.typing_status = status.clone();
+        self.sync_tray();
+        cx.notify();
+        status
+    }
+
+    /// Sets candidate preview mode (`ClassicPreview` or `LiveInline`) and notifies views.
+    pub fn set_preview_mode(
+        &mut self,
+        mode: TypingPreviewMode,
+        cx: &mut Context<Self>,
+    ) -> TypingStatus {
+        let status = self.state.set_preview_mode(mode);
+        self.typing_status = status.clone();
+        self.config = self.state.get_config();
+        self.sync_tray();
+        cx.notify();
+        status
+    }
+
+    /// Persists and applies `new_config` across all subsystems, updating store state and tray.
+    pub fn update_config(
+        &mut self,
+        new_config: ArunConfig,
+        cx: &mut Context<Self>,
+    ) -> Result<ArunConfig, String> {
+        match self.state.update_config(new_config) {
+            Ok(saved) => {
+                self.config = saved.clone();
+                self.typing_status = self.state.get_typing_status();
+                self.voice_pill = self.state.voice_runtime.get_status();
+                self.voice_level = self.voice_pill.level;
+                self.voice_speech_active = self.voice_pill.speech_active;
+                self.sync_tray();
+                cx.notify();
+                Ok(saved)
+            }
+            Err(err) => {
+                self.feedback = Some((false, err.clone()));
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// Resets configuration to [`ArunConfig::default()`], persists atomically, and notifies views.
+    pub fn reset_config(&mut self, cx: &mut Context<Self>) -> Result<ArunConfig, String> {
+        match self.state.reset_config() {
+            Ok(saved) => {
+                self.config = saved.clone();
+                self.typing_status = self.state.get_typing_status();
+                self.voice_pill = self.state.voice_runtime.get_status();
+                self.voice_level = self.voice_pill.level;
+                self.voice_speech_active = self.voice_pill.speech_active;
+                self.feedback = Some((true, "Settings reset to defaults.".into()));
+                self.sync_tray();
+                cx.notify();
+                Ok(saved)
+            }
+            Err(err) => {
+                self.feedback = Some((false, err.clone()));
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// Selects phonetic candidate `index` and updates `candidate_state`.
+    pub fn select_candidate(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        let res = self.state.select_candidate(index);
+        self.candidate_state = self.state.get_candidate_state();
+        if let Err(err) = &res {
+            self.feedback = Some((false, err.clone()));
+        }
+        cx.notify();
+        res
+    }
+
+    /// Commits the currently selected candidate and updates `candidate_state`.
+    pub fn commit_candidate(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let res = self.state.commit_candidate();
+        self.candidate_state = self.state.get_candidate_state();
+        if let Err(err) = &res {
+            self.feedback = Some((false, err.clone()));
+        }
+        cx.notify();
+        res
+    }
+
+    /// Dismisses active composition/prediction popup and updates `candidate_state`.
+    pub fn dismiss_candidate(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let res = self.state.dismiss_candidate();
+        self.candidate_state = self.state.get_candidate_state();
+        if let Err(err) = &res {
+            self.feedback = Some((false, err.clone()));
+        }
+        cx.notify();
+        res
+    }
+
+    /// Commits prediction `index` (+ trailing space) and refreshes `candidate_state`.
+    pub fn select_prediction(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let res = self.state.select_prediction(index);
+        self.candidate_state = self.state.get_candidate_state();
+        if let Err(err) = &res {
+            self.feedback = Some((false, err.clone()));
+        }
+        cx.notify();
+        res
+    }
+
+    /// Clears all learned n-gram history from SQLite and resets the in-memory predictor.
+    pub fn clear_learned_history(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<PredictionStats, String> {
+        let res = self.state.clear_learned_history();
+        self.candidate_state = self.state.get_candidate_state();
+        match &res {
+            Ok(_) => self.feedback = Some((true, "Cleared learned typing history.".into())),
+            Err(err) => self.feedback = Some((false, err.clone())),
+        }
+        cx.notify();
+        res
+    }
+
+    /// Updates `prediction.learning_paused`, persists config, and notifies views.
+    pub fn set_learning_paused(
+        &mut self,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<ArunConfig, String> {
+        match self.state.set_learning_paused(paused) {
+            Ok(saved) => {
+                self.config = saved.clone();
+                self.typing_status = self.state.get_typing_status();
+                self.sync_tray();
+                cx.notify();
+                Ok(saved)
+            }
+            Err(err) => {
+                self.feedback = Some((false, err.clone()));
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// Toggles the floating TopBar overlay without stealing foreground focus.
+    pub fn toggle_topbar(&mut self, cx: &mut Context<Self>) -> bool {
+        let visible = toggle_topbar_window(&self.state);
+        self.topbar_visible = visible;
+        cx.notify();
+        visible
+    }
+
+    /// Shows the floating TopBar overlay without stealing focus.
+    pub fn show_topbar(&mut self, cx: &mut Context<Self>) {
+        show_topbar_window(&self.state);
+        self.topbar_visible = self.state.is_topbar_visible();
+        cx.notify();
+    }
+
+    /// Hides the floating TopBar overlay without stealing focus.
+    pub fn hide_topbar(&mut self, cx: &mut Context<Self>) {
+        hide_topbar_window(&self.state);
+        self.topbar_visible = self.state.is_topbar_visible();
+        cx.notify();
+    }
+
+    /// Docks the floating TopBar to `"top-center"`, `"top-left"`, `"top-right"`, or `"bottom-center"`.
+    pub fn dock_topbar(&mut self, dock: &str, show: bool, cx: &mut Context<Self>) {
+        dock_topbar_window(&self.state, dock, show);
+        self.topbar_visible = self.state.is_topbar_visible();
+        cx.notify();
+    }
+
+    /// Drags the floating TopBar by `(dx, dy)` physical pixels, clamped to the nearest monitor.
+    pub fn move_topbar_by(&mut self, dx: i32, dy: i32, _cx: &mut Context<Self>) {
+        move_topbar_by_window(&self.state, dx, dy);
+    }
+
+    /// Toggles the On-Screen Keyboard overlay without stealing foreground focus.
+    pub fn toggle_osk(&mut self, cx: &mut Context<Self>) -> bool {
+        let visible = toggle_osk_window(&self.state);
+        self.osk_visible = visible;
+        cx.notify();
+        visible
+    }
+
+    /// Shows the On-Screen Keyboard overlay without stealing focus.
+    pub fn show_osk(&mut self, cx: &mut Context<Self>) {
+        show_osk_window(&self.state);
+        self.osk_visible = self.state.is_osk_visible();
+        cx.notify();
+    }
+
+    /// Hides the On-Screen Keyboard overlay without stealing focus.
+    pub fn hide_osk(&mut self, cx: &mut Context<Self>) {
+        hide_osk_window(&self.state);
+        self.osk_visible = self.state.is_osk_visible();
+        cx.notify();
+    }
+
+    /// Injects Bangla/English text from the On-Screen Keyboard into the foreground target.
+    pub fn osk_inject_text(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<TextEditDelta, String> {
+        let res = process_osk_inject_text(&self.state, text);
+        self.candidate_state = self.state.get_candidate_state();
+        if let Err(err) = &res {
+            self.feedback = Some((false, err.clone()));
+        }
+        cx.notify();
+        res
+    }
+
+    /// Sends a virtual key (`"backspace"`, `"space"`, `"enter"`, `"tab"`) from the OSK.
+    pub fn osk_send_key(&mut self, key: &str, cx: &mut Context<Self>) -> Result<u16, String> {
+        let res = process_osk_send_key(&self.state, key);
+        self.candidate_state = self.state.get_candidate_state();
+        if let Err(err) = &res {
+            self.feedback = Some((false, err.clone()));
+        }
+        cx.notify();
+        res
+    }
+
+    /// Starts voice typing capture and shows the floating Voice Pill.
+    pub fn start_voice(&mut self, cx: &mut Context<Self>) -> Result<VoicePillState, String> {
+        let res = start_voice_typing(&self.state);
+        self.sync_voice_snapshot(&res);
+        cx.notify();
+        res
+    }
+
+    /// Stops voice typing capture, flushes pending Push-to-Talk audio, and hides the Voice Pill.
+    pub fn stop_voice(&mut self, cx: &mut Context<Self>) -> Result<VoicePillState, String> {
+        let res = stop_voice_typing(&self.state);
+        self.sync_voice_snapshot(&res);
+        cx.notify();
+        res
+    }
+
+    /// Toggles voice typing between listening and idle.
+    pub fn toggle_voice(&mut self, cx: &mut Context<Self>) -> Result<VoicePillState, String> {
+        let res = toggle_voice_typing(&self.state);
+        self.sync_voice_snapshot(&res);
+        cx.notify();
+        res
+    }
+
+    /// Dismisses any visible voice error banner and resets voice state to `Idle`.
+    pub fn dismiss_voice_error(&mut self, cx: &mut Context<Self>) -> VoicePillState {
+        let pill = dismiss_voice_error(&self.state);
+        self.voice_level = pill.level;
+        self.voice_speech_active = pill.speech_active;
+        self.voice_pill = pill.clone();
+        self.typing_status = self.state.get_typing_status();
+        self.sync_tray();
+        cx.notify();
+        pill
+    }
+
+    /// Stores or clears the runtime-only Cloud Whisper API key in RAM (never written to disk).
+    pub fn set_voice_api_key(
+        &mut self,
+        api_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> VoicePillState {
+        let pill = set_voice_api_key(&self.state, api_key);
+        self.voice_pill = pill.clone();
+        cx.notify();
+        pill
+    }
+
+    /// Requests showing and focusing the main Settings Studio window.
+    pub fn show_main_window(&self) {
+        show_main_window(&self.state);
+    }
+
+    /// Requests hiding the main Settings Studio window (minimize to tray).
+    pub fn hide_main_window(&self) {
+        hide_main_window(&self.state);
+    }
+
+    /// Requests clean application shutdown and exit.
+    pub fn request_exit(&self) {
+        request_exit(&self.state);
+    }
+
+    fn sync_voice_snapshot(&mut self, res: &Result<VoicePillState, String>) {
+        match res {
+            Ok(pill) => {
+                self.voice_level = pill.level;
+                self.voice_speech_active = pill.speech_active;
+                self.voice_pill = pill.clone();
+            }
+            Err(err) => {
+                let pill = self.state.voice_runtime.get_status();
+                self.voice_level = pill.level;
+                self.voice_speech_active = pill.speech_active;
+                self.voice_pill = pill;
+                self.feedback = Some((false, err.clone()));
+            }
+        }
+        self.typing_status = self.state.get_typing_status();
+        self.sync_tray();
+    }
+
+    /// Applies an incoming [`RuntimeEvent`] onto this store and notifies GPUI views.
+    fn apply_runtime_event(
+        &mut self,
+        event: RuntimeEvent,
+        tray: Option<&ArunTray>,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            RuntimeEvent::ConfigUpdated(cfg) => {
+                self.config = cfg;
+                self.voice_pill = self.state.voice_runtime.get_status();
+                self.voice_level = self.voice_pill.level;
+                self.voice_speech_active = self.voice_pill.speech_active;
+                cx.notify();
+            }
+            RuntimeEvent::TypingStatusChanged(status) => {
+                self.typing_status = status;
+                if let Some(t) = tray.or(self.tray.as_deref()) {
+                    t.sync_state(&self.typing_status);
+                }
+                cx.notify();
+            }
+            RuntimeEvent::CandidatesUpdated(popup) => {
+                self.candidate_state = popup;
+                cx.notify();
+            }
+            RuntimeEvent::HookEnvironmentChanged(hook_status) => {
+                self.hook_status = hook_status;
+                cx.notify();
+            }
+            RuntimeEvent::VoiceEvent(voice_event) => {
+                match voice_event {
+                    VoiceEvent::StateChanged { state } => {
+                        self.voice_pill.state = state;
+                        self.typing_status.voice_state = state;
+                    }
+                    VoiceEvent::AudioLevel {
+                        level,
+                        speech_active,
+                    } => {
+                        self.voice_level = level;
+                        self.voice_speech_active = speech_active;
+                        self.voice_pill.level = level;
+                        self.voice_pill.speech_active = speech_active;
+                    }
+                    VoiceEvent::TranscriptInterim { text } => {
+                        self.voice_pill.interim_text = text;
+                    }
+                    VoiceEvent::TranscriptFinal { text } => {
+                        self.voice_pill.interim_text.clear();
+                        self.voice_pill.final_text = text;
+                        self.voice_pill.error_message = None;
+                    }
+                    VoiceEvent::Error { message } => {
+                        self.voice_pill.state = VoiceState::Error;
+                        self.voice_pill.error_message = Some(message);
+                        self.typing_status.voice_state = VoiceState::Error;
+                    }
+                }
+                cx.notify();
+            }
+            RuntimeEvent::VoiceStatusChanged(pill) => {
+                self.voice_level = pill.level;
+                self.voice_speech_active = pill.speech_active;
+                self.voice_pill = pill;
+                cx.notify();
+            }
+            RuntimeEvent::OverlayVisibilityChanged {
+                topbar_visible,
+                osk_visible,
+            } => {
+                self.topbar_visible = topbar_visible;
+                self.osk_visible = osk_visible;
+                cx.notify();
+            }
+            RuntimeEvent::ShowMainWindow
+            | RuntimeEvent::HideMainWindow
+            | RuntimeEvent::ExitRequested => {}
+        }
+    }
+}
+
+/// Executes a Win32/GPUI [`OverlayCommand`] on the GPUI UI thread without activating overlays.
+pub fn apply_overlay_command(
+    cmd: OverlayCommand,
+    handles: &WindowHandles,
+    store: &Entity<ArunStore>,
+    cx: &mut App,
+) {
+    match cmd {
+        OverlayCommand::PositionCandidate {
+            x,
+            y,
+            width,
+            height,
+            show,
+        } => {
+            let hwnd = handles.candidate.load(Ordering::Acquire);
+            set_overlay_bounds(hwnd, x, y, width, height, show);
+        }
+        OverlayCommand::HideCandidate => {
+            let hwnd = handles.candidate.load(Ordering::Acquire);
+            hide_overlay_window(hwnd);
+        }
+        OverlayCommand::PositionVoice {
+            x,
+            y,
+            width,
+            height,
+            show,
+        } => {
+            let hwnd = handles.voice.load(Ordering::Acquire);
+            set_overlay_bounds(hwnd, x, y, width, height, show);
+        }
+        OverlayCommand::HideVoice => {
+            let hwnd = handles.voice.load(Ordering::Acquire);
+            hide_overlay_window(hwnd);
+        }
+        OverlayCommand::PositionTopBar {
+            x,
+            y,
+            width,
+            height,
+            show,
+        } => {
+            let hwnd = handles.topbar.load(Ordering::Acquire);
+            set_overlay_bounds(hwnd, x, y, width, height, show);
+            if show {
+                store.update(cx, |s, cx| {
+                    if !s.topbar_visible {
+                        s.topbar_visible = true;
+                        cx.notify();
+                    }
+                });
+            }
+        }
+        OverlayCommand::HideTopBar => {
+            let hwnd = handles.topbar.load(Ordering::Acquire);
+            hide_overlay_window(hwnd);
+            store.update(cx, |s, cx| {
+                if s.topbar_visible {
+                    s.topbar_visible = false;
+                    cx.notify();
+                }
+            });
+        }
+        OverlayCommand::PositionOsk {
+            x,
+            y,
+            width,
+            height,
+            show,
+        } => {
+            let hwnd = handles.osk.load(Ordering::Acquire);
+            set_overlay_bounds(hwnd, x, y, width, height, show);
+            if show {
+                store.update(cx, |s, cx| {
+                    if !s.osk_visible {
+                        s.osk_visible = true;
+                        cx.notify();
+                    }
+                });
+            }
+        }
+        OverlayCommand::HideOsk => {
+            let hwnd = handles.osk.load(Ordering::Acquire);
+            hide_overlay_window(hwnd);
+            store.update(cx, |s, cx| {
+                if s.osk_visible {
+                    s.osk_visible = false;
+                    cx.notify();
+                }
+            });
+        }
+        OverlayCommand::ShowMainWindow => {
+            let hwnd = handles.main.load(Ordering::Acquire);
+            show_and_focus_window(hwnd);
+        }
+        OverlayCommand::HideMainWindow => {
+            let hwnd = handles.main.load(Ordering::Acquire);
+            hide_window(hwnd);
+        }
+        OverlayCommand::ExitApp => {
+            let state = store.read(cx).state.clone();
+            state.shutdown_live_hooks();
+            cx.quit();
+        }
+    }
+}
+
+/// Forwards tray actions from `tray_rx` into the unified `bridge_tx` without polling.
+pub fn spawn_tray_forwarder(
+    tray_rx: async_channel::Receiver<TrayAction>,
+    bridge_tx: async_channel::Sender<BridgeMessage>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |_cx: &mut AsyncApp| {
+        while let Ok(action) = tray_rx.recv().await {
+            if bridge_tx.send(BridgeMessage::Tray(action)).await.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Spawns the event-driven GPUI bridge loop consuming [`BridgeMessage`] without idle polling.
+pub fn start_bridge_loop(
+    rx: async_channel::Receiver<BridgeMessage>,
+    store: Entity<ArunStore>,
+    tray: Option<Rc<ArunTray>>,
+    cx: &mut App,
+) {
+    if let Some(tray_ref) = &tray {
+        let tray_clone = Rc::clone(tray_ref);
+        store.update(cx, |s, _cx| {
+            s.set_tray(Some(tray_clone));
+        });
+    }
+
+    let handles = store.read(cx).handles.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Ok(msg) = rx.recv().await {
+            let handles_ref = Arc::clone(&handles);
+            let tray_opt = tray.clone();
+            let store_ref = store.clone();
+            let should_exit = cx.update(|cx| match msg {
+                BridgeMessage::Runtime(event) => {
+                    let is_exit = matches!(event, RuntimeEvent::ExitRequested);
+                    store_ref.update(cx, |s, cx| {
+                        s.apply_runtime_event(event, tray_opt.as_deref(), cx);
+                    });
+                    is_exit
+                }
+                BridgeMessage::Overlay(cmd) => {
+                    let is_exit = matches!(cmd, OverlayCommand::ExitApp);
+                    apply_overlay_command(cmd, &handles_ref, &store_ref, cx);
+                    is_exit
+                }
+                BridgeMessage::Tray(action) => {
+                    apply_tray_action(action, &handles_ref, &store_ref, tray_opt.as_deref(), cx)
+                }
+            });
+            if should_exit {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn apply_tray_action(
+    action: TrayAction,
+    handles: &WindowHandles,
+    store: &Entity<ArunStore>,
+    tray: Option<&ArunTray>,
+    cx: &mut App,
+) -> bool {
+    match action {
+        TrayAction::ToggleLanguage => {
+            let status = store.update(cx, |s, cx| s.toggle_language(cx));
+            if let Some(t) = tray {
+                t.sync_state(&status);
+            }
+            false
+        }
+        TrayAction::ToggleTopBar => {
+            store.update(cx, |s, cx| {
+                s.toggle_topbar(cx);
+            });
+            false
+        }
+        TrayAction::ToggleOsk => {
+            store.update(cx, |s, cx| {
+                s.toggle_osk(cx);
+            });
+            false
+        }
+        TrayAction::VoiceTyping => {
+            let state = store.read(cx).state.clone();
+            handle_tray_voice_typing(&state);
+            let status = store.update(cx, |s, cx| {
+                s.sync_from_runtime(cx);
+                s.typing_status.clone()
+            });
+            if let Some(t) = tray {
+                t.sync_state(&status);
+            }
+            false
+        }
+        TrayAction::ShowMainWindow => {
+            let hwnd = handles.main.load(Ordering::Acquire);
+            show_and_focus_window(hwnd);
+            false
+        }
+        TrayAction::Exit => {
+            let state = store.read(cx).state.clone();
+            state.shutdown_live_hooks();
+            cx.quit();
+            true
+        }
+    }
+}
+
+fn set_overlay_bounds(hwnd: isize, x: i32, y: i32, width: i32, height: i32, show: bool) {
+    #[cfg(windows)]
+    arun_hook::window::set_overlay_bounds_no_activate(hwnd, x, y, width, height, show);
+    #[cfg(not(windows))]
+    let _ = (hwnd, x, y, width, height, show);
+}
+
+fn hide_overlay_window(hwnd: isize) {
+    #[cfg(windows)]
+    arun_hook::window::hide_overlay(hwnd);
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_sink_try_send_never_blocks_and_preserves_order() {
+        let (tx, rx) = async_channel::unbounded();
+        let sink = GpuiRuntimeSink::new(tx);
+
+        sink.emit(RuntimeEvent::ShowMainWindow);
+        sink.dispatch_overlay(OverlayCommand::HideCandidate);
+        sink.emit(RuntimeEvent::ExitRequested);
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            BridgeMessage::Runtime(RuntimeEvent::ShowMainWindow)
+        ));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            BridgeMessage::Overlay(OverlayCommand::HideCandidate)
+        ));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            BridgeMessage::Runtime(RuntimeEvent::ExitRequested)
+        ));
+    }
+
+    #[test]
+    fn studio_tabs_cover_all_11_panels() {
+        assert_eq!(StudioTab::ALL.len(), 11);
+        assert_eq!(StudioTab::default(), StudioTab::Dashboard);
+        for tab in StudioTab::ALL {
+            assert!(!tab.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn arun_store_new_disables_webview_and_mirrors_initial_state() {
+        let dir = std::env::temp_dir().join(format!("arun_gpui_store_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let state = Arc::new(AppState::initialize(dir.join("config.json"), None).unwrap());
+        let handles = Arc::new(WindowHandles::default());
+        let store = ArunStore::new(Arc::clone(&state), handles, true);
+
+        assert!(!state.voice_runtime.is_webview_available());
+        assert!(store.system_is_dark);
+        assert_eq!(store.active_tab, StudioTab::Dashboard);
+        assert_eq!(store.typing_status, state.get_typing_status());
+        assert_eq!(store.config, state.get_config());
+        assert!(!store.topbar_visible);
+        assert!(!store.osk_visible);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

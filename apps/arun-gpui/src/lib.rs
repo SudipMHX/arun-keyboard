@@ -1,3 +1,6 @@
-//! Shared library exports for অরুণ : ARUN's native GPUI desktop shell.
+//! Native GPUI desktop host library for অরুণ : ARUN.
 
+pub mod app_bridge;
+pub mod platform;
+pub mod tray;
 pub mod ui;
