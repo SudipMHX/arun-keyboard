@@ -1,0 +1,21 @@
+[package]
+name = "arun-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UI-independent runtime orchestration, IME worker, voice runtime, services, and paths for অরুণ : ARUN"
+
+[dependencies]
+arun-core.workspace = true
+arun-phonetic.workspace = true
+arun-layouts.workspace = true
+arun-predict.workspace = true
+arun-hook.workspace = true
+arun-voice.workspace = true
+dirs = "6.0"
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

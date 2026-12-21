@@ -7,6 +7,7 @@ members = [
     "crates/arun-predict",
     "crates/arun-hook",
     "crates/arun-voice",
+    "crates/arun-runtime",
     "apps/arun-desktop/src-tauri",
     "apps/arun-gpui",
 ]
@@ -51,6 +52,7 @@ arun-layouts = { path = "crates/arun-layouts" }
 arun-predict = { path = "crates/arun-predict" }
 arun-hook = { path = "crates/arun-hook" }
 arun-voice = { path = "crates/arun-voice" }
+arun-runtime = { path = "crates/arun-runtime" }
 
 [profile.release]
 opt-level = "s"
