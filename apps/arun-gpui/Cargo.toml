@@ -1,0 +1,15 @@
+[package]
+name = "arun-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "অরুণ : ARUN — Native GPUI Desktop Application"
+
+[dependencies]
+anyhow.workspace = true
+arun-core.workspace = true
+arun-hook.workspace = true
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+raw-window-handle = "0.6"
+tracing.workspace = true

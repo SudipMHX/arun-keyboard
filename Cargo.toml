@@ -8,6 +8,7 @@ members = [
     "crates/arun-hook",
     "crates/arun-voice",
     "apps/arun-desktop/src-tauri",
+    "apps/arun-gpui",
 ]
 
 [workspace.package]

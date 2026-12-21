@@ -112,6 +112,38 @@ pub fn position_overlay_no_activate(hwnd: isize, x: i32, y: i32, show: bool) {
     }
 }
 
+/// Moves and resizes a topmost overlay window in physical pixels without activating it.
+pub fn set_overlay_bounds_no_activate(
+    hwnd: isize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    show: bool,
+) {
+    if hwnd == 0 {
+        return;
+    }
+
+    let flags = if show {
+        SWP_NOACTIVATE | SWP_SHOWWINDOW
+    } else {
+        SWP_NOACTIVATE
+    };
+
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(hwnd as *mut c_void),
+            HWND_TOPMOST,
+            x,
+            y,
+            width.max(1),
+            height.max(1),
+            flags,
+        );
+    }
+}
+
 /// Hides an overlay window without stealing or altering foreground focus.
 pub fn hide_overlay(hwnd: isize) {
     if hwnd == 0 {
