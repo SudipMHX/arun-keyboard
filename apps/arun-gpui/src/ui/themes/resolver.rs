@@ -3,7 +3,7 @@
 use arun_core::{AppearanceConfig, WindowKind};
 use gpui::Hsla;
 
-use super::color::{is_safe_font_name, is_valid_hex_color, parse_hex_hsla};
+use super::color::{is_safe_font_name, is_valid_hex_color, parse_hex_hsla, rgba_to_hsla};
 use super::palette::{ColorMode, ThemePalette};
 use super::registry::{find_theme, ThemeDefinition};
 
@@ -98,6 +98,22 @@ pub struct ResolvedAppearance {
     pub reduced_motion: bool,
     /// Whether `window_kind` is a lightweight floating overlay (`Candidate`, `Voice`, `TopBar`, `OnScreenKeyboard`).
     pub is_overlay: bool,
+    /// Whether native OS backdrop blur + translucent glass washes are active for this window.
+    pub is_glass_backdrop: bool,
+    /// Window-level translucent canvas wash rendered over native DWM Acrylic/Mica (`palette.canvas` when opaque).
+    pub window_wash: Hsla,
+    /// Frosted glass container fill for [`crate::ui::components::glass_panel`].
+    pub glass_panel_bg: Hsla,
+    /// Frosted glass sidebar rail fill for [`crate::ui::components::glass_sidebar`].
+    pub glass_sidebar_bg: Hsla,
+    /// Frosted glass titlebar/toolbar fill for [`crate::ui::components::glass_toolbar`].
+    pub glass_toolbar_bg: Hsla,
+    /// Translucent layered glass card fill for [`crate::ui::components::glass_card`].
+    pub glass_card_bg: Hsla,
+    /// Soft frosted hairline border color.
+    pub glass_border: Hsla,
+    /// Top-edge inner specular reflection highlight color.
+    pub glass_specular: Hsla,
 }
 
 impl ResolvedAppearance {
@@ -277,6 +293,95 @@ pub fn resolve_window_appearance(
         }
     }
 
+    let is_acrylic_theme = matches!(
+        theme.id,
+        "liquid-glass" | "glassmorphism" | "macos-inspired" | "aurora-gradient"
+    );
+    let is_mica_theme = matches!(
+        theme.id,
+        "windows-fluent" | "windows-11-light" | "windows-11-dark"
+    );
+    let has_solid_bg_override = matches!(custom_background, CustomBackground::SolidColor(_));
+    let is_glass_backdrop = !is_overlay
+        && blur_enabled
+        && !has_solid_bg_override
+        && (is_acrylic_theme || is_mica_theme);
+
+    let (
+        window_wash,
+        glass_panel_bg,
+        glass_sidebar_bg,
+        glass_toolbar_bg,
+        glass_card_bg,
+        glass_border,
+        glass_specular,
+    ) = if is_glass_backdrop {
+        let t = ((f32::from(transparency) - 120.0) / 135.0).clamp(0.0, 1.0);
+        if is_dark {
+            // Dark Glass & Dark Mica: deep obsidian/slate veil over live DWM blur with crisp white rims.
+            let wash_a = if is_acrylic_theme {
+                0.18 + 0.24 * t
+            } else {
+                0.28 + 0.26 * t
+            };
+            (
+                palette.canvas.alpha(wash_a),
+                palette.elevated.alpha(0.32 + 0.24 * t),
+                palette.elevated.alpha(0.26 + 0.22 * t),
+                palette.elevated.alpha(0.30 + 0.24 * t),
+                palette.surface.alpha(0.46 + 0.26 * t),
+                rgba_to_hsla(255, 255, 255, 0.14),
+                rgba_to_hsla(255, 255, 255, 0.20),
+            )
+        } else {
+            // Light Glass & Light Mica: airy frosted crystal veil with luminous top specular glint.
+            let wash_a = if is_acrylic_theme {
+                0.24 + 0.26 * t
+            } else {
+                0.34 + 0.28 * t
+            };
+            (
+                palette.canvas.alpha(wash_a),
+                rgba_to_hsla(255, 255, 255, 0.44 + 0.22 * t),
+                rgba_to_hsla(255, 255, 255, 0.36 + 0.20 * t),
+                rgba_to_hsla(255, 255, 255, 0.42 + 0.22 * t),
+                palette.surface.alpha(0.56 + 0.24 * t),
+                rgba_to_hsla(255, 255, 255, 0.72),
+                rgba_to_hsla(255, 255, 255, 0.94),
+            )
+        }
+    } else if !opaque_forced && (is_acrylic_theme || is_mica_theme) {
+        // Floating overlays & blur-disabled translucent mode keep crisp legibility + subtle rim glint.
+        let specular = if is_dark {
+            rgba_to_hsla(255, 255, 255, 0.15)
+        } else {
+            rgba_to_hsla(255, 255, 255, 0.86)
+        };
+        (
+            palette.canvas,
+            palette.elevated,
+            palette.elevated,
+            palette.elevated,
+            palette.surface,
+            palette.border,
+            specular,
+        )
+    } else {
+        (
+            palette.canvas,
+            palette.elevated,
+            palette.elevated,
+            palette.elevated,
+            palette.surface,
+            palette.border,
+            if opaque_forced {
+                Hsla::transparent_black()
+            } else {
+                palette.highlight
+            },
+        )
+    };
+
     ResolvedAppearance {
         window_kind,
         theme,
@@ -303,5 +408,13 @@ pub fn resolve_window_appearance(
         no_transparency_mode,
         reduced_motion,
         is_overlay,
+        is_glass_backdrop,
+        window_wash,
+        glass_panel_bg,
+        glass_sidebar_bg,
+        glass_toolbar_bg,
+        glass_card_bg,
+        glass_border,
+        glass_specular,
     }
 }

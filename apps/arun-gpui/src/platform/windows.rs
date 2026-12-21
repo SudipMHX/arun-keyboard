@@ -3,17 +3,19 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::core::PCWSTR;
+use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE,
     HWND,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
     REG_DWORD, REG_VALUE_TYPE,
@@ -22,6 +24,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE,
 };
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
@@ -38,6 +41,13 @@ pub const MAIN_WINDOW_TITLE: &str = "Arun — Bangla Keyboard";
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
 
+/// First Windows 11 build (`21H2`).
+const WIN11_BUILD: u32 = 22000;
+/// First Windows build supporting `DWMWA_SYSTEMBACKDROP_TYPE` (Windows 11 `22H2`).
+const SYSTEM_BACKDROP_BUILD: u32 = 22621;
+/// First Windows 10 build supporting `ACCENT_ENABLE_ACRYLICBLURBEHIND` (`1809`).
+const WIN10_ACRYLIC_BUILD: u32 = 17763;
+
 /// Windows 11 DWM system backdrop material mapped to `DWMWA_SYSTEMBACKDROP_TYPE` (`38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(i32)]
@@ -47,15 +57,86 @@ pub enum DwmBackdropMode {
     None = 1,
     /// `DWMSBT_MAINWINDOW` (`2`) — Windows 11 Mica backdrop.
     Mica = 2,
-    /// `DWMSBT_TRANSIENTWINDOW` (`3`) — Windows 11 Acrylic backdrop.
+    /// `DWMSBT_TRANSIENTWINDOW` (`3`) — Windows 11 native Acrylic blur backdrop.
     Acrylic = 3,
+    /// `DWMSBT_TABBEDWINDOW` (`4`) — Windows 11 Mica Alt backdrop.
+    Tabbed = 4,
 }
 
 impl DwmBackdropMode {
-    /// Returns the Win32 `DWM_SYSTEMBACKDROP_TYPE` integer value (`1`, `2`, or `3`).
+    /// Returns the Win32 `DWM_SYSTEMBACKDROP_TYPE` integer value (`1`, `2`, `3`, or `4`).
     pub const fn as_dwm_value(self) -> i32 {
         self as i32
     }
+}
+
+/// Returns the running Windows build number from HKLM registry, or `0` on failure.
+///
+/// Build-detection pattern inspired by RustyFiles (`crates/rf-win/src/osver.rs`, MIT License).
+pub fn windows_build_number() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        read_dword_or_sz_build().unwrap_or(0)
+    })
+}
+
+/// Returns `true` when the build supports Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE`.
+pub const fn supports_dwm_system_backdrop(build: u32) -> bool {
+    build == 0 || build >= SYSTEM_BACKDROP_BUILD
+}
+
+fn read_dword_or_sz_build() -> Option<u32> {
+    struct OwnedHkey(HKEY);
+    impl Drop for OwnedHkey {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` was opened cleanly and has not yet been closed.
+                let _ = unsafe { RegCloseKey(self.0) };
+            }
+        }
+    }
+
+    let subkey = to_wide_null(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let value_name = to_wide_null("CurrentBuildNumber");
+    let mut raw_hkey = HKEY::default();
+    // SAFETY: `subkey` is null-terminated UTF-16 and `raw_hkey` is stack-allocated.
+    let status = unsafe {
+        RegOpenKeyExW(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            PCWSTR::from_raw(subkey.as_ptr()),
+            0,
+            KEY_QUERY_VALUE,
+            &mut raw_hkey,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let _owned = OwnedHkey(raw_hkey);
+
+    let mut reg_type = REG_VALUE_TYPE::default();
+    let mut buf = [0u16; 32];
+    let mut byte_len = (buf.len() * size_of::<u16>()) as u32;
+    // SAFETY: `buf` is valid writable UTF-16 storage matching `byte_len`.
+    let q = unsafe {
+        RegQueryValueExW(
+            raw_hkey,
+            PCWSTR::from_raw(value_name.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut byte_len),
+        )
+    };
+    if q != ERROR_SUCCESS {
+        return None;
+    }
+    let u16_len = (byte_len as usize / 2).min(buf.len());
+    let end = buf[..u16_len]
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(u16_len);
+    String::from_utf16_lossy(&buf[..end]).trim().parse().ok()
 }
 
 /// RAII guard holding the named Win32 single-instance mutex and wake event handles.
@@ -213,16 +294,70 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
-/// Applies Win32 DWM dark-mode frame (`DWMWA_USE_IMMERSIVE_DARK_MODE = 20`) and
-/// Windows 11 system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE = 38`: `1 = None`, `2 = Mica`, `3 = Acrylic`).
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut c_void,
+    cb_data: usize,
+}
+
+/// Sets or clears undocumented `SetWindowCompositionAttribute` (`WCA_ACCENT_POLICY = 19`)
+/// for Windows 10 Acrylic blur fallback (`state = 4`) or disabling legacy accent (`state = 0`).
+unsafe fn set_window_composition_accent(hwnd: HWND, state: u32, abgr_tint: u32) {
+    type SetWindowCompositionAttributeFn =
+        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+
+    let user32_name = to_wide_null("user32.dll");
+    // SAFETY: `user32_name` is null-terminated UTF-16.
+    let Ok(user32) = GetModuleHandleW(PCWSTR::from_raw(user32_name.as_ptr())) else {
+        return;
+    };
+    let Some(proc_addr) = GetProcAddress(
+        user32,
+        PCSTR::from_raw(c"SetWindowCompositionAttribute".as_ptr().cast::<u8>()),
+    ) else {
+        return;
+    };
+
+    // SAFETY: `SetWindowCompositionAttribute` matches the Win32 signature above.
+    let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc_addr);
+    let mut accent = AccentPolicy {
+        accent_state: state,
+        accent_flags: if state == 4 { 2 } else { 0 },
+        gradient_color: abgr_tint,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: 19, // WCA_ACCENT_POLICY
+        pv_data: (&mut accent as *mut AccentPolicy).cast::<c_void>(),
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    let _ = func(hwnd, &mut data);
+}
+
+/// Applies Win32 DWM dark-mode frame (`DWMWA_USE_IMMERSIVE_DARK_MODE = 20`), extends the
+/// glass sheet across the full client area (`DwmExtendFrameIntoClientArea`), preserves Windows 11
+/// rounded window corners (`DWMWCP_ROUND`), and configures native background blur:
+/// - Windows 11 (`>= 22621`): `DWMWA_SYSTEMBACKDROP_TYPE` (`None = 1`, `Mica = 2`, `Acrylic = 3`, `Tabbed = 4`).
+/// - Windows 10 (`>= 17763`): `SetWindowCompositionAttribute` Acrylic blur-behind fallback.
 ///
-/// Safely no-ops for `hwnd == 0` and ignores unsupported attribute errors on Windows 10.
+/// Safely no-ops for `hwnd == 0` and invalid window handles.
 pub fn apply_dwm_backdrop(hwnd: isize, is_dark: bool, mode: DwmBackdropMode) {
     if hwnd == 0 {
         return;
     }
 
     let hwnd_win = HWND(hwnd as *mut c_void);
+    let build = windows_build_number();
+
     let dark_flag = BOOL::from(is_dark);
     // SAFETY: `dark_flag` is a stack-allocated `BOOL` matching `size_of::<BOOL>()`.
     let _ = unsafe {
@@ -234,17 +369,78 @@ pub fn apply_dwm_backdrop(hwnd: isize, is_dark: bool, mode: DwmBackdropMode) {
         )
     };
 
-    let backdrop_type: i32 = mode.as_dwm_value();
-    // SAFETY: `backdrop_type` is a stack-allocated `i32` matching `size_of::<i32>()`.
-    // Ignored on Windows 10 or older builds where attribute 38 is unsupported.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            hwnd_win,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop_type as *const i32).cast::<c_void>(),
-            size_of::<i32>() as u32,
-        )
+    if build == 0 || build >= WIN11_BUILD {
+        let corner = DWMWCP_ROUND.0;
+        // SAFETY: `corner` is a stack-allocated `i32` matching `size_of::<i32>()`.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd_win,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const i32).cast::<c_void>(),
+                size_of::<i32>() as u32,
+            )
+        };
+    }
+
+    if mode == DwmBackdropMode::None {
+        // SAFETY: Clears legacy composition accent and restores standard non-extended frame margins.
+        unsafe { set_window_composition_accent(hwnd_win, 0, 0) };
+        let reset_margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        };
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd_win, &reset_margins) };
+        if supports_dwm_system_backdrop(build) {
+            let none_val = DwmBackdropMode::None.as_dwm_value();
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd_win,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none_val as *const i32).cast::<c_void>(),
+                    size_of::<i32>() as u32,
+                )
+            };
+        }
+        return;
+    }
+
+    // Extend DWM sheet across the entire client area so Acrylic/Mica shows behind transparent GPUI layers.
+    let full_sheet = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
     };
+    // SAFETY: `full_sheet` is a stack-allocated `MARGINS` struct.
+    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd_win, &full_sheet) };
+
+    if supports_dwm_system_backdrop(build) {
+        // Clear any AccentPolicy set by GPUI's `Transparent`/`Blurred` background state before setting DWM backdrop.
+        // SAFETY: `hwnd_win` is checked non-zero and `set_window_composition_accent` ignores invalid handles safely.
+        unsafe { set_window_composition_accent(hwnd_win, 0, 0) };
+        let backdrop_type: i32 = mode.as_dwm_value();
+        // SAFETY: `backdrop_type` is a stack-allocated `i32` matching `size_of::<i32>()`.
+        let dwm_res = unsafe {
+            DwmSetWindowAttribute(
+                hwnd_win,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&backdrop_type as *const i32).cast::<c_void>(),
+                size_of::<i32>() as u32,
+            )
+        };
+        if dwm_res.is_ok() {
+            return;
+        }
+    }
+
+    if build == 0 || build >= WIN10_ACRYLIC_BUILD {
+        // Windows 10 Acrylic blur-behind (`ACCENT_ENABLE_ACRYLICBLURBEHIND = 4`), ABGR color format.
+        let abgr_tint: u32 = if is_dark { 0x9E_16_12_10 } else { 0xB8_FA_F6_F2 };
+        // SAFETY: `state = 4` enables OS compositor Acrylic blur behind translucent client regions.
+        unsafe { set_window_composition_accent(hwnd_win, 4, abgr_tint) };
+    }
 }
 
 /// Reads Windows' `AppsUseLightTheme` registry setting (`0` => dark mode, fallback `false`).
@@ -348,6 +544,7 @@ mod tests {
         apply_dwm_backdrop(0, false, DwmBackdropMode::None);
         apply_dwm_backdrop(0, true, DwmBackdropMode::Mica);
         apply_dwm_backdrop(0, true, DwmBackdropMode::Acrylic);
+        apply_dwm_backdrop(0, false, DwmBackdropMode::Tabbed);
     }
 
     #[test]
@@ -355,6 +552,7 @@ mod tests {
         // Invalid non-zero HWND should be safely ignored by Win32 calls without panicking.
         let bogus_hwnd = -1isize;
         apply_dwm_backdrop(bogus_hwnd, true, DwmBackdropMode::Mica);
+        apply_dwm_backdrop(bogus_hwnd, false, DwmBackdropMode::Acrylic);
         hide_window(bogus_hwnd);
         show_and_focus_window(bogus_hwnd);
     }
@@ -365,6 +563,9 @@ mod tests {
         assert_eq!(DwmBackdropMode::None.as_dwm_value(), 1);
         assert_eq!(DwmBackdropMode::Mica.as_dwm_value(), 2);
         assert_eq!(DwmBackdropMode::Acrylic.as_dwm_value(), 3);
+        assert_eq!(DwmBackdropMode::Tabbed.as_dwm_value(), 4);
+        assert!(!supports_dwm_system_backdrop(19045));
+        assert!(supports_dwm_system_backdrop(22621));
     }
 
     #[test]

@@ -384,8 +384,16 @@ fn open_main_studio_window(
         cx,
     );
 
-    let store_for_view = store.clone();
-    let store_for_dwm = store.clone();
+    let (initial_appearance, store_for_view, store_for_dwm) = {
+        let s = store.read(cx);
+        let resolved = resolve_window_appearance(
+            &s.config.appearance,
+            ArunWindowKind::Main,
+            s.system_is_dark,
+        );
+        (resolved, store.clone(), store.clone())
+    };
+    let initial_bg = gpui_window_background_for_appearance(&initial_appearance);
 
     cx.open_window(
         WindowOptions {
@@ -401,7 +409,7 @@ fn open_main_studio_window(
             is_movable: true,
             is_resizable: true,
             is_minimizable: true,
-            window_background: WindowBackgroundAppearance::Opaque,
+            window_background: initial_bg,
             window_min_size: Some(size(px(MAIN_MIN_WIDTH), px(MAIN_MIN_HEIGHT))),
             ..Default::default()
         },
@@ -417,6 +425,7 @@ fn open_main_studio_window(
                     s.system_is_dark,
                 )
             };
+            window.set_background_appearance(gpui_window_background_for_appearance(&appearance));
             apply_dwm_backdrop(
                 hwnd,
                 appearance.is_dark,
@@ -431,6 +440,9 @@ fn open_main_studio_window(
                         ArunWindowKind::Main,
                         s.system_is_dark,
                     );
+                    window.set_background_appearance(gpui_window_background_for_appearance(
+                        &next_appearance,
+                    ));
                     apply_dwm_backdrop(
                         extract_hwnd(window),
                         next_appearance.is_dark,
@@ -459,8 +471,21 @@ fn dwm_backdrop_for_appearance(appearance: &ResolvedAppearance) -> DwmBackdropMo
 
     match appearance.theme_id {
         "windows-fluent" | "windows-11-light" | "windows-11-dark" => DwmBackdropMode::Mica,
-        "liquid-glass" | "glassmorphism" | "macos-inspired" => DwmBackdropMode::Acrylic,
+        "liquid-glass" | "glassmorphism" | "macos-inspired" | "aurora-gradient" => {
+            DwmBackdropMode::Acrylic
+        }
         _ => DwmBackdropMode::None,
+    }
+}
+
+fn gpui_window_background_for_appearance(
+    appearance: &ResolvedAppearance,
+) -> WindowBackgroundAppearance {
+    match dwm_backdrop_for_appearance(appearance) {
+        DwmBackdropMode::None => WindowBackgroundAppearance::Opaque,
+        DwmBackdropMode::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        DwmBackdropMode::Tabbed => WindowBackgroundAppearance::MicaAltBackdrop,
+        DwmBackdropMode::Acrylic => WindowBackgroundAppearance::Transparent,
     }
 }
 
