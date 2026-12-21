@@ -26,8 +26,8 @@ use crate::events::{OverlayCommand, RuntimeEvent};
 use crate::ime_worker::encode_output;
 use crate::state::{AppState, TypingStatus};
 
-const TOPBAR_LOGICAL_WIDTH: i32 = 560;
-const TOPBAR_LOGICAL_HEIGHT: i32 = 56;
+const TOPBAR_LOGICAL_WIDTH: i32 = 228;
+const TOPBAR_LOGICAL_HEIGHT: i32 = 50;
 const TOPBAR_DOCK_MARGIN: i32 = 12;
 
 const OSK_LOGICAL_WIDTH: i32 = 780;
@@ -92,8 +92,8 @@ pub struct DiagnosticInfo {
 /// Formats the system tray tooltip for the current [`TypingStatus`].
 pub fn format_tray_tooltip(status: &TypingStatus) -> &'static str {
     match status.language {
-        TypingLanguage::Bangla => "অরুণ : ARUN — বাংলা Mode",
-        TypingLanguage::English => "অরুণ : ARUN — English Mode",
+        TypingLanguage::Bangla => "Arun — বাংলা Mode",
+        TypingLanguage::English => "Arun — English Mode",
     }
 }
 

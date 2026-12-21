@@ -1,4 +1,4 @@
-# অরুণ : ARUN — Troubleshooting Guide
+# Arun — Troubleshooting Guide
 
 Solutions for common Windows permission, caret tracking, voice recognition, Bangla font encoding, configuration recovery, and installation issues.
 
@@ -130,7 +130,7 @@ You can always inspect your exact live paths in **Settings Studio → About ARUN
 - **Portable Storage Behavior**: When `arun.portable` exists next to `arun-desktop.exe` (or when launched with `--portable`), ARUN stores its configuration (`config.json`, custom layouts, custom AutoCorrect) in `.\data\config\` and its learning database (`learning.db`) and `personal_dict.txt` in `.\data\` alongside the executable instead of `%APPDATA%\app.arun.keyboard\`.
 - **Standard Installed Storage**: Without `arun.portable` or `--portable`, ARUN stores user configuration and data in `%APPDATA%\app.arun.keyboard\` (and optional offline voice models in `%LOCALAPPDATA%\arun\models\`).
 - **Command-Line Flags**:
-  - `arun-desktop.exe --version` (or `-V`): prints `অরুণ : ARUN <version>` and exits.
+  - `arun-desktop.exe --version` (or `-V`): prints `Arun <version>` and exits.
   - `arun-desktop.exe --portable`: forces portable `.\data\` storage for that session.
   - `arun-desktop.exe --autostart`: starts silently in the Windows system tray (used automatically when **Start ARUN with Windows** is enabled).
 - **Verifying Active Paths**: Always check **Settings Studio → About ARUN → Diagnostics & Local Storage Paths** to see the exact file paths in use on your machine before backing up or removing user data on a shared PC.

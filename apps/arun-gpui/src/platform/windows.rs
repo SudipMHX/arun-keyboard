@@ -32,8 +32,8 @@ pub const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ARUN_Bangla_Keyboard_Single
 /// Named Win32 auto-reset event signaled when a second launch asks the running instance to show `main`.
 pub const SHOW_MAIN_EVENT_NAME: &str = "Local\\ARUN_ShowMainWindow_Event";
 
-/// Main Studio window title matched when activating an already-running ARUN instance.
-pub const MAIN_WINDOW_TITLE: &str = "অরুণ : ARUN — Bangla Keyboard";
+/// Main Studio window title matched when activating an already-running Arun instance.
+pub const MAIN_WINDOW_TITLE: &str = "Arun — Bangla Keyboard";
 
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";

@@ -465,7 +465,7 @@ impl AppState {
             .has_available_provider();
 
         AppInfo {
-            name: "ARUN".into(),
+            name: "Arun".into(),
             bangla_name: "অরুণ".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             platform: std::env::consts::OS.into(),

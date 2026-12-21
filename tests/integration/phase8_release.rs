@@ -165,7 +165,7 @@ fn cli_and_autostart_formatting_work_across_edge_cases_without_mutating_registry
         LaunchFlags::default()
     );
 
-    assert_eq!(version_banner(), "অরুণ : ARUN 0.1.0");
+    assert_eq!(version_banner(), "Arun 0.1.0");
 
     let dir = temp_dir("portable_cli");
     assert!(!is_portable_mode(None, false));
@@ -280,5 +280,5 @@ fn release_binary_version_flag_outputs_expected_banner_when_present() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "অরুণ : ARUN 0.1.0");
+    assert_eq!(stdout.trim(), "Arun 0.1.0");
 }

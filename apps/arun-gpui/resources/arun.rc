@@ -13,13 +13,13 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "ARUN Contributors"
-      VALUE "FileDescription", "ARUN Bangla Keyboard"
+      VALUE "CompanyName", "Mahatab Hossen Sudip"
+      VALUE "FileDescription", "Arun — Bangla Keyboard"
       VALUE "FileVersion", "0.1.0"
       VALUE "InternalName", "arun-desktop"
-      VALUE "LegalCopyright", "Copyright (c) 2026 ARUN Contributors"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Mahatab Hossen Sudip"
       VALUE "OriginalFilename", "arun-desktop.exe"
-      VALUE "ProductName", "ARUN"
+      VALUE "ProductName", "Arun"
       VALUE "ProductVersion", "0.1.0"
     END
   END

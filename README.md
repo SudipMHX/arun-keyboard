@@ -1,8 +1,8 @@
-# অরুণ : ARUN — Next-Generation Bangla Keyboard
+# Arun — Next-Generation Bangla Keyboard
 
 **Bangla Typing, Reimagined.**
 
-অরুণ : ARUN is a lightweight, privacy-first Bangla Keyboard and Input Suite for **Windows 10 and Windows 11**, built purely with **Rust**, **GPUI** (`gpui 0.3.0`, Direct3D 11 / DirectWrite), and native Windows APIs (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`, `SetWinEventHook`, `SendInput`, and UIA/MSAA caret tracking) — with zero browser or WebView runtime overhead.
+Arun is a lightweight, privacy-first Bangla Keyboard and Input Suite for **Windows 10 and Windows 11**, built purely with **Rust**, **GPUI** (`gpui 0.3.0`, Direct3D 11 / DirectWrite), and native Windows APIs (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`, `SetWinEventHook`, `SendInput`, and UIA/MSAA caret tracking) — with zero browser or WebView runtime overhead.
 
 ---
 
@@ -46,7 +46,7 @@
 
 1. Download the `ARUN` Windows `.exe` installer from the Releases page.
 2. Run the installer (installs in per-user mode without requiring Administrator privileges).
-3. Launch **অরুণ : ARUN** from the Start Menu. If Windows SmartScreen appears, see [Troubleshooting](docs/TROUBLESHOOTING.md#windows-smartscreen--windows-defender-notes).
+3. Launch **Arun** from the Start Menu. If Windows SmartScreen appears, see [Troubleshooting](docs/TROUBLESHOOTING.md#windows-smartscreen--windows-defender-notes).
 
 ### Option 2: Portable ZIP
 
@@ -149,7 +149,7 @@ arun-app/
 
 ## Licenses & Attribution
 
-- **অরুণ : ARUN Source Code**: Licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [LICENSE.txt](LICENSE.txt).
+- **Arun Source Code**: Licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [LICENSE.txt](LICENSE.txt).
 - **Bundled Bangla Dictionaries (`assets/dictionaries/`)**: Licensed under **MPL-2.0** (see [assets/dictionaries/LICENSE.txt](assets/dictionaries/LICENSE.txt)). Adapted from OmicronLab Avro Keyboard dictionary resources (`Database.db3`, `autodict.dct`).
 - **Bundled Keyboard Layouts (`assets/layouts/`)**: Licensed under **MPL-2.0** (see [assets/layouts/LICENSE.txt](assets/layouts/LICENSE.txt)). Adapted from OmicronLab Avro Keyboard layouts:
   - *National (Jatiya)* — Bangladesh Computer Council (BCC)

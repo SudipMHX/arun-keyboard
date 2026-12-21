@@ -35,7 +35,7 @@ pub fn parse_launch_flags(args: &[String]) -> LaunchFlags {
 
 /// Formats the CLI `--version` banner using the crate's semantic version.
 pub fn version_banner() -> String {
-    format!("অরুণ : ARUN {}", env!("CARGO_PKG_VERSION"))
+    format!("Arun {}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Returns `true` when portable mode is enabled via `--portable` or `<exe_dir>/arun.portable`.
@@ -110,8 +110,8 @@ mod tests {
     #[test]
     fn version_banner_includes_brand_and_cargo_pkg_version() {
         let banner = version_banner();
-        assert_eq!(banner, format!("অরুণ : ARUN {}", env!("CARGO_PKG_VERSION")));
-        assert!(banner.contains("ARUN"));
+        assert_eq!(banner, format!("Arun {}", env!("CARGO_PKG_VERSION")));
+        assert!(banner.contains("Arun"));
         assert!(banner.contains(env!("CARGO_PKG_VERSION")));
     }
 

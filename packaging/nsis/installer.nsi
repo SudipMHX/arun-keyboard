@@ -1,4 +1,4 @@
-; Standalone Windows NSIS installer for অরুণ : ARUN (GPUI Native Edition)
+; Standalone Windows NSIS installer for Arun (GPUI Native Edition)
 ; Per-user installation (no admin elevation required).
 
 !include "MUI2.nsh"
@@ -17,8 +17,8 @@
 !endif
 
 !define APP_NAME "ARUN"
-!define APP_DISPLAY_NAME "অরুণ : ARUN — Bangla Keyboard"
-!define APP_PUBLISHER "ARUN Contributors"
+!define APP_DISPLAY_NAME "Arun — Bangla Keyboard"
+!define APP_PUBLISHER "Mahatab Hossen Sudip"
 !define APP_EXE_NAME "arun-desktop.exe"
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 

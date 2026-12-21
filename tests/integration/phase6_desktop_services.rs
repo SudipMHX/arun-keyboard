@@ -320,10 +320,10 @@ fn osk_injection_dock_positioning_and_tray_labels_work_end_to_end() {
 
     // Tray labels follow language toggles
     let bn = state.get_typing_status();
-    assert_eq!(format_tray_tooltip(&bn), "অরুণ : ARUN — বাংলা Mode");
+    assert_eq!(format_tray_tooltip(&bn), "Arun — বাংলা Mode");
     assert_eq!(format_tray_status_label(&bn), "● বাংলা Active");
     let en = state.toggle_typing_language();
-    assert_eq!(format_tray_tooltip(&en), "অরুণ : ARUN — English Mode");
+    assert_eq!(format_tray_tooltip(&en), "Arun — English Mode");
     assert_eq!(format_tray_status_label(&en), "● English Active");
     let _ = state.toggle_typing_language();
 

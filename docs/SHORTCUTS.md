@@ -1,4 +1,4 @@
-# অরুণ : ARUN — Keyboard Shortcuts & Controls
+# Arun — Keyboard Shortcuts & Controls
 
 Complete reference for global hotkeys, candidate & next-word prediction navigation, voice typing shortcuts and spoken Bangla commands, the On-Screen Keyboard (Avro Mouse), the Floating Top Bar, and System Tray quick actions.
 

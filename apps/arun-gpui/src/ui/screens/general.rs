@@ -64,8 +64,8 @@ impl GeneralScreen {
         let cfg_autostart = config.clone();
         let start_with_windows_row = arun_switch_row(
             "general-start-with-windows",
-            "Start ARUN with Windows",
-            "Launch অরুণ : ARUN automatically when you sign in to Windows",
+            "Start Arun with Windows",
+            "Launch Arun automatically when you sign in to Windows",
             config.general.start_with_windows,
             false,
             appearance,
@@ -163,12 +163,9 @@ impl GeneralScreen {
                             .text_color(p.text_primary)
                             .child("Default UI Mode"),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child("Choose whether ARUN shows the Floating Top Bar or runs tray-only at startup"),
-                    ),
+                    .child(div().text_xs().text_color(p.text_muted).child(
+                        "Choose whether Arun shows the Floating Bar or runs tray-only at startup",
+                    )),
             )
             .child(mode_cards);
 
@@ -177,7 +174,7 @@ impl GeneralScreen {
         let updates_row = arun_switch_row(
             "general-check-updates",
             "Check for Updates Automatically",
-            "Notify when new releases of অরুণ : ARUN are published",
+            "Notify when new releases of Arun are published",
             config.general.check_updates,
             false,
             appearance,

@@ -75,7 +75,7 @@ mod tests {
 
         let state = AppState::initialize(config_path, None).unwrap();
         let info = state.app_info();
-        assert_eq!(info.name, "ARUN");
+        assert_eq!(info.name, "Arun");
         assert_eq!(info.bangla_name, "অরুণ");
         assert_eq!(info.platform, std::env::consts::OS);
         assert!(info.hook_ready);
@@ -172,7 +172,7 @@ mod tests {
         let state = AppState::initialize(config_path, None).unwrap();
 
         let info_json = serde_json::to_value(state.app_info()).unwrap();
-        assert_eq!(info_json["name"], "ARUN");
+        assert_eq!(info_json["name"], "Arun");
         assert_eq!(info_json["bangla_name"], "অরুণ");
         assert!(info_json["version"].is_string());
         assert!(info_json["platform"].is_string());
@@ -1496,10 +1496,7 @@ mod tests {
 
         // Tray tooltip & active status label reflect active language
         let status_bn = state.get_typing_status();
-        assert_eq!(
-            services::format_tray_tooltip(&status_bn),
-            "অরুণ : ARUN — বাংলা Mode"
-        );
+        assert_eq!(services::format_tray_tooltip(&status_bn), "Arun — বাংলা Mode");
         assert_eq!(
             services::format_tray_status_label(&status_bn),
             "● বাংলা Active"
@@ -1508,7 +1505,7 @@ mod tests {
         let status_en = state.toggle_typing_language();
         assert_eq!(
             services::format_tray_tooltip(&status_en),
-            "অরুণ : ARUN — English Mode"
+            "Arun — English Mode"
         );
         assert_eq!(
             services::format_tray_status_label(&status_en),
@@ -1736,7 +1733,7 @@ mod tests {
         assert!(learning_db_path.is_file());
         assert_eq!(state.config_dir, config_dir);
         assert_eq!(state.data_dir.as_deref(), Some(data_dir.as_path()));
-        assert!(version_banner().contains("ARUN"));
+        assert!(version_banner().contains("Arun"));
 
         let _ = std::fs::remove_dir_all(&exe_dir);
     }
