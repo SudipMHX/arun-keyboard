@@ -4,7 +4,9 @@ use arun_core::{VoiceState, WindowKind};
 use gpui::{div, prelude::*, px, Context, Entity, FontWeight, Render, Role, SharedString, Window};
 
 use crate::app_bridge::ArunStore;
-use crate::ui::components::{badge, bangla_font, card_box_shadow, BadgeTone};
+use crate::ui::components::{
+    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, BadgeTone, GlassElevation,
+};
 use crate::ui::themes::resolve_window_appearance;
 
 const WAVEFORM_WEIGHTS: [f32; 5] = [0.45, 0.78, 1.0, 0.78, 0.45];
@@ -302,6 +304,7 @@ impl Render for VoicePillWindowView {
 
         let border_w = f32::from(appearance.border_width_px.max(1));
         let mut surface = div()
+            .relative()
             .flex()
             .flex_col()
             .justify_between()
@@ -311,15 +314,24 @@ impl Render for VoicePillWindowView {
             .py_2()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
-            .border_color(p.border)
+            .border_color(if !appearance.no_transparency_mode {
+                appearance.glass_border
+            } else {
+                p.border
+            })
             .bg(p.popup)
             .text_color(p.text_primary)
             .font_family(appearance.font_ui)
             .child(top_row)
             .child(bottom_row);
 
-        if let Some(shadow) = card_box_shadow(&appearance) {
-            surface = surface.shadow(vec![shadow]);
+        if let Some(sheen) = glass_specular_sheen(&appearance) {
+            surface = surface.child(sheen);
+        }
+
+        let shadows = layered_glass_shadow(&appearance, GlassElevation::Overlay);
+        if !shadows.is_empty() {
+            surface = surface.shadow(shadows);
         }
 
         div().id("voice-pill").size_full().p(px(6.0)).child(surface)

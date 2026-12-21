@@ -9,7 +9,8 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_keycap_button, badge, bangla_font, card_box_shadow, BadgeTone, KeycapState,
+    arun_keycap_button, badge, bangla_font, glass_specular_sheen, layered_glass_shadow, BadgeTone,
+    GlassElevation, KeycapState,
 };
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
@@ -771,8 +772,9 @@ impl OskWindowView {
                 item
             }));
 
-        if let Some(shadow) = card_box_shadow(appearance) {
-            menu = menu.shadow(vec![shadow]);
+        let shadows = layered_glass_shadow(appearance, GlassElevation::Overlay);
+        if !shadows.is_empty() {
+            menu = menu.shadow(shadows);
         }
 
         menu
@@ -841,7 +843,11 @@ impl Render for OskWindowView {
             .p_2()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
-            .border_color(p.border)
+            .border_color(if !appearance.no_transparency_mode {
+                appearance.glass_border
+            } else {
+                p.border
+            })
             .bg(p.popup)
             .text_color(p.text_primary)
             .font_family(appearance.font_ui)
@@ -886,8 +892,13 @@ impl Render for OskWindowView {
             surface = surface.child(self.render_layout_dropdown(active_id, &appearance, cx));
         }
 
-        if let Some(shadow) = card_box_shadow(&appearance) {
-            surface = surface.shadow(vec![shadow]);
+        if let Some(sheen) = glass_specular_sheen(&appearance) {
+            surface = surface.child(sheen);
+        }
+
+        let shadows = layered_glass_shadow(&appearance, GlassElevation::Overlay);
+        if !shadows.is_empty() {
+            surface = surface.shadow(shadows);
         }
 
         div()

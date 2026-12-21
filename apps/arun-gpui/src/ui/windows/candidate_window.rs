@@ -7,7 +7,9 @@ use gpui::{
 };
 
 use crate::app_bridge::ArunStore;
-use crate::ui::components::{badge, bangla_font, card_box_shadow, BadgeTone};
+use crate::ui::components::{
+    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, BadgeTone, GlassElevation,
+};
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
 const MAX_VISIBLE_CANDIDATES: usize = 8;
@@ -321,13 +323,18 @@ impl Render for CandidateWindowView {
         let border_w = f32::from(appearance.border_width_px.max(1));
 
         let mut surface = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
             .overflow_hidden()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
-            .border_color(p.border)
+            .border_color(if !appearance.no_transparency_mode {
+                appearance.glass_border
+            } else {
+                p.border
+            })
             .bg(p.popup)
             .text_color(p.text_primary)
             .font_family(appearance.font_ui)
@@ -352,8 +359,13 @@ impl Render for CandidateWindowView {
                     })),
             );
 
-        if let Some(shadow) = card_box_shadow(&appearance) {
-            surface = surface.shadow(vec![shadow]);
+        if let Some(sheen) = glass_specular_sheen(&appearance) {
+            surface = surface.child(sheen);
+        }
+
+        let shadows = layered_glass_shadow(&appearance, GlassElevation::Overlay);
+        if !shadows.is_empty() {
+            surface = surface.shadow(shadows);
         }
 
         if !is_prediction && !visible_predictions.is_empty() {

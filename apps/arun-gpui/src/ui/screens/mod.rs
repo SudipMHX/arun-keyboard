@@ -22,8 +22,9 @@ use gpui::{
 
 use crate::app_bridge::{ArunStore, StudioTab};
 use crate::ui::components::{
-    arun_button, arun_card, arun_logo_element, badge, bangla_font, feedback_banner, vector_icon,
-    BadgeTone, ButtonVariant, ICON_CLOSE, ICON_MINIMIZE,
+    arun_button, arun_logo_element, badge, bangla_font, feedback_banner, glass_panel,
+    glass_sidebar, glass_toolbar, vector_icon, BadgeTone, ButtonVariant, GlassToolbar, ICON_CLOSE,
+    ICON_MINIMIZE,
 };
 use crate::ui::themes::{resolve_window_appearance, theme_display_name, ResolvedAppearance};
 
@@ -318,16 +319,7 @@ impl MainStudioView {
             })
             .child(vector_icon(ICON_CLOSE, 12.0, icon_muted));
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(px(36.0))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(p.border)
-            .bg(p.elevated)
+        GlassToolbar::titlebar(appearance)
             .child(drag_region)
             .child(
                 div()
@@ -494,7 +486,7 @@ impl MainStudioView {
             .child(mode_cycle_btn)
             .child(lang_btn);
 
-        arun_card(appearance)
+        glass_toolbar(appearance)
             .flex_row()
             .flex_wrap()
             .items_center()
@@ -597,12 +589,8 @@ impl MainStudioView {
                     .child("Arun Desktop"),
             );
 
-        arun_card(appearance)
+        glass_sidebar(appearance)
             .w(px(240.0))
-            .flex_shrink_0()
-            .h_full()
-            .p_3()
-            .gap_2()
             .child(
                 div()
                     .px_2p5()
@@ -656,7 +644,7 @@ impl Render for MainStudioView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(appearance.palette.canvas)
+            .bg(appearance.window_wash)
             .text_color(appearance.palette.text_primary)
             .font_family(appearance.font_ui)
             .child(titlebar)
@@ -669,15 +657,22 @@ impl Render for MainStudioView {
                         .gap_4()
                         .child(sidebar)
                         .child(
-                            div()
-                                .id("studio-main-content")
+                            glass_panel(&appearance)
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.content_scroll)
-                                .pr_1()
-                                .child(screen_el),
+                                .p_3p5()
+                                .child(
+                                    div()
+                                        .id("studio-main-content")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.content_scroll)
+                                        .pr_1()
+                                        .child(screen_el),
+                                ),
                         ),
                 ),
             )

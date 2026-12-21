@@ -319,6 +319,22 @@ impl Render for AboutScreen {
                                         "Kalpurush, Noto Sans Bengali, and open Bangla typographic font families.",
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .child(badge("MIT", BadgeTone::Neutral, &appearance))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .child(
+                                        "Liquid Glass washes, specular highlights & Windows DWM backdrop design inspired by RustyFiles (gelenmedya/rustyfiles).",
+                                    ),
+                            ),
                     ),
             );
 

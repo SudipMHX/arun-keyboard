@@ -13,7 +13,8 @@ use gpui::{
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
     arun_button, arun_card, arun_segmented_control, arun_slider_row, arun_switch_row, badge,
-    bangla_font, card_box_shadow, section_header, ArunTextInput, BadgeTone, ButtonVariant,
+    bangla_font, card_box_shadow, glass_button, glass_panel, section_header, ArunTextInput,
+    BadgeTone, ButtonVariant,
 };
 use crate::ui::themes::{
     all_themes, find_theme, is_valid_hex_color, resolve_window_appearance, themes_by_category,
@@ -818,6 +819,138 @@ impl AppearanceScreen {
         }
         category_pills = category_pills.child(pills_row);
 
+        let is_dark_glass = cfg.active_theme == "glassmorphism" && cfg.color_mode == "dark";
+        let is_light_glass = cfg.active_theme == "glassmorphism" && cfg.color_mode == "light";
+        let is_sunrise_glass = cfg.active_theme == "liquid-glass";
+        let is_windows_mica = cfg.active_theme == "windows-fluent";
+
+        let quick_glass_panel = glass_panel(appearance)
+            .p_3()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(appearance.palette.text_primary)
+                            .child("Liquid Glass & Native Backdrop Modes"),
+                    )
+                    .child(badge(
+                        if appearance.is_glass_backdrop {
+                            "DWM Blur Active"
+                        } else {
+                            "Flat Surface"
+                        },
+                        if appearance.is_glass_backdrop {
+                            BadgeTone::Success
+                        } else {
+                            BadgeTone::Neutral
+                        },
+                        appearance,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(glass_button(
+                        "quick-dark-glass",
+                        "Dark Glass",
+                        if is_dark_glass {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        appearance,
+                        cx.listener(|this, _, _window, cx| {
+                            this.update_appearance(
+                                cx,
+                                |a| {
+                                    a.active_theme = "glassmorphism".into();
+                                    a.color_mode = "dark".into();
+                                    a.blur_enabled = true;
+                                    a.no_transparency_mode = false;
+                                },
+                                "Switched to Dark Glass with Windows Acrylic blur.",
+                            );
+                        }),
+                    ))
+                    .child(glass_button(
+                        "quick-light-glass",
+                        "Light Glass",
+                        if is_light_glass {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        appearance,
+                        cx.listener(|this, _, _window, cx| {
+                            this.update_appearance(
+                                cx,
+                                |a| {
+                                    a.active_theme = "glassmorphism".into();
+                                    a.color_mode = "light".into();
+                                    a.blur_enabled = true;
+                                    a.no_transparency_mode = false;
+                                },
+                                "Switched to Light Glass with Windows Acrylic blur.",
+                            );
+                        }),
+                    ))
+                    .child(glass_button(
+                        "quick-sunrise-glass",
+                        "ARUN Sunrise Glass",
+                        if is_sunrise_glass {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        appearance,
+                        cx.listener(|this, _, _window, cx| {
+                            this.update_appearance(
+                                cx,
+                                |a| {
+                                    a.active_theme = "liquid-glass".into();
+                                    a.blur_enabled = true;
+                                    a.no_transparency_mode = false;
+                                },
+                                "Switched to ARUN Sunrise Glass.",
+                            );
+                        }),
+                    ))
+                    .child(glass_button(
+                        "quick-windows-mica",
+                        "Windows Mica",
+                        if is_windows_mica {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        appearance,
+                        cx.listener(|this, _, _window, cx| {
+                            this.update_appearance(
+                                cx,
+                                |a| {
+                                    a.active_theme = "windows-fluent".into();
+                                    a.blur_enabled = true;
+                                    a.no_transparency_mode = false;
+                                },
+                                "Switched to Windows 11 Fluent Mica.",
+                            );
+                        }),
+                    )),
+            );
+
         let mut card = arun_card(appearance)
             .gap_3p5()
             .child(section_header(
@@ -830,6 +963,7 @@ impl AppearanceScreen {
                 appearance,
             ))
             .child(header_actions)
+            .child(quick_glass_panel)
             .child(active_summary);
 
         if let Some(notice) = &self.export_notice {

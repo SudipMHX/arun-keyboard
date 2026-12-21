@@ -12,8 +12,9 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_logo_element, bangla_font, vector_icon, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN,
-    ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC, ICON_MIC_ACTIVE, ICON_SETTINGS, ICON_TRAY,
+    arun_logo_element, bangla_font, glass_specular_sheen, layered_glass_shadow, vector_icon,
+    GlassElevation, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC,
+    ICON_MIC_ACTIVE, ICON_SETTINGS, ICON_TRAY,
 };
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
@@ -113,15 +114,28 @@ impl TopBarWindowView {
         let danger_bg = p.danger_bg;
         let mut menu_box = div()
             .id("topbar-logo-dropdown")
+            .relative()
             .w(px((EXPANDED_WIDTH - 4) as f32))
             .rounded(px(appearance.radius_md_px()))
             .border_1()
-            .border_color(p.border)
+            .border_color(if !appearance.no_transparency_mode {
+                appearance.glass_border
+            } else {
+                p.border
+            })
             .bg(p.popup)
             .p_1()
             .flex()
             .flex_col()
             .gap_0p5();
+
+        if let Some(sheen) = glass_specular_sheen(appearance) {
+            menu_box = menu_box.child(sheen);
+        }
+        let menu_shadows = layered_glass_shadow(appearance, GlassElevation::Toolbar);
+        if !menu_shadows.is_empty() {
+            menu_box = menu_box.shadow(menu_shadows);
+        }
 
         // 1. Avro Mouse
         let avro_mouse_item = div()
@@ -520,8 +534,9 @@ impl Render for TopBarWindowView {
             ));
 
         let border_w = f32::from(appearance.border_width_px.max(1));
-        let pill = div()
+        let mut pill = div()
             .id("floating-topbar-pill")
+            .relative()
             .w(px((COMPACT_WIDTH - 4) as f32))
             .h(px((COMPACT_HEIGHT - 4) as f32))
             .flex()
@@ -531,7 +546,11 @@ impl Render for TopBarWindowView {
             .px_1p5()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
-            .border_color(p.border)
+            .border_color(if !appearance.no_transparency_mode {
+                appearance.glass_border
+            } else {
+                p.border
+            })
             .bg(p.popup)
             .text_color(p.text_primary)
             .font_family(appearance.font_ui)
@@ -539,7 +558,17 @@ impl Render for TopBarWindowView {
                 CursorStyle::ClosedHand
             } else {
                 CursorStyle::OpenHand
-            })
+            });
+
+        if let Some(sheen) = glass_specular_sheen(&appearance) {
+            pill = pill.child(sheen);
+        }
+        let pill_shadows = layered_glass_shadow(&appearance, GlassElevation::Toolbar);
+        if !pill_shadows.is_empty() {
+            pill = pill.shadow(pill_shadows);
+        }
+
+        let pill = pill
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _cx| {
