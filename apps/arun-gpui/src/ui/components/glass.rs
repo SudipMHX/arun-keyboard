@@ -212,7 +212,13 @@ pub struct GlassSidebar(Div);
 impl GlassSidebar {
     /// Creates a new [`GlassSidebar`] rail styled for `appearance`.
     pub fn new(appearance: &ResolvedAppearance) -> Self {
-        let base = div().flex().flex_col().flex_shrink_0().h_full().p_3().gap_2();
+        let base = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .h_full()
+            .p_3()
+            .gap_2();
         Self(apply_glass_chrome(
             base,
             appearance.glass_sidebar_bg,

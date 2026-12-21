@@ -75,9 +75,7 @@ impl DwmBackdropMode {
 /// Build-detection pattern inspired by RustyFiles (`crates/rf-win/src/osver.rs`, MIT License).
 pub fn windows_build_number() -> u32 {
     static BUILD: OnceLock<u32> = OnceLock::new();
-    *BUILD.get_or_init(|| {
-        read_dword_or_sz_build().unwrap_or(0)
-    })
+    *BUILD.get_or_init(|| read_dword_or_sz_build().unwrap_or(0))
 }
 
 /// Returns `true` when the build supports Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE`.
@@ -437,7 +435,11 @@ pub fn apply_dwm_backdrop(hwnd: isize, is_dark: bool, mode: DwmBackdropMode) {
 
     if build == 0 || build >= WIN10_ACRYLIC_BUILD {
         // Windows 10 Acrylic blur-behind (`ACCENT_ENABLE_ACRYLICBLURBEHIND = 4`), ABGR color format.
-        let abgr_tint: u32 = if is_dark { 0x9E_16_12_10 } else { 0xB8_FA_F6_F2 };
+        let abgr_tint: u32 = if is_dark {
+            0x9E_16_12_10
+        } else {
+            0xB8_FA_F6_F2
+        };
         // SAFETY: `state = 4` enables OS compositor Acrylic blur behind translucent client regions.
         unsafe { set_window_composition_accent(hwnd_win, 4, abgr_tint) };
     }

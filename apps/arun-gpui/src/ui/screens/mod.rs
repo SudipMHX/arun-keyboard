@@ -319,17 +319,15 @@ impl MainStudioView {
             })
             .child(vector_icon(ICON_CLOSE, 12.0, icon_muted));
 
-        GlassToolbar::titlebar(appearance)
-            .child(drag_region)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .flex_shrink_0()
-                    .child(min_btn)
-                    .child(close_btn),
-            )
+        GlassToolbar::titlebar(appearance).child(drag_region).child(
+            div()
+                .flex()
+                .items_center()
+                .h_full()
+                .flex_shrink_0()
+                .child(min_btn)
+                .child(close_btn),
+        )
     }
 
     fn render_header(

@@ -386,11 +386,8 @@ fn open_main_studio_window(
 
     let (initial_appearance, store_for_view, store_for_dwm) = {
         let s = store.read(cx);
-        let resolved = resolve_window_appearance(
-            &s.config.appearance,
-            ArunWindowKind::Main,
-            s.system_is_dark,
-        );
+        let resolved =
+            resolve_window_appearance(&s.config.appearance, ArunWindowKind::Main, s.system_is_dark);
         (resolved, store.clone(), store.clone())
     };
     let initial_bg = gpui_window_background_for_appearance(&initial_appearance);
