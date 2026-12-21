@@ -39,8 +39,8 @@ const CANDIDATE_LOGICAL_HEIGHT: i32 = 280;
 const VOICE_LOGICAL_WIDTH: i32 = 360;
 const VOICE_LOGICAL_HEIGHT: i32 = 112;
 
-const TOPBAR_LOGICAL_WIDTH: i32 = 560;
-const TOPBAR_LOGICAL_HEIGHT: i32 = 56;
+const TOPBAR_LOGICAL_WIDTH: i32 = 228;
+const TOPBAR_LOGICAL_HEIGHT: i32 = 50;
 
 const OSK_LOGICAL_WIDTH: i32 = 780;
 const OSK_LOGICAL_HEIGHT: i32 = 320;
@@ -392,6 +392,7 @@ fn open_main_studio_window(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some(MAIN_WINDOW_TITLE.into()),
+                appears_transparent: true,
                 ..Default::default()
             }),
             focus: show_main,

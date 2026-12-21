@@ -1,7 +1,8 @@
-//! Shared, reusable, zero-idle-redraw GPUI design system widgets for অরুণ : ARUN.
+//! Shared, reusable, zero-idle-redraw GPUI design system widgets for Arun.
 
 pub mod card;
 pub mod controls;
+pub mod icons;
 pub mod keycap;
 pub mod text_input;
 
@@ -12,6 +13,11 @@ pub use controls::{
     arun_button, arun_segmented_control, arun_slider_row, arun_switch_row, button_colors,
     clamp_slider_value, feedback_banner, slider_ratio, slider_value_from_ratio,
     slider_value_from_x, ButtonVariant,
+};
+pub use icons::{
+    arun_logo_element, arun_logo_image, vector_icon, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN,
+    ICON_CHEVRON_RIGHT, ICON_CLOSE, ICON_LAYOUT, ICON_MIC, ICON_MIC_ACTIVE, ICON_MINIMIZE,
+    ICON_SETTINGS, ICON_TRAY,
 };
 pub use keycap::{
     arun_keycap, arun_keycap_button, format_keycap_output, keycap_colors, KeycapState,

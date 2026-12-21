@@ -1,4 +1,6 @@
-//! Non-activating floating top toolbar overlay with drag-to-move, layout switcher, and dock presets.
+//! Minimal, non-activating Floating Bar overlay with logo dropdown menu, language toggle, and mic.
+
+use std::sync::atomic::Ordering;
 
 use arun_core::{InputMethodMode, TypingLanguage, VoiceState, WindowKind};
 use arun_runtime::services::{list_layouts, LayoutSummary};
@@ -9,28 +11,24 @@ use gpui::{
 };
 
 use crate::app_bridge::ArunStore;
-use crate::ui::components::{bangla_font, card_box_shadow};
+use crate::ui::components::{
+    arun_logo_element, bangla_font, card_box_shadow, vector_icon, ICON_AVRO_MOUSE,
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC, ICON_MIC_ACTIVE, ICON_SETTINGS,
+    ICON_TRAY,
+};
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
-const DOCK_PRESETS: [(&str, &str); 4] = [
-    ("top-left", "Top Left"),
-    ("top-center", "Top Center"),
-    ("top-right", "Top Right"),
-    ("bottom-center", "Bottom Center"),
-];
+const COMPACT_WIDTH: i32 = 228;
+const COMPACT_HEIGHT: i32 = 50;
+const EXPANDED_WIDTH: i32 = 248;
+const MENU_HEIGHT: i32 = 236;
+const MENU_WITH_LAYOUTS_HEIGHT: i32 = 364;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum TopBarStrip {
-    #[default]
-    Main,
-    Layouts,
-    Dock,
-}
-
-/// GPUI view for the non-activating floating TopBar overlay (`560x56`).
+/// Minimal non-activating GPUI Floating Bar overlay.
 pub struct TopBarWindowView {
     store: Entity<ArunStore>,
-    active_strip: TopBarStrip,
+    menu_open: bool,
+    layouts_expanded: bool,
     cached_layouts: Vec<LayoutSummary>,
     dragging: bool,
     drag_last_cursor: Option<(i32, i32)>,
@@ -41,14 +39,21 @@ impl TopBarWindowView {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let cached_layouts = list_layouts(&store.read(cx).state);
         cx.observe(&store, |this, store, cx| {
-            this.cached_layouts = list_layouts(&store.read(cx).state);
+            let snap = store.read(cx);
+            let visible = snap.topbar_visible;
+            this.cached_layouts = list_layouts(&snap.state);
+            if !visible && this.menu_open {
+                this.menu_open = false;
+                this.layouts_expanded = false;
+            }
             cx.notify();
         })
         .detach();
 
         Self {
             store,
-            active_strip: TopBarStrip::Main,
+            menu_open: false,
+            layouts_expanded: false,
             cached_layouts,
             dragging: false,
             drag_last_cursor: None,
@@ -60,331 +65,297 @@ impl TopBarWindowView {
         self.drag_last_cursor = None;
     }
 
-    fn render_drag_handle(
-        &self,
-        appearance: &ResolvedAppearance,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let p = &appearance.palette;
-        let dot_color = p.text_muted;
-        let hover_bg = p.hover;
-
-        let dot = move || div().size(px(2.5)).rounded_full().bg(dot_color);
-        let col = move || {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(dot())
-                .child(dot())
-                .child(dot())
-        };
-
-        div()
-            .id("topbar-drag-handle")
-            .role(Role::Button)
-            .aria_label("Drag Floating Top Bar")
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.0))
-            .flex_shrink_0()
-            .w(px(20.0))
-            .h(px(28.0))
-            .rounded(px(appearance.radius_sm_px()))
-            .cursor(if self.dragging {
-                CursorStyle::ClosedHand
-            } else {
-                CursorStyle::OpenHand
-            })
-            .hover(move |s| s.bg(hover_bg))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, _cx| {
-                    this.dragging = true;
-                    this.drag_last_cursor = current_cursor_screen_pos(event.position, window);
-                }),
-            )
-            .child(col())
-            .child(col())
+    fn target_logical_size(&self) -> (i32, i32) {
+        if !self.menu_open {
+            (COMPACT_WIDTH, COMPACT_HEIGHT)
+        } else if self.layouts_expanded {
+            (EXPANDED_WIDTH, MENU_WITH_LAYOUTS_HEIGHT)
+        } else {
+            (EXPANDED_WIDTH, MENU_HEIGHT)
+        }
     }
 
-    fn render_center_main(
+    fn sync_hwnd_for_menu_state(&self, cx: &mut Context<Self>) {
+        let hwnd = self.store.read(cx).handles.topbar.load(Ordering::Acquire);
+        if hwnd == 0 {
+            return;
+        }
+        let (lw, lh) = self.target_logical_size();
+        // Execute outside active `App` RefCell borrow to prevent re-entrant WndProc move/resize warnings.
+        cx.spawn(async move |_, _| {
+            resize_topbar_hwnd_keeping_anchor(hwnd, lw, lh);
+        })
+        .detach();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu_open || self.layouts_expanded {
+            self.menu_open = false;
+            self.layouts_expanded = false;
+            self.sync_hwnd_for_menu_state(cx);
+            cx.notify();
+        }
+    }
+
+    fn render_dropdown_menu(
         &self,
-        is_bangla: bool,
         active_layout_id: &str,
         active_layout_name: &str,
+        osk_visible: bool,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> gpui::Stateful<gpui::Div> {
         let p = &appearance.palette;
         let hover_bg = p.hover;
         let border_strong = p.border_strong;
-
-        let lang_bg = if is_bangla { p.accent } else { p.elevated };
-        let lang_fg = if is_bangla {
-            p.pill_text
-        } else {
-            p.text_primary
-        };
-        let lang_border = if is_bangla {
-            Hsla::transparent_black()
-        } else {
-            p.border
-        };
-
-        let mut lang_btn = div()
-            .id("topbar-language-toggle")
-            .role(Role::Button)
-            .aria_label(if is_bangla {
-                "Toggle typing language, currently Bangla"
-            } else {
-                "Toggle typing language, currently English"
-            })
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_shrink_0()
-            .h(px(28.0))
-            .px_2p5()
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(lang_border)
-            .bg(lang_bg)
-            .text_color(lang_fg)
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.store.update(cx, |s, cx| {
-                    s.toggle_language(cx);
-                });
-            }))
-            .child(
-                div()
-                    .font(bangla_font(appearance, FontWeight::SEMIBOLD))
-                    .child("বাংলা"),
-            )
-            .child(div().opacity(0.65).child("/"))
-            .child("EN");
-
-        if is_bangla {
-            let accent_hover = p.accent.alpha(0.90);
-            lang_btn = lang_btn.hover(move |s| s.bg(accent_hover));
-        } else {
-            lang_btn = lang_btn.hover(move |s| s.bg(hover_bg).border_color(border_strong));
-        }
-
-        let layout_btn = div()
-            .id("topbar-layout-button")
-            .role(Role::Button)
-            .aria_label(format!("Keyboard layout: {active_layout_name}"))
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .max_w(px(155.0))
-            .h(px(28.0))
-            .px_2p5()
-            .rounded(px(appearance.radius_sm_px()))
+        let icon_color = p.text_secondary;
+        let accent = p.accent;
+        let danger = p.danger;
+        let danger_bg = p.danger_bg;
+        let mut menu_box = div()
+            .id("topbar-logo-dropdown")
+            .w(px((EXPANDED_WIDTH - 8) as f32))
+            .rounded(px(appearance.radius_md_px()))
             .border_1()
             .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_primary)
+            .bg(p.popup)
+            .p_1p5()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        if let Some(shadow) = card_box_shadow(appearance) {
+            menu_box = menu_box.shadow(vec![shadow]);
+        }
+
+        // 1. Avro Mouse
+        let avro_mouse_item = div()
+            .id("topbar-menu-avro-mouse")
+            .role(Role::MenuItem)
+            .aria_label("Avro Mouse")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(appearance.radius_sm_px()))
+            .bg(if osk_visible {
+                p.accent_soft
+            } else {
+                Hsla::transparent_black()
+            })
             .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).border_color(border_strong))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_primary)
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.toggle_osk(cx);
+                });
+                this.close_menu(cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(vector_icon(ICON_AVRO_MOUSE, 15.0, icon_color))
+                    .child("Avro Mouse"),
+            )
+            .child(div().size(px(6.0)).rounded_full().bg(if osk_visible {
+                accent
+            } else {
+                Hsla::transparent_black()
+            }));
+
+        // 2. Change Layout
+        let change_layout_item = div()
+            .id("topbar-menu-change-layout")
+            .role(Role::MenuItem)
+            .aria_label("Change Layout")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(appearance.radius_sm_px()))
+            .bg(if self.layouts_expanded {
+                p.accent_soft
+            } else {
+                Hsla::transparent_black()
+            })
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_primary)
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.cached_layouts = list_layouts(&this.store.read(cx).state);
-                this.active_strip = if this.active_strip == TopBarStrip::Layouts {
-                    TopBarStrip::Main
-                } else {
-                    TopBarStrip::Layouts
-                };
+                this.layouts_expanded = !this.layouts_expanded;
+                this.sync_hwnd_for_menu_state(cx);
                 cx.notify();
             }))
             .child(
                 div()
-                    .size(px(6.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(p.accent),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(vector_icon(ICON_LAYOUT, 15.0, icon_color))
+                    .child("Change Layout"),
             )
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(format!("{active_layout_name} ▾"))),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(p.text_muted)
+                            .max_w(px(74.0))
+                            .truncate()
+                            .child(SharedString::from(active_layout_name.to_string())),
+                    )
+                    .child(vector_icon(
+                        if self.layouts_expanded {
+                            ICON_CHEVRON_DOWN
+                        } else {
+                            ICON_CHEVRON_RIGHT
+                        },
+                        12.0,
+                        p.text_muted,
+                    )),
             );
 
-        let _ = active_layout_id;
+        menu_box = menu_box.child(avro_mouse_item).child(change_layout_item);
 
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1p5()
-            .min_w_0()
-            .flex_1()
-            .child(lang_btn)
-            .child(layout_btn)
-    }
+        if self.layouts_expanded {
+            let mut layout_list = div()
+                .id("topbar-menu-layout-list")
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .max_h(px(122.0))
+                .overflow_y_scroll()
+                .px_1p5()
+                .py_1()
+                .rounded(px(appearance.radius_sm_px()))
+                .border_1()
+                .border_color(border_strong)
+                .bg(p.elevated);
 
-    fn render_center_layouts(
-        &self,
-        active_layout_id: &str,
-        appearance: &ResolvedAppearance,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
-
-        let strip = div()
-            .id("topbar-layout-strip")
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .flex_1()
-            .overflow_x_scroll()
-            .children(self.cached_layouts.iter().enumerate().map(|(idx, layout)| {
+            for (idx, layout) in self.cached_layouts.iter().enumerate() {
                 let selected = layout.id.eq_ignore_ascii_case(active_layout_id);
                 let layout_id = layout.id.clone();
-                let bg = if selected { p.accent } else { p.elevated };
-                let fg = if selected {
-                    p.pill_text
-                } else {
-                    p.text_primary
-                };
-                let border = if selected {
-                    Hsla::transparent_black()
-                } else {
-                    p.border
-                };
+                let layout_name = layout.name.clone();
+                layout_list = layout_list.child(
+                    div()
+                        .id(("topbar-menu-layout-opt", idx))
+                        .role(Role::RadioButton)
+                        .aria_selected(selected)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(appearance.radius_sm_px()))
+                        .bg(if selected {
+                            p.accent
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .text_size(px(11.0))
+                        .font_weight(if selected {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if selected {
+                            p.pill_text
+                        } else {
+                            p.text_primary
+                        })
+                        .cursor(CursorStyle::PointingHand)
+                        .when(!selected, |row| row.hover(move |s| s.bg(hover_bg)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mode = input_mode_from_layout_id(&layout_id);
+                            this.store.update(cx, |s, cx| {
+                                s.set_input_mode(mode, cx);
+                            });
+                            this.close_menu(cx);
+                        }))
+                        .child(SharedString::from(layout_name)),
+                );
+            }
 
-                let mut btn = div()
-                    .id(("topbar-layout-opt", idx))
-                    .role(Role::RadioButton)
-                    .aria_selected(selected)
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .h(px(26.0))
-                    .px_2()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(border)
-                    .bg(bg)
-                    .text_color(fg)
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        let mode = input_mode_from_layout_id(&layout_id);
-                        this.store.update(cx, |s, cx| {
-                            s.set_input_mode(mode, cx);
-                        });
-                        this.active_strip = TopBarStrip::Main;
-                        cx.notify();
-                    }))
-                    .child(SharedString::from(layout.name.clone()));
+            menu_box = menu_box.child(layout_list);
+        }
 
-                if !selected {
-                    btn = btn.hover(move |s| s.bg(hover_bg));
-                }
-                btn
-            }));
-
-        div()
+        // 3. Settings
+        let settings_item = div()
+            .id("topbar-menu-settings")
+            .role(Role::MenuItem)
+            .aria_label("Settings")
             .flex()
             .items_center()
-            .gap_1()
-            .min_w_0()
-            .flex_1()
-            .child(strip)
-            .child(self.render_strip_close_button(appearance, cx))
-    }
-
-    fn render_center_dock(
-        &self,
-        appearance: &ResolvedAppearance,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
-        let border_strong = p.border_strong;
-
-        div()
-            .id("topbar-dock-strip")
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .min_w_0()
-            .flex_1()
-            .children(DOCK_PRESETS.iter().enumerate().map(|(idx, (dock, label))| {
-                let dock_id = *dock;
-                div()
-                    .id(("topbar-dock-preset", idx))
-                    .role(Role::Button)
-                    .aria_label(format!("Dock Top Bar {label}"))
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .h(px(26.0))
-                    .px_1p5()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
-                    .text_color(p.text_primary)
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).border_color(border_strong))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.store.update(cx, |s, cx| {
-                            s.dock_topbar(dock_id, true, cx);
-                        });
-                        this.active_strip = TopBarStrip::Main;
-                        cx.notify();
-                    }))
-                    .child(*label)
-            }))
-            .child(self.render_strip_close_button(appearance, cx))
-    }
-
-    fn render_strip_close_button(
-        &self,
-        appearance: &ResolvedAppearance,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
-
-        div()
-            .id("topbar-strip-close")
-            .role(Role::Button)
-            .aria_label("Close strip")
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .size(px(24.0))
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
             .rounded(px(appearance.radius_sm_px()))
             .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .text_color(p.text_muted)
-            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_primary)
+            .cursor(CursorStyle::PointingHand)
             .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.active_strip = TopBarStrip::Main;
-                cx.notify();
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.read(cx).show_main_window();
+                this.close_menu(cx);
             }))
-            .child("×")
+            .child(vector_icon(ICON_SETTINGS, 15.0, icon_color))
+            .child("Settings");
+
+        // Divider + 4. Jump to Tray
+        let divider = div().h(px(1.0)).w_full().bg(p.border).my_0p5();
+
+        let jump_to_tray_item = div()
+            .id("topbar-menu-jump-to-tray")
+            .role(Role::MenuItem)
+            .aria_label("Jump to Tray")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(appearance.radius_sm_px()))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_secondary)
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(danger_bg).text_color(danger))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_menu(cx);
+                this.store.update(cx, |s, cx| {
+                    s.hide_topbar(cx);
+                });
+            }))
+            .child(vector_icon(ICON_TRAY, 15.0, icon_color))
+            .child("Jump to Tray");
+
+        menu_box
+            .child(settings_item)
+            .child(divider)
+            .child(jump_to_tray_item)
     }
 }
 
@@ -414,26 +385,96 @@ impl Render for TopBarWindowView {
             .map(|l| l.name.as_str())
             .unwrap_or_else(|| fallback_layout_name(&typing_status.input_mode));
 
-        let center = match self.active_strip {
-            TopBarStrip::Main => self
-                .render_center_main(
-                    is_bangla,
-                    active_layout_id,
-                    active_layout_name,
-                    &appearance,
-                    cx,
-                )
-                .into_any_element(),
-            TopBarStrip::Layouts => self
-                .render_center_layouts(active_layout_id, &appearance, cx)
-                .into_any_element(),
-            TopBarStrip::Dock => self.render_center_dock(&appearance, cx).into_any_element(),
+        let hover_bg = p.hover;
+        let border_strong = p.border_strong;
+
+        // Clickable Arun Logo with dropdown indicator
+        let logo_btn = div()
+            .id("topbar-logo-menu")
+            .role(Role::Button)
+            .aria_label("Open Arun menu")
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(30.0))
+            .px_1p5()
+            .rounded(px(appearance.radius_sm_px()))
+            .bg(if self.menu_open {
+                p.accent_soft
+            } else {
+                Hsla::transparent_black()
+            })
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cached_layouts = list_layouts(&this.store.read(cx).state);
+                this.menu_open = !this.menu_open;
+                if !this.menu_open {
+                    this.layouts_expanded = false;
+                }
+                this.sync_hwnd_for_menu_state(cx);
+                cx.notify();
+            }))
+            .child(arun_logo_element(22.0))
+            .child(vector_icon(ICON_CHEVRON_DOWN, 11.0, p.text_muted));
+
+        // Clean Language Toggle ("বাংলা" or "English")
+        let lang_bg = if is_bangla { p.accent } else { p.elevated };
+        let lang_fg = if is_bangla {
+            p.pill_text
+        } else {
+            p.text_primary
+        };
+        let lang_border = if is_bangla {
+            Hsla::transparent_black()
+        } else {
+            p.border
         };
 
-        let hover_bg = p.hover;
-        let danger_bg = p.danger_bg;
-        let danger_fg = p.danger;
+        let mut lang_btn = div()
+            .id("topbar-language-toggle")
+            .role(Role::Button)
+            .aria_label(if is_bangla {
+                "Toggle typing language, currently Bangla"
+            } else {
+                "Toggle typing language, currently English"
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .h(px(28.0))
+            .px_3()
+            .rounded(px(appearance.radius_sm_px()))
+            .border_1()
+            .border_color(lang_border)
+            .bg(lang_bg)
+            .text_color(lang_fg)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.toggle_language(cx);
+                });
+            }));
 
+        if is_bangla {
+            let accent_hover = p.accent.alpha(0.90);
+            lang_btn = lang_btn.hover(move |s| s.bg(accent_hover)).child(
+                div()
+                    .font(bangla_font(&appearance, FontWeight::SEMIBOLD))
+                    .child("বাংলা"),
+            );
+        } else {
+            lang_btn = lang_btn
+                .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+                .child("English");
+        }
+
+        // Recognizable vector Microphone icon button
         let mic_btn = div()
             .id("topbar-voice-toggle")
             .role(Role::Button)
@@ -446,8 +487,7 @@ impl Render for TopBarWindowView {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .h(px(28.0))
-            .px_2()
+            .size(px(28.0))
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
             .border_color(if is_voice_active {
@@ -460,163 +500,39 @@ impl Render for TopBarWindowView {
             } else {
                 p.elevated
             })
-            .text_color(if is_voice_active {
-                p.pill_text
-            } else {
-                p.text_secondary
+            .cursor(CursorStyle::PointingHand)
+            .when(!is_voice_active, |btn| {
+                btn.hover(move |s| s.bg(hover_bg).border_color(border_strong))
             })
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.store.update(cx, |s, cx| {
                     let _ = s.toggle_voice(cx);
                 });
             }))
-            .child(if is_voice_active { "Stop" } else { "Mic" });
-
-        let osk_btn = div()
-            .id("topbar-osk-toggle")
-            .role(Role::Button)
-            .aria_label("Toggle On-Screen Keyboard")
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .h(px(28.0))
-            .px_2()
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(if osk_visible {
-                Hsla::transparent_black()
-            } else {
-                p.border
-            })
-            .bg(if osk_visible { p.accent } else { p.elevated })
-            .text_color(if osk_visible {
-                p.pill_text
-            } else {
-                p.text_secondary
-            })
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.store.update(cx, |s, cx| {
-                    s.toggle_osk(cx);
-                });
-            }))
-            .child("OSK");
-
-        let dock_open = self.active_strip == TopBarStrip::Dock;
-        let dock_btn = div()
-            .id("topbar-dock-button")
-            .role(Role::Button)
-            .aria_label("Dock Position")
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .h(px(28.0))
-            .px_2()
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(if dock_open {
-                Hsla::transparent_black()
-            } else {
-                p.border
-            })
-            .bg(if dock_open { p.accent } else { p.elevated })
-            .text_color(if dock_open {
-                p.pill_text
-            } else {
-                p.text_secondary
-            })
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.active_strip = if this.active_strip == TopBarStrip::Dock {
-                    TopBarStrip::Main
+            .child(vector_icon(
+                if is_voice_active {
+                    ICON_MIC_ACTIVE
                 } else {
-                    TopBarStrip::Dock
-                };
-                cx.notify();
-            }))
-            .child("Dock");
-
-        let settings_btn = div()
-            .id("topbar-settings-button")
-            .role(Role::Button)
-            .aria_label("Open Settings Studio")
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .size(px(28.0))
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_secondary)
-            .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.store.read(cx).show_main_window();
-            }))
-            .child("⚙");
-
-        let hide_btn = div()
-            .id("topbar-hide-button")
-            .role(Role::Button)
-            .aria_label("Hide Floating Top Bar")
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .size(px(28.0))
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_muted)
-            .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .cursor_pointer()
-            .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.store.update(cx, |s, cx| {
-                    s.hide_topbar(cx);
-                });
-            }))
-            .child("−");
-
-        let arun_badge = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .h(px(28.0))
-            .px_2()
-            .rounded(px(appearance.radius_sm_px()))
-            .bg(p.accent)
-            .text_color(p.pill_text)
-            .font(bangla_font(&appearance, FontWeight::BOLD))
-            .text_xs()
-            .child("অরুণ");
+                    ICON_MIC
+                },
+                15.0,
+                if is_voice_active {
+                    p.pill_text
+                } else {
+                    p.text_secondary
+                },
+            ));
 
         let border_w = f32::from(appearance.border_width_px.max(1));
-        let mut bar = div()
+        let mut pill = div()
+            .id("floating-topbar-pill")
+            .w(px((COMPACT_WIDTH - 8) as f32))
+            .h(px((COMPACT_HEIGHT - 8) as f32))
             .flex()
             .items_center()
             .justify_between()
             .gap_1p5()
-            .size_full()
             .px_2()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
@@ -624,37 +540,34 @@ impl Render for TopBarWindowView {
             .bg(p.popup)
             .text_color(p.text_primary)
             .font_family(appearance.font_ui)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .child(self.render_drag_handle(&appearance, cx))
-                    .child(arun_badge),
+            .cursor(if self.dragging {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, _cx| {
+                    this.dragging = true;
+                    this.drag_last_cursor = current_cursor_screen_pos(event.position, window);
+                }),
             )
-            .child(center)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .child(mic_btn)
-                    .child(osk_btn)
-                    .child(dock_btn)
-                    .child(settings_btn)
-                    .child(hide_btn),
-            );
+            .child(logo_btn)
+            .child(lang_btn)
+            .child(mic_btn);
 
         if let Some(shadow) = card_box_shadow(&appearance) {
-            bar = bar.shadow(vec![shadow]);
+            pill = pill.shadow(vec![shadow]);
         }
 
-        div()
+        let mut container = div()
             .id("floating-topbar")
             .size_full()
             .p(px(4.0))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1p5()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if !this.dragging {
                     return;
@@ -681,7 +594,19 @@ impl Render for TopBarWindowView {
                     this.finish_drag();
                 }),
             )
-            .child(bar)
+            .child(pill);
+
+        if self.menu_open {
+            container = container.child(self.render_dropdown_menu(
+                active_layout_id,
+                active_layout_name,
+                osk_visible,
+                &appearance,
+                cx,
+            ));
+        }
+
+        container
     }
 }
 
@@ -706,6 +631,26 @@ fn fallback_layout_name(mode: &InputMethodMode) -> &str {
         InputMethodMode::FixedLayout { id } => id.as_str(),
     }
 }
+
+#[cfg(windows)]
+fn resize_topbar_hwnd_keeping_anchor(hwnd: isize, logical_width: i32, logical_height: i32) {
+    let Some((left, top, _, _)) = arun_hook::window::get_window_rect(hwnd) else {
+        return;
+    };
+    let dpi = arun_hook::caret::window_dpi(hwnd);
+    let (pw, ph) =
+        arun_hook::CaretPosition::logical_size_to_physical(logical_width, logical_height, dpi);
+    let (clamped_x, clamped_y) =
+        if let Some(work_area) = arun_hook::monitor_work_area_for_point(left, top) {
+            arun_hook::window::clamp_overlay_to_work_area(left, top, pw, ph, work_area)
+        } else {
+            (left, top)
+        };
+    arun_hook::window::set_overlay_bounds_no_activate(hwnd, clamped_x, clamped_y, pw, ph, true);
+}
+
+#[cfg(not(windows))]
+fn resize_topbar_hwnd_keeping_anchor(_hwnd: isize, _logical_width: i32, _logical_height: i32) {}
 
 #[cfg(windows)]
 fn current_cursor_screen_pos(_fallback_pos: Point<Pixels>, _window: &Window) -> Option<(i32, i32)> {
