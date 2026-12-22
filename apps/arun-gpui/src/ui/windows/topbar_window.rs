@@ -4,13 +4,15 @@ use std::sync::atomic::Ordering;
 
 use arun_core::{InputMethodMode, TypingLanguage, VoiceState, WindowKind};
 use arun_runtime::services::{list_layouts, LayoutSummary};
+use arun_runtime::voice_runtime::list_voice_providers;
+use arun_runtime::VoiceProviderSummary;
 use gpui::{
     div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, Hsla, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, SharedString,
     Window,
 };
 
-use crate::app_bridge::ArunStore;
+use crate::app_bridge::{ArunStore, StudioTab};
 use crate::ui::components::{
     arun_logo_element, bangla_font, glass_specular_sheen, layered_glass_shadow, vector_icon,
     GlassElevation, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC,
@@ -23,13 +25,17 @@ const COMPACT_HEIGHT: i32 = 42;
 const EXPANDED_WIDTH: i32 = 216;
 const MENU_HEIGHT: i32 = 204;
 const MENU_WITH_LAYOUTS_HEIGHT: i32 = 320;
+const MIC_MENU_WIDTH: i32 = 248;
+const MIC_MENU_HEIGHT: i32 = 296;
 
 /// Minimal non-activating GPUI Floating Bar overlay.
 pub struct TopBarWindowView {
     store: Entity<ArunStore>,
     menu_open: bool,
     layouts_expanded: bool,
+    mic_menu_open: bool,
     cached_layouts: Vec<LayoutSummary>,
+    cached_providers: Vec<VoiceProviderSummary>,
     dragging: bool,
     drag_last_cursor: Option<(i32, i32)>,
 }
@@ -37,14 +43,19 @@ pub struct TopBarWindowView {
 impl TopBarWindowView {
     /// Creates a new [`TopBarWindowView`] observing `store` for reactive updates.
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
-        let cached_layouts = list_layouts(&store.read(cx).state);
+        let (cached_layouts, cached_providers) = {
+            let s = store.read(cx);
+            (list_layouts(&s.state), list_voice_providers(&s.state))
+        };
         cx.observe(&store, |this, store, cx| {
             let snap = store.read(cx);
             let visible = snap.topbar_visible;
             this.cached_layouts = list_layouts(&snap.state);
-            if !visible && this.menu_open {
+            this.cached_providers = list_voice_providers(&snap.state);
+            if !visible && (this.menu_open || this.mic_menu_open) {
                 this.menu_open = false;
                 this.layouts_expanded = false;
+                this.mic_menu_open = false;
             }
             cx.notify();
         })
@@ -54,7 +65,9 @@ impl TopBarWindowView {
             store,
             menu_open: false,
             layouts_expanded: false,
+            mic_menu_open: false,
             cached_layouts,
+            cached_providers,
             dragging: false,
             drag_last_cursor: None,
         }
@@ -66,7 +79,9 @@ impl TopBarWindowView {
     }
 
     fn target_logical_size(&self) -> (i32, i32) {
-        if !self.menu_open {
+        if self.mic_menu_open {
+            (MIC_MENU_WIDTH, MIC_MENU_HEIGHT)
+        } else if !self.menu_open {
             (COMPACT_WIDTH, COMPACT_HEIGHT)
         } else if self.layouts_expanded {
             (EXPANDED_WIDTH, MENU_WITH_LAYOUTS_HEIGHT)
@@ -89,9 +104,10 @@ impl TopBarWindowView {
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu_open || self.layouts_expanded {
+        if self.menu_open || self.layouts_expanded || self.mic_menu_open {
             self.menu_open = false;
             self.layouts_expanded = false;
+            self.mic_menu_open = false;
             self.sync_hwnd_for_menu_state(cx);
             cx.notify();
         }
@@ -366,18 +382,267 @@ impl TopBarWindowView {
             .child(divider)
             .child(jump_to_tray_item)
     }
+
+    fn render_mic_menu(
+        &self,
+        is_bangla: bool,
+        active_provider_id: &str,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = &appearance.palette;
+        let hover_bg = p.hover;
+        let icon_color = p.text_secondary;
+
+        let mut menu_box = div()
+            .id("topbar-mic-dropdown")
+            .relative()
+            .w(px((MIC_MENU_WIDTH - 4) as f32))
+            .rounded(px(appearance.radius_md_px()))
+            .border_1()
+            .border_color(if !appearance.no_transparency_mode {
+                appearance.glass_border
+            } else {
+                p.border
+            })
+            .bg(p.popup)
+            .p_1p5()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        if let Some(sheen) = glass_specular_sheen(appearance) {
+            menu_box = menu_box.child(sheen);
+        }
+        let shadows = layered_glass_shadow(appearance, GlassElevation::Toolbar);
+        if !shadows.is_empty() {
+            menu_box = menu_box.shadow(shadows);
+        }
+
+        // 1. Auto-Synced Voice / Arun Language Header & Toggle Pills
+        let lang_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.text_muted)
+                    .child("VOICE LANGUAGE"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(p.accent)
+                    .child("Auto-Synced"),
+            );
+
+        let bangla_btn = div()
+            .id("topbar-mic-lang-bn")
+            .role(Role::RadioButton)
+            .aria_selected(is_bangla)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .py_1()
+            .rounded(px(appearance.radius_sm_px()))
+            .border_1()
+            .border_color(if is_bangla { p.accent } else { p.border })
+            .bg(if is_bangla { p.accent } else { p.elevated })
+            .text_color(if is_bangla {
+                p.pill_text
+            } else {
+                p.text_primary
+            })
+            .text_xs()
+            .font(bangla_font(appearance, FontWeight::SEMIBOLD))
+            .cursor(CursorStyle::PointingHand)
+            .when(!is_bangla, |d| d.hover(move |s| s.bg(hover_bg)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.set_language(TypingLanguage::Bangla, cx);
+                });
+                this.close_menu(cx);
+            }))
+            .child("বাংলা");
+
+        let english_btn = div()
+            .id("topbar-mic-lang-en")
+            .role(Role::RadioButton)
+            .aria_selected(!is_bangla)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .py_1()
+            .rounded(px(appearance.radius_sm_px()))
+            .border_1()
+            .border_color(if !is_bangla { p.accent } else { p.border })
+            .bg(if !is_bangla { p.accent } else { p.elevated })
+            .text_color(if !is_bangla {
+                p.pill_text
+            } else {
+                p.text_primary
+            })
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor(CursorStyle::PointingHand)
+            .when(is_bangla, |d| d.hover(move |s| s.bg(hover_bg)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.set_language(TypingLanguage::English, cx);
+                });
+                this.close_menu(cx);
+            }))
+            .child("English");
+
+        let lang_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(bangla_btn)
+            .child(english_btn);
+
+        // 2. Speech-to-Text Providers
+        let divider_1 = div().h(px(1.0)).w_full().bg(p.border).my_0p5();
+        let prov_header = div()
+            .px_1()
+            .text_size(px(10.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(p.text_muted)
+            .child("SPEECH-TO-TEXT PROVIDER");
+
+        let mut prov_list = div().flex().flex_col().gap_0p5();
+        for (idx, prov) in self.cached_providers.iter().enumerate() {
+            let selected = prov.id == active_provider_id;
+            let prov_id = prov.id.clone();
+            let prov_name = prov.name.clone();
+            let short_label = match prov.id.as_str() {
+                "web-speech" => "Browser Web Speech API".to_string(),
+                "local-whisper" => "Local Whisper (Offline)".to_string(),
+                "sherpa-onnx" => "Sherpa-ONNX (Offline)".to_string(),
+                "cloud-whisper" => "Cloud Whisper (BYOK)".to_string(),
+                _ => prov.name.clone(),
+            };
+            let status_text = if prov.available { "Ready" } else { "Setup" };
+            let status_color = if prov.available { p.success } else { p.warning };
+
+            let row =
+                div()
+                    .id(("topbar-mic-provider", idx))
+                    .role(Role::RadioButton)
+                    .aria_selected(selected)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(appearance.radius_sm_px()))
+                    .bg(if selected {
+                        p.accent_soft
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .text_xs()
+                    .font_weight(if selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(p.text_primary)
+                    .cursor(CursorStyle::PointingHand)
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.set_voice_provider(&prov_id, &prov_name, cx);
+                        });
+                        this.close_menu(cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(
+                                if selected {
+                                    p.accent
+                                } else {
+                                    Hsla::transparent_black()
+                                },
+                            ))
+                            .child(div().truncate().child(short_label)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(status_color)
+                            .child(status_text),
+                    );
+            prov_list = prov_list.child(row);
+        }
+
+        // 3. Open Voice Settings
+        let divider_2 = div().h(px(1.0)).w_full().bg(p.border).my_0p5();
+        let voice_settings_item = div()
+            .id("topbar-mic-voice-settings")
+            .role(Role::MenuItem)
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(px(appearance.radius_sm_px()))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_primary)
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.set_active_tab(StudioTab::Voice, cx);
+                    s.show_main_window();
+                });
+                this.close_menu(cx);
+            }))
+            .child(vector_icon(ICON_SETTINGS, 13.0, icon_color))
+            .child("Voice & Model Settings…");
+
+        menu_box
+            .child(lang_header)
+            .child(lang_row)
+            .child(divider_1)
+            .child(prov_header)
+            .child(prov_list)
+            .child(divider_2)
+            .child(voice_settings_item)
+    }
 }
 
 impl Render for TopBarWindowView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (appearance, typing_status, osk_visible) = {
+        let (appearance, typing_status, osk_visible, active_provider_id) = {
             let s = self.store.read(cx);
             let appearance = resolve_window_appearance(
                 &s.config.appearance,
                 WindowKind::TopBar,
                 s.system_is_dark,
             );
-            (appearance, s.typing_status.clone(), s.osk_visible)
+            (
+                appearance,
+                s.typing_status.clone(),
+                s.osk_visible,
+                s.config.voice.provider.clone(),
+            )
         };
 
         let p = &appearance.palette;
@@ -418,6 +683,7 @@ impl Render for TopBarWindowView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.cached_layouts = list_layouts(&this.store.read(cx).state);
+                this.mic_menu_open = false;
                 this.menu_open = !this.menu_open;
                 if !this.menu_open {
                     this.layouts_expanded = false;
@@ -483,14 +749,14 @@ impl Render for TopBarWindowView {
                 .child("English");
         }
 
-        // Recognizable compact vector Microphone icon button
+        // Recognizable compact vector Microphone icon button (Left-click toggle voice, Right-click quick Voice/Language/Provider menu)
         let mic_btn = div()
             .id("topbar-voice-toggle")
             .role(Role::Button)
             .aria_label(if is_voice_active {
-                "Stop Voice Typing"
+                "Stop Voice Typing (Right-click for language & provider)"
             } else {
-                "Start Voice Typing"
+                "Start Voice Typing (Right-click for language & provider)"
             })
             .flex()
             .items_center()
@@ -499,22 +765,39 @@ impl Render for TopBarWindowView {
             .size(px(26.0))
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(if is_voice_active {
+            .border_color(if self.mic_menu_open {
+                p.accent
+            } else if is_voice_active {
                 Hsla::transparent_black()
             } else {
                 p.border
             })
-            .bg(if is_voice_active {
+            .bg(if self.mic_menu_open {
+                p.accent_soft
+            } else if is_voice_active {
                 p.success
             } else {
                 p.elevated
             })
             .cursor(CursorStyle::PointingHand)
-            .when(!is_voice_active, |btn| {
+            .when(!is_voice_active && !self.mic_menu_open, |btn| {
                 btn.hover(move |s| s.bg(hover_bg).border_color(border_strong))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.cached_providers = list_voice_providers(&this.store.read(cx).state);
+                    this.menu_open = false;
+                    this.layouts_expanded = false;
+                    this.mic_menu_open = !this.mic_menu_open;
+                    this.sync_hwnd_for_menu_state(cx);
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
+                this.close_menu(cx);
                 this.store.update(cx, |s, cx| {
                     let _ = s.toggle_voice(cx);
                 });
@@ -616,7 +899,14 @@ impl Render for TopBarWindowView {
             )
             .child(pill);
 
-        if self.menu_open {
+        if self.mic_menu_open {
+            container = container.child(self.render_mic_menu(
+                is_bangla,
+                &active_provider_id,
+                &appearance,
+                cx,
+            ));
+        } else if self.menu_open {
             container = container.child(self.render_dropdown_menu(
                 active_layout_id,
                 active_layout_name,

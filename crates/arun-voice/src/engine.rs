@@ -2,7 +2,7 @@
 //! speech-to-text transcription, spoken punctuation, and event emission.
 
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ pub struct VoiceCaptureSession {
     stream: Option<AudioCaptureStream>,
     worker_tx: Option<mpsc::Sender<AudioWorkerMsg>>,
     worker_join: Option<JoinHandle<()>>,
+    active_language: Arc<RwLock<String>>,
 }
 
 impl std::fmt::Debug for VoiceCaptureSession {
@@ -68,6 +69,8 @@ impl VoiceCaptureSession {
         let worker_vad_cfg = VadConfig::from_voice_config(&config);
         let worker_provider = Arc::clone(&provider);
         let worker_event_tx = event_tx.clone();
+        let active_language = Arc::new(RwLock::new(config.language.clone()));
+        let worker_language = Arc::clone(&active_language);
         let worker_config = config.clone();
 
         let worker_join = thread::Builder::new()
@@ -75,6 +78,7 @@ impl VoiceCaptureSession {
             .spawn(move || {
                 run_voice_worker(
                     worker_config,
+                    worker_language,
                     worker_vad_cfg,
                     worker_provider,
                     api_key,
@@ -103,7 +107,21 @@ impl VoiceCaptureSession {
             stream: Some(stream),
             worker_tx: Some(worker_tx),
             worker_join: Some(worker_join),
+            active_language,
         })
+    }
+
+    /// Dynamically updates the recognition language tag for subsequent utterances (`"bn-BD"`, `"en-US"`).
+    pub fn set_language(&self, language: &str) {
+        let trimmed = language.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .active_language
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = trimmed.to_owned();
     }
 
     /// Immediately closes the microphone and stops the session without flushing pending audio.
@@ -138,6 +156,7 @@ impl Drop for VoiceCaptureSession {
 
 fn run_voice_worker(
     config: VoiceConfig,
+    active_language: Arc<RwLock<String>>,
     vad_cfg: VadConfig,
     provider: Arc<dyn SttProvider>,
     api_key: Option<String>,
@@ -169,10 +188,15 @@ fn run_voice_worker(
                 }
 
                 if let Some(utterance) = step.completed_utterance {
+                    let lang = active_language
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
                     transcribe_utterance(
                         &provider,
                         &utterance,
-                        &config,
+                        &lang,
+                        config.spoken_punctuation,
                         api_key.as_deref(),
                         &event_tx,
                     );
@@ -184,10 +208,15 @@ fn run_voice_worker(
             AudioWorkerMsg::Stop { flush } => {
                 if flush {
                     if let Some(utterance) = vad.flush() {
+                        let lang = active_language
+                            .read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .clone();
                         transcribe_utterance(
                             &provider,
                             &utterance,
-                            &config,
+                            &lang,
+                            config.spoken_punctuation,
                             api_key.as_deref(),
                             &event_tx,
                         );
@@ -206,7 +235,8 @@ fn run_voice_worker(
 fn transcribe_utterance(
     provider: &Arc<dyn SttProvider>,
     pcm_16khz: &[f32],
-    config: &VoiceConfig,
+    language: &str,
+    spoken_punctuation: bool,
     api_key: Option<&str>,
     event_tx: &mpsc::Sender<VoiceEvent>,
 ) {
@@ -218,9 +248,9 @@ fn transcribe_utterance(
         state: VoiceState::Processing,
     });
 
-    match provider.transcribe_pcm_16khz(pcm_16khz, &config.language, api_key) {
+    match provider.transcribe_pcm_16khz(pcm_16khz, language, api_key) {
         Ok(raw_text) => {
-            let punctuated = apply_spoken_punctuation(&raw_text, config.spoken_punctuation);
+            let punctuated = apply_spoken_punctuation(&raw_text, spoken_punctuation);
             if !punctuated.trim().is_empty() {
                 let _ = event_tx.send(VoiceEvent::TranscriptFinal { text: punctuated });
             }

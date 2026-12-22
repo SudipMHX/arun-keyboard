@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use arun_core::{
-    ArunConfig, InputMethodMode, TextEditDelta, TypingPreviewMode, VoiceEvent, VoiceState,
-    WindowKind as ArunWindowKind,
+    ArunConfig, InputMethodMode, TextEditDelta, TypingLanguage, TypingPreviewMode, VoiceEvent,
+    VoiceState, WindowKind as ArunWindowKind,
 };
 use arun_runtime::services::{
     dock_topbar_window, hide_main_window, hide_osk_window, hide_topbar_window,
@@ -267,13 +267,62 @@ impl ArunStore {
         cx.notify();
     }
 
-    /// Toggles active typing language (`Bangla` <-> `English`), syncs tray, and notifies views.
+    /// Toggles active typing language (`Bangla` <-> `English`), syncs Voice recognition language,
+    /// syncs tray, and notifies views.
     pub fn toggle_language(&mut self, cx: &mut Context<Self>) -> TypingStatus {
         let status = self.state.toggle_typing_language();
         self.typing_status = status.clone();
+        self.config = self.state.get_config();
+        self.voice_pill = self.state.voice_runtime.get_status();
         self.sync_tray();
         cx.notify();
         status
+    }
+
+    /// Sets active typing language (`Bangla` or `English`), syncs Voice recognition language,
+    /// persists `voice.language`, syncs tray, and notifies views.
+    pub fn set_language(&mut self, lang: TypingLanguage, cx: &mut Context<Self>) -> TypingStatus {
+        let status = self.state.set_typing_language(lang);
+        let mut next = self.state.get_config();
+        next.voice.language = AppState::voice_language_for_typing(lang).to_string();
+        if let Ok(saved) = self.state.update_config(next) {
+            self.config = saved;
+        } else {
+            self.config = self.state.get_config();
+        }
+        self.typing_status = status.clone();
+        self.voice_pill = self.state.voice_runtime.get_status();
+        self.sync_tray();
+        cx.notify();
+        status
+    }
+
+    /// Switches the Speech-to-Text provider from quick menus (stops active capture cleanly first).
+    pub fn set_voice_provider(
+        &mut self,
+        provider_id: &str,
+        provider_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let was_active = matches!(
+            self.voice_pill.state,
+            VoiceState::Listening | VoiceState::Processing
+        );
+        if was_active {
+            let _ = stop_voice_typing(&self.state);
+        }
+        let mut next = self.state.get_config();
+        next.voice.provider = provider_id.to_string();
+        if self.update_config(next, cx).is_ok() {
+            if was_active {
+                let _ = self.start_voice(cx);
+            }
+            self.set_feedback(
+                true,
+                format!("Switched STT provider to {provider_name}."),
+                cx,
+            );
+        }
     }
 
     /// Switches active input method (`Phonetic` or `FixedLayout`), syncs tray, and notifies views.

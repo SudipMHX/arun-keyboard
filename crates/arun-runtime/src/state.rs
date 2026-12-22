@@ -561,21 +561,56 @@ impl AppState {
             .clone()
     }
 
-    /// Toggles active typing language between [`TypingLanguage::Bangla`] and [`TypingLanguage::English`].
+    /// Maps [`TypingLanguage`] to the corresponding BCP-47 voice recognition tag.
+    pub const fn voice_language_for_typing(language: TypingLanguage) -> &'static str {
+        match language {
+            TypingLanguage::Bangla => "bn-BD",
+            TypingLanguage::English => "en-US",
+        }
+    }
+
+    /// Toggles active typing language between [`TypingLanguage::Bangla`] and [`TypingLanguage::English`]
+    /// and automatically keeps Voice Typing language (`"bn-BD"` / `"en-US"`) synchronized.
     pub fn toggle_typing_language(&self) -> TypingStatus {
+        let next = match self.get_typing_status().language {
+            TypingLanguage::Bangla => TypingLanguage::English,
+            TypingLanguage::English => TypingLanguage::Bangla,
+        };
+        self.set_typing_language(next)
+    }
+
+    /// Sets active typing language to `target`, updates the Win32 IME hook, resets composition
+    /// buffers, and automatically synchronizes `voice.language` (`"bn-BD"` / `"en-US"`).
+    pub fn set_typing_language(&self, target: TypingLanguage) -> TypingStatus {
         let updated_status = {
             let mut status = self
                 .typing_status
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            status.language = match status.language {
-                TypingLanguage::Bangla => TypingLanguage::English,
-                TypingLanguage::English => TypingLanguage::Bangla,
-            };
+            status.language = target;
             status.clone()
         };
 
-        let cfg = self.get_config();
+        let synced_voice_lang = Self::voice_language_for_typing(target).to_string();
+        let cfg = {
+            let mut cfg_guard = self
+                .config
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cfg_guard.voice.language = synced_voice_lang;
+            cfg_guard.clone()
+        };
+
+        let pill = {
+            let mut voice = self
+                .voice
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            voice.update_config(cfg.voice.clone());
+            self.voice_runtime.sync_config(&voice, &cfg);
+            self.voice_runtime.get_status()
+        };
+
         self.hook
             .update_config(hook_config_from(&cfg, &updated_status));
 
@@ -589,10 +624,15 @@ impl AppState {
             .reset();
         self.sync_live_filter(&cfg, &updated_status);
 
-        self.event_sink()
-            .emit(RuntimeEvent::TypingStatusChanged(updated_status.clone()));
+        let sink = self.event_sink();
+        sink.emit(RuntimeEvent::TypingStatusChanged(updated_status.clone()));
+        sink.emit(RuntimeEvent::VoiceStatusChanged(pill));
 
-        tracing::info!(language = ?updated_status.language, "typing language toggled");
+        tracing::info!(
+            language = ?updated_status.language,
+            voice_language = %cfg.voice.language,
+            "typing & voice language synchronized"
+        );
         updated_status
     }
 

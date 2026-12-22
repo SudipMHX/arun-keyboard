@@ -80,8 +80,10 @@ mod tests {
         assert_eq!(info.bangla_name, "অরুণ");
         assert_eq!(info.platform, std::env::consts::OS);
         assert!(info.hook_ready);
-        // Default provider is `"local-whisper"`, which requires model/CLI files on disk.
-        assert!(!info.voice_ready);
+        // Default provider is `"local-whisper"`, whose readiness reflects whether model/CLI files exist in `%LOCALAPPDATA%\Arun\models\whisper`.
+        let expected_voice_ready =
+            arun_voice::SttProvider::is_available(&arun_voice::LocalWhisperProvider::default());
+        assert_eq!(info.voice_ready, expected_voice_ready);
         let tables = state.learning_table_names().unwrap();
         assert!(tables.contains(&"user_words".to_string()));
         assert!(tables.contains(&"learned_bigrams".to_string()));
@@ -1834,6 +1836,33 @@ mod tests {
         let err = voice_runtime::start_voice_typing(&state).unwrap_err();
         assert!(err.contains("WebView2"));
         assert_eq!(state.voice_runtime.get_status().state, VoiceState::Error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn language_switch_auto_syncs_voice_language() {
+        let dir = temp_test_dir("lang_voice_sync");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        assert_eq!(state.get_typing_status().language, TypingLanguage::Bangla);
+        assert_eq!(state.get_config().voice.language, "bn-BD");
+        assert_eq!(state.voice_runtime.get_status().language, "bn-BD");
+
+        let status = state.toggle_typing_language();
+        assert_eq!(status.language, TypingLanguage::English);
+        assert_eq!(state.get_config().voice.language, "en-US");
+        assert_eq!(state.voice_runtime.get_status().language, "en-US");
+
+        let status = state.set_typing_language(TypingLanguage::Bangla);
+        assert_eq!(status.language, TypingLanguage::Bangla);
+        assert_eq!(state.get_config().voice.language, "bn-BD");
+        assert_eq!(state.voice_runtime.get_status().language, "bn-BD");
+
+        let status = state.set_typing_language(TypingLanguage::English);
+        assert_eq!(status.language, TypingLanguage::English);
+        assert_eq!(state.get_config().voice.language, "en-US");
+        assert_eq!(state.voice_runtime.get_status().language, "en-US");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

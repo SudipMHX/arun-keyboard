@@ -221,10 +221,11 @@ fn handle_http_connection(
         }
         ("GET", "/api/poll") => {
             let is_active = active.load(Ordering::Acquire);
+            let live_lang = sanitize_lang_tag(&state.voice_runtime.get_status().language);
             let json = format!(
                 "{{\"active\":{},\"language\":\"{}\"}}",
                 if is_active { "true" } else { "false" },
-                language
+                live_lang
             );
             write_http_response(
                 &mut stream,
@@ -395,15 +396,16 @@ fn build_bridge_html(token: &str, language: &str) -> String {
     </div>
     <div class="hint">
       Keep this compact bridge window open (you can minimize or Alt+Tab to Notepad/any app).
-      Speech recognized in <strong>{language}</strong> types directly into your active window.
+      Speech recognized in <strong id="langLabel">{language}</strong> types directly into your active window.
     </div>
     <div id="preview" class="box">Waiting for speech…</div>
     <button id="micBtn" class="btn" type="button">Start / Restart Microphone</button>
   </div>
   <script>
     const TOKEN = {token:?};
-    const LANG = {language:?};
+    let LANG = {language:?};
     const statusEl = document.getElementById("status");
+    const langBannerEl = document.getElementById("langLabel");
     const previewEl = document.getElementById("preview");
     const micBtn = document.getElementById("micBtn");
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -502,9 +504,15 @@ fn build_bridge_html(token: &str, language: &str) -> String {
           statusEl.textContent = "Stopped";
           if (rec) {{ try {{ rec.stop(); }} catch (_) {{}} }}
           window.close();
+          return;
+        }}
+        if (data.language && data.language !== LANG) {{
+          LANG = data.language;
+          if (langBannerEl) langBannerEl.textContent = LANG;
+          startRecognition();
         }}
       }} catch (_) {{}}
-    }}, 750);
+    }}, 500);
 
     startRecognition();
   </script>

@@ -1,6 +1,6 @@
 //! Voice Typing Studio screen: live controls, STT providers, microphones, VAD timing, and Cloud BYOK.
 
-use arun_core::{VoiceState, WindowKind};
+use arun_core::{TypingLanguage, VoiceState, WindowKind};
 use arun_runtime::voice_runtime::{
     get_whisper_inventory, list_voice_microphones, list_voice_providers, list_web_speech_browsers,
 };
@@ -1518,7 +1518,6 @@ impl VoiceScreen {
         for (value, label, sublabel) in LANGUAGE_OPTIONS {
             let selected = config.voice.language == value;
             let store_lang = self.store.clone();
-            let cfg_lang = config.clone();
             let mut btn = div()
                 .id(SharedString::from(format!("voice-lang-{value}")))
                 .role(Role::RadioButton)
@@ -1542,12 +1541,18 @@ impl VoiceScreen {
                 .py_2()
                 .focus_visible(move |s| s.border_2().border_color(focus_ring))
                 .on_click(move |_, _, cx| {
-                    let mut next = cfg_lang.clone();
-                    next.voice.language = value.to_string();
+                    let target_lang = if value.starts_with("en") {
+                        TypingLanguage::English
+                    } else {
+                        TypingLanguage::Bangla
+                    };
                     store_lang.update(cx, |s, cx| {
-                        if s.update_config(next, cx).is_ok() {
-                            s.set_feedback(true, format!("Voice language set to {label}."), cx);
-                        }
+                        s.set_language(target_lang, cx);
+                        s.set_feedback(
+                            true,
+                            format!("Active & Voice language set to {label}."),
+                            cx,
+                        );
                     });
                 })
                 .child(
@@ -1579,10 +1584,18 @@ impl VoiceScreen {
             .p_3p5()
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_primary)
-                    .child("Recognition Language"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text_primary)
+                            .child("Recognition Language"),
+                    )
+                    .child(badge("Auto-Synced", BadgeTone::Accent, appearance)),
             )
             .child(lang_grid);
 

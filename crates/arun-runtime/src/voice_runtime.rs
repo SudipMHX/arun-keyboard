@@ -238,7 +238,8 @@ impl VoiceRuntime {
         self.voice_hwnd.load(Ordering::Acquire)
     }
 
-    /// Updates cloud endpoint/model, selected local Whisper model, and pill metadata after `ArunConfig` changes.
+    /// Updates cloud endpoint/model, selected local Whisper model, active capture language,
+    /// and pill metadata after `ArunConfig` changes.
     pub fn sync_config(&self, controller: &VoiceController, config: &ArunConfig) {
         self.local_whisper
             .set_selected_model(Some(&config.voice.whisper_model));
@@ -246,6 +247,14 @@ impl VoiceRuntime {
             config.voice.cloud_endpoint.clone(),
             config.voice.cloud_model.clone(),
         );
+        if let Some(session) = self
+            .active_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            session.set_language(&config.voice.language);
+        }
         let provider_name = controller
             .active_provider_info()
             .map(|info| info.name.clone())
