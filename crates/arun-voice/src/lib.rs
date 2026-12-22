@@ -8,6 +8,8 @@ pub mod error;
 pub mod provider;
 pub mod providers;
 pub mod vad;
+pub mod web_speech_browser;
+pub mod whisper_models;
 
 pub use audio::{
     encode_wav_pcm16_16khz, list_audio_input_devices, resample_mono_16khz, AudioCaptureStream,
@@ -23,6 +25,16 @@ pub use providers::{
     SherpaOnnxProvider, WebSpeechBridgeProvider,
 };
 pub use vad::{frame_rms, VadConfig, VadStepResult, VoiceActivityDetector};
+pub use web_speech_browser::{
+    detect_installed_browsers, launch_browser_for_web_speech, resolve_browser_choice,
+    DetectedBrowser,
+};
+pub use whisper_models::{
+    delete_whisper_model, download_and_install_whisper_runtime, download_whisper_model,
+    extract_whisper_runtime_zip, find_catalog_model, inspect_whisper_inventory,
+    WhisperDownloadProgress, WhisperInventory, WhisperModelSpec, WhisperModelStatus,
+    WHISPER_MODEL_CATALOG,
+};
 
 /// Returns the crate identifier.
 pub fn crate_name() -> &'static str {

@@ -1,9 +1,11 @@
 //! Voice Typing Studio screen: live controls, STT providers, microphones, VAD timing, and Cloud BYOK.
 
 use arun_core::{VoiceState, WindowKind};
-use arun_runtime::voice_runtime::{list_voice_microphones, list_voice_providers};
+use arun_runtime::voice_runtime::{
+    get_whisper_inventory, list_voice_microphones, list_voice_providers, list_web_speech_browsers,
+};
 use arun_runtime::VoiceProviderSummary;
-use arun_voice::AudioDeviceInfo;
+use arun_voice::{AudioDeviceInfo, DetectedBrowser, WhisperInventory};
 use gpui::{
     div, prelude::*, px, relative, Context, CursorStyle, Entity, FontWeight, Role, SharedString,
     Subscription, Window,
@@ -34,6 +36,8 @@ pub struct VoiceScreen {
     _subscription: Subscription,
     providers: Vec<VoiceProviderSummary>,
     microphones: Vec<AudioDeviceInfo>,
+    browsers: Vec<DetectedBrowser>,
+    whisper_inventory: WhisperInventory,
     silence_input: Entity<ArunTextInput>,
     max_utterance_input: Entity<ArunTextInput>,
     cloud_endpoint_input: Entity<ArunTextInput>,
@@ -51,7 +55,7 @@ pub struct VoiceScreen {
 impl VoiceScreen {
     /// Creates a new [`VoiceScreen`] bound to `store`.
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
-        let (appearance, voice_cfg, providers, microphones) = {
+        let (appearance, voice_cfg, providers, microphones, browsers, whisper_inventory) = {
             let snap = store.read(cx);
             let appearance = resolve_window_appearance(
                 &snap.config.appearance,
@@ -60,11 +64,15 @@ impl VoiceScreen {
             );
             let providers = list_voice_providers(&snap.state);
             let microphones = list_voice_microphones().unwrap_or_default();
+            let browsers = list_web_speech_browsers();
+            let whisper_inventory = get_whisper_inventory(&snap.state);
             (
                 appearance,
                 snap.config.voice.clone(),
                 providers,
                 microphones,
+                browsers,
+                whisper_inventory,
             )
         };
 
@@ -99,7 +107,7 @@ impl VoiceScreen {
         });
 
         let subscription = cx.observe(&store, |this, store, cx| {
-            let (appearance, voice_cfg, providers) = {
+            let (appearance, voice_cfg, providers, whisper_inventory) = {
                 let snap = store.read(cx);
                 let appearance = resolve_window_appearance(
                     &snap.config.appearance,
@@ -107,10 +115,17 @@ impl VoiceScreen {
                     snap.system_is_dark,
                 );
                 let providers = list_voice_providers(&snap.state);
-                (appearance, snap.config.voice.clone(), providers)
+                let whisper_inventory = get_whisper_inventory(&snap.state);
+                (
+                    appearance,
+                    snap.config.voice.clone(),
+                    providers,
+                    whisper_inventory,
+                )
             };
 
             this.providers = providers;
+            this.whisper_inventory = whisper_inventory;
 
             if this.last_synced_silence != voice_cfg.silence_timeout_ms {
                 this.last_synced_silence = voice_cfg.silence_timeout_ms;
@@ -157,6 +172,8 @@ impl VoiceScreen {
             _subscription: subscription,
             providers,
             microphones,
+            browsers,
+            whisper_inventory,
             silence_input,
             max_utterance_input,
             cloud_endpoint_input,
@@ -170,6 +187,20 @@ impl VoiceScreen {
             key_status_note: None,
             local_error: None,
         }
+    }
+
+    fn refresh_browsers(&mut self, cx: &mut Context<Self>) {
+        self.browsers = list_web_speech_browsers();
+        let snap = self.store.read(cx);
+        self.providers = list_voice_providers(&snap.state);
+        cx.notify();
+    }
+
+    fn refresh_whisper_inventory(&mut self, cx: &mut Context<Self>) {
+        let snap = self.store.read(cx);
+        self.whisper_inventory = get_whisper_inventory(&snap.state);
+        self.providers = list_voice_providers(&snap.state);
+        cx.notify();
     }
 
     fn refresh_microphones(&mut self, cx: &mut Context<Self>) {
@@ -603,7 +634,6 @@ impl VoiceScreen {
     ) -> impl IntoElement {
         let config = self.store.read(cx).config.clone();
         let p = &appearance.palette;
-        let web_speech_selected = config.voice.provider == "web-speech";
 
         let mut grid = div().grid().grid_cols(2).gap_3();
         for (idx, provider) in self.providers.iter().enumerate() {
@@ -736,34 +766,610 @@ impl VoiceScreen {
             grid = grid.child(card);
         }
 
-        let mut section = arun_card(appearance).gap_3p5().child(section_header(
+        let section = arun_card(appearance).gap_3p5().child(section_header(
             "Speech-to-Text Providers",
-            "Choose between 100% offline local models or BYOK Cloud Whisper",
+            "Choose between 100% offline local models, Browser Web Speech API, or Cloud Whisper",
             None,
             appearance,
         ));
 
-        if web_speech_selected {
-            section = section.child(
+        section.child(grid)
+    }
+
+    fn render_browser_web_speech_card(
+        &self,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let config = self.store.read(cx).config.clone();
+        let p = &appearance.palette;
+        let active_provider = config.voice.provider == "web-speech";
+        let current_browser = config.voice.web_speech_browser.as_str();
+        let hover_bg = p.hover;
+        let focus_ring = p.accent;
+
+        let header_actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(badge(
+                if active_provider {
+                    "Active Provider"
+                } else {
+                    "Standby"
+                },
+                if active_provider {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Neutral
+                },
+                appearance,
+            ))
+            .child(arun_button(
+                "voice-refresh-browsers",
+                "Refresh Browsers",
+                ButtonVariant::Secondary,
+                false,
+                appearance,
+                cx.listener(|this, _, _, cx| {
+                    this.refresh_browsers(cx);
+                }),
+            ));
+
+        let auto_selected =
+            current_browser.eq_ignore_ascii_case("auto") || current_browser.is_empty();
+        let mut browser_grid = div().grid().grid_cols(3).gap_2p5();
+
+        // Option 0: Auto
+        let store_auto = self.store.clone();
+        let cfg_auto = config.clone();
+        let mut auto_btn = div()
+            .id("voice-browser-auto")
+            .role(Role::RadioButton)
+            .aria_selected(auto_selected)
+            .focusable()
+            .tab_stop(true)
+            .cursor(CursorStyle::PointingHand)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(appearance.radius_sm_px()))
+            .border_1()
+            .border_color(if auto_selected { p.accent } else { p.border })
+            .bg(if auto_selected {
+                p.accent_soft
+            } else {
+                p.elevated
+            })
+            .px_3()
+            .py_2p5()
+            .focus_visible(move |s| s.border_2().border_color(focus_ring))
+            .on_click(move |_, _, cx| {
+                let mut next = cfg_auto.clone();
+                next.voice.web_speech_browser = "auto".into();
+                store_auto.update(cx, |s, cx| {
+                    if s.update_config(next, cx).is_ok() {
+                        s.set_feedback(
+                            true,
+                            "Browser Web Speech API set to Auto (first installed Chromium browser).",
+                            cx,
+                        );
+                    }
+                });
+            })
+            .child(
                 div()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(p.warning.alpha(0.45))
-                    .bg(p.warning_bg)
-                    .px_4()
-                    .py_2p5()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.warning)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
                     .child(
-                        "Web Speech API requires a browser/WebView2 SpeechRecognition bridge and is \
-                         unavailable in GPUI Native mode. Select Local Whisper, Sherpa-ONNX, or \
-                         Cloud Whisper (BYOK) for native voice typing.",
-                    ),
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text_primary)
+                            .child("Auto (Recommended)"),
+                    )
+                    .child(badge("Ready", BadgeTone::Success, appearance)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(p.text_muted)
+                    .child("Automatically uses Edge, Chrome, or Brave."),
+            );
+        if !auto_selected {
+            auto_btn = auto_btn.hover(move |s| s.bg(hover_bg));
+        }
+        browser_grid = browser_grid.child(auto_btn);
+
+        for (idx, b) in self.browsers.iter().enumerate() {
+            let selected = current_browser.eq_ignore_ascii_case(&b.id);
+            let store_b = self.store.clone();
+            let cfg_b = config.clone();
+            let browser_id = b.id.clone();
+            let browser_name = b.name.clone();
+            let mut btn = div()
+                .id(("voice-browser-option", idx))
+                .role(Role::RadioButton)
+                .aria_selected(selected)
+                .focusable()
+                .tab_stop(true)
+                .cursor(CursorStyle::PointingHand)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded(px(appearance.radius_sm_px()))
+                .border_1()
+                .border_color(if selected { p.accent } else { p.border })
+                .bg(if selected { p.accent_soft } else { p.elevated })
+                .px_3()
+                .py_2p5()
+                .focus_visible(move |s| s.border_2().border_color(focus_ring))
+                .on_click(move |_, _, cx| {
+                    let mut next = cfg_b.clone();
+                    next.voice.web_speech_browser = browser_id.clone();
+                    store_b.update(cx, |s, cx| {
+                        if s.update_config(next, cx).is_ok() {
+                            s.set_feedback(
+                                true,
+                                format!("Browser Web Speech API set to {browser_name}."),
+                                cx,
+                            );
+                        }
+                    });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text_primary)
+                                .truncate()
+                                .child(SharedString::from(b.name.clone())),
+                        )
+                        .child(badge(
+                            if b.installed {
+                                "Installed"
+                            } else {
+                                "Not Found"
+                            },
+                            if b.installed {
+                                BadgeTone::Success
+                            } else {
+                                BadgeTone::Neutral
+                            },
+                            appearance,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(p.text_muted)
+                        .truncate()
+                        .child(SharedString::from(b.exe_path.clone().unwrap_or_else(
+                            || "Opens via OS default browser handler.".into(),
+                        ))),
+                );
+            if !selected {
+                btn = btn.hover(move |s| s.bg(hover_bg));
+            }
+            browser_grid = browser_grid.child(btn);
+        }
+
+        let mut card = arun_card(appearance)
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(220.0)).child(section_header(
+                        "Browser Web Speech API — Select Browser",
+                        "Launches a compact private 127.0.0.1 bridge window in your chosen browser when dictating",
+                        None,
+                        appearance,
+                    )))
+                    .child(header_actions),
+            )
+            .child(browser_grid);
+
+        if !active_provider {
+            let store_use = self.store.clone();
+            let cfg_use = config;
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded(px(appearance.radius_sm_px()))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.elevated)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child("Want instant online Bangla & English dictation without downloading models?"),
+                    )
+                    .child(arun_button(
+                        "voice-use-web-speech-btn",
+                        "Use Browser Web Speech API",
+                        ButtonVariant::Secondary,
+                        false,
+                        appearance,
+                        move |_, _, cx| {
+                            let mut next = cfg_use.clone();
+                            next.voice.provider = "web-speech".into();
+                            next.voice.enabled = true;
+                            store_use.update(cx, |s, cx| {
+                                if s.update_config(next, cx).is_ok() {
+                                    s.set_feedback(
+                                        true,
+                                        "Switched STT provider to Browser Web Speech API.",
+                                        cx,
+                                    );
+                                }
+                            });
+                        },
+                    )),
             );
         }
 
-        section.child(grid)
+        card
+    }
+
+    fn render_local_whisper_card(
+        &self,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (config, download) = {
+            let snap = self.store.read(cx);
+            (snap.config.clone(), snap.whisper_download.clone())
+        };
+        let p = &appearance.palette;
+        let inv = &self.whisper_inventory;
+        let downloading = download.active;
+
+        let runtime_badge = if inv.runtime_installed {
+            ("whisper-cli.exe Ready", BadgeTone::Success)
+        } else {
+            ("Runtime Missing", BadgeTone::Warning)
+        };
+
+        let header_actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(badge(runtime_badge.0, runtime_badge.1, appearance))
+            .when(!inv.runtime_installed, |row| {
+                row.child(arun_button(
+                    "whisper-install-runtime",
+                    "Download Runtime",
+                    ButtonVariant::Secondary,
+                    downloading,
+                    appearance,
+                    cx.listener(|this, _, _, cx| {
+                        if let Err(err) = this
+                            .store
+                            .update(cx, |s, cx| s.start_whisper_download(None, true, cx))
+                        {
+                            this.local_error = Some(err);
+                            cx.notify();
+                        }
+                    }),
+                ))
+            })
+            .child(arun_button(
+                "whisper-open-folder",
+                "Open Models Folder",
+                ButtonVariant::Secondary,
+                false,
+                appearance,
+                cx.listener(|this, _, _, cx| {
+                    if let Err(err) = this.store.read(cx).open_whisper_models_folder() {
+                        this.local_error = Some(err);
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(arun_button(
+                "whisper-refresh-inv",
+                "Refresh",
+                ButtonVariant::Ghost,
+                false,
+                appearance,
+                cx.listener(|this, _, _, cx| {
+                    this.refresh_whisper_inventory(cx);
+                }),
+            ));
+
+        let mut card = arun_card(appearance).gap_3p5().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap_2()
+                .child(div().flex_1().min_w(px(220.0)).child(section_header(
+                    "Local Whisper — Download Model & Runtime",
+                    SharedString::from(format!("Models folder: {}", inv.models_dir)),
+                    None,
+                    appearance,
+                )))
+                .child(header_actions),
+        );
+
+        if downloading || download.error.is_some() {
+            let ratio = download
+                .total_bytes
+                .filter(|&tot| tot > 0)
+                .map(|tot| (download.downloaded_bytes as f32 / tot as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let mb_done = download.downloaded_bytes as f64 / (1024.0 * 1024.0);
+            let progress_text = match download.total_bytes {
+                Some(tot) if tot > 0 => {
+                    let mb_tot = tot as f64 / (1024.0 * 1024.0);
+                    let pct = (ratio * 100.0).round() as u32;
+                    format!(
+                        "{}: {} — {:.1} / {:.1} MB ({pct}%)",
+                        download.phase, download.label, mb_done, mb_tot
+                    )
+                }
+                _ if downloading => {
+                    format!("{}: {} ({:.1} MB)", download.phase, download.label, mb_done)
+                }
+                _ => download
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Download failed.".into()),
+            };
+
+            let mut banner = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded(px(appearance.radius_md_px()))
+                .border_1()
+                .border_color(if download.error.is_some() {
+                    p.danger.alpha(0.4)
+                } else {
+                    p.accent.alpha(0.4)
+                })
+                .bg(if download.error.is_some() {
+                    p.danger_bg
+                } else {
+                    p.elevated
+                })
+                .p_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if download.error.is_some() {
+                                    p.danger
+                                } else {
+                                    p.text_primary
+                                })
+                                .child(SharedString::from(progress_text)),
+                        )
+                        .when(downloading, |r| {
+                            r.child(arun_button(
+                                "whisper-cancel-dl",
+                                "Cancel",
+                                ButtonVariant::Danger,
+                                false,
+                                appearance,
+                                cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| s.cancel_whisper_download(cx));
+                                }),
+                            ))
+                        }),
+                );
+
+            if downloading {
+                banner = banner.child(
+                    div()
+                        .w_full()
+                        .h(px(8.0))
+                        .rounded_full()
+                        .bg(p.solid)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(ratio))
+                                .rounded_full()
+                                .bg(p.accent),
+                        ),
+                );
+            }
+
+            card = card.child(banner);
+        }
+
+        let mut models_grid = div().grid().grid_cols(2).gap_2p5();
+        for (idx, model) in inv.models.iter().enumerate() {
+            let is_selected = model.selected;
+            let filename_use = model.filename.clone();
+            let filename_del = model.filename.clone();
+            let model_id_dl = model.id.clone();
+            let model_label = model.display_name.clone();
+            let store_use = self.store.clone();
+            let cfg_use = config.clone();
+
+            let mut status_badges = div().flex().items_center().gap_1p5();
+            if model.recommended {
+                status_badges =
+                    status_badges.child(badge("Recommended", BadgeTone::Accent, appearance));
+            }
+            if model.installed {
+                status_badges = status_badges.child(badge(
+                    if is_selected { "Active" } else { "Downloaded" },
+                    BadgeTone::Success,
+                    appearance,
+                ));
+            }
+
+            let action_row = if model.installed {
+                let mut row = div().flex().items_center().gap_2();
+                if !is_selected {
+                    row = row.child(arun_button(
+                        ("whisper-use-model", idx),
+                        "Use Model",
+                        ButtonVariant::Primary,
+                        false,
+                        appearance,
+                        move |_, _, cx| {
+                            let mut next = cfg_use.clone();
+                            next.voice.provider = "local-whisper".into();
+                            next.voice.whisper_model = filename_use.clone();
+                            store_use.update(cx, |s, cx| {
+                                if s.update_config(next, cx).is_ok() {
+                                    s.set_feedback(
+                                        true,
+                                        format!("Selected Whisper model {filename_use}."),
+                                        cx,
+                                    );
+                                }
+                            });
+                        },
+                    ));
+                }
+                row.child(arun_button(
+                    ("whisper-delete-model", idx),
+                    "Delete",
+                    ButtonVariant::Ghost,
+                    downloading,
+                    appearance,
+                    cx.listener(move |this, _, _, cx| {
+                        let name = filename_del.clone();
+                        match this
+                            .store
+                            .update(cx, |s, cx| s.delete_whisper_model(&name, cx))
+                        {
+                            Ok(()) => this.refresh_whisper_inventory(cx),
+                            Err(err) => {
+                                this.local_error = Some(err);
+                                cx.notify();
+                            }
+                        }
+                    }),
+                ))
+            } else {
+                let dl_label = if inv.runtime_installed {
+                    "Download Model"
+                } else {
+                    "Download Runtime + Model"
+                };
+                div().flex().items_center().gap_2().child(arun_button(
+                    ("whisper-download-model", idx),
+                    dl_label,
+                    if model.recommended {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    downloading,
+                    appearance,
+                    cx.listener(move |this, _, _, cx| {
+                        this.local_error = None;
+                        let id = model_id_dl.clone();
+                        if let Err(err) = this
+                            .store
+                            .update(cx, |s, cx| s.start_whisper_download(Some(id), true, cx))
+                        {
+                            this.local_error = Some(err);
+                            cx.notify();
+                        }
+                    }),
+                ))
+            };
+
+            let size_note = if model.installed && model.installed_bytes > 0 {
+                format!(
+                    "{} · {:.1} MB on disk",
+                    model.filename,
+                    model.installed_bytes as f64 / (1024.0 * 1024.0)
+                )
+            } else {
+                format!("{} · ~{} MB download", model.filename, model.approx_size_mb)
+            };
+
+            models_grid = models_grid.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap_2()
+                    .rounded(px(appearance.radius_md_px()))
+                    .border_1()
+                    .border_color(if is_selected { p.accent } else { p.border })
+                    .bg(if is_selected {
+                        p.accent_soft
+                    } else {
+                        p.elevated
+                    })
+                    .p_3p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.text_primary)
+                                            .child(SharedString::from(model_label)),
+                                    )
+                                    .child(status_badges),
+                            )
+                            .child(
+                                div()
+                                    .font_family(appearance.font_mono)
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_muted)
+                                    .child(SharedString::from(size_note)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_secondary)
+                                    .child(SharedString::from(model.summary.clone())),
+                            ),
+                    )
+                    .child(action_row),
+            );
+        }
+
+        card.child(models_grid)
     }
 
     fn render_hardware_and_mode_card(
@@ -1441,6 +2047,8 @@ impl Render for VoiceScreen {
             .w_full()
             .child(self.render_studio_card(&appearance, cx))
             .child(self.render_providers_card(&appearance, cx))
+            .child(self.render_browser_web_speech_card(&appearance, cx))
+            .child(self.render_local_whisper_card(&appearance, cx))
             .child(self.render_hardware_and_mode_card(&appearance, cx))
             .child(self.render_punctuation_and_vad_row(&appearance, cx))
             .child(self.render_cloud_byok_card(&appearance, cx))

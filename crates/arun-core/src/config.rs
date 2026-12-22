@@ -93,6 +93,18 @@ fn is_valid_cloud_endpoint(value: &str) -> bool {
     false
 }
 
+fn is_safe_whisper_model_name(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    trimmed.len() <= 64
+        && !trimmed.contains(['/', '\\', ':'])
+        && !trimmed.contains("..")
+        && !trimmed.chars().any(char::is_control)
+        && trimmed.to_ascii_lowercase().ends_with(".bin")
+}
+
 /// Root configuration for অরুণ : ARUN.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -189,6 +201,23 @@ impl ArunConfig {
             return Err(ArunError::Validation(format!(
                 "voice.max_utterance_ms must be in 3000..=120000 (got {})",
                 self.voice.max_utterance_ms
+            )));
+        }
+
+        if !matches!(
+            self.voice.web_speech_browser.as_str(),
+            "auto" | "edge" | "chrome" | "brave" | "default"
+        ) {
+            return Err(ArunError::Validation(format!(
+                "voice.web_speech_browser must be \"auto\", \"edge\", \"chrome\", \"brave\", or \"default\" (got {:?})",
+                self.voice.web_speech_browser
+            )));
+        }
+
+        if !is_safe_whisper_model_name(&self.voice.whisper_model) {
+            return Err(ArunError::Validation(format!(
+                "voice.whisper_model must be empty or a safe .bin filename without path separators (got {:?})",
+                self.voice.whisper_model
             )));
         }
 
@@ -314,6 +343,10 @@ impl Default for PredictionConfig {
     }
 }
 
+fn default_web_speech_browser() -> String {
+    "auto".into()
+}
+
 /// Voice typing settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -338,6 +371,12 @@ pub struct VoiceConfig {
     pub cloud_endpoint: String,
     /// Model identifier for `"cloud-whisper"` (e.g. `"whisper-large-v3-turbo"`).
     pub cloud_model: String,
+    /// Preferred browser for Web Speech API (`"auto"`, `"edge"`, `"chrome"`, `"brave"`, `"default"`).
+    #[serde(default = "default_web_speech_browser")]
+    pub web_speech_browser: String,
+    /// Selected local whisper GGML filename (empty = auto-pick first available `ggml-*.bin`).
+    #[serde(default)]
+    pub whisper_model: String,
 }
 
 impl Default for VoiceConfig {
@@ -353,6 +392,8 @@ impl Default for VoiceConfig {
             max_utterance_ms: 30_000,
             cloud_endpoint: String::new(),
             cloud_model: "whisper-large-v3-turbo".into(),
+            web_speech_browser: default_web_speech_browser(),
+            whisper_model: String::new(),
         }
     }
 }
@@ -810,6 +851,30 @@ mod tests {
             bad_provider.validate(),
             Err(ArunError::Validation(_))
         ));
+
+        // Voice browser and whisper_model validation
+        for ok_browser in ["auto", "edge", "chrome", "brave", "default"] {
+            let mut ok_cfg = ArunConfig::default();
+            ok_cfg.voice.web_speech_browser = ok_browser.into();
+            assert!(ok_cfg.validate().is_ok());
+        }
+        let mut bad_browser = ArunConfig::default();
+        bad_browser.voice.web_speech_browser = "opera".into();
+        assert!(matches!(
+            bad_browser.validate(),
+            Err(ArunError::Validation(_))
+        ));
+
+        for bad_model in [
+            "../ggml-base.bin",
+            "dir/ggml-base.bin",
+            "C:\\ggml.bin",
+            "notbin.txt",
+        ] {
+            let mut bad_cfg = ArunConfig::default();
+            bad_cfg.voice.whisper_model = bad_model.into();
+            assert!(matches!(bad_cfg.validate(), Err(ArunError::Validation(_))));
+        }
 
         // Invalid voice.cloud_endpoint cases
         for bad_endpoint in [

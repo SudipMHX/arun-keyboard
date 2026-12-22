@@ -8,8 +8,12 @@ description = "Pluggable Bangla/English voice capture and speech recognition for
 [dependencies]
 arun-core.workspace = true
 cpal.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 ureq.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

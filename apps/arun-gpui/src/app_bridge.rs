@@ -14,13 +14,15 @@ use arun_runtime::services::{
     show_main_window, show_osk_window, show_topbar_window, toggle_osk_window, toggle_topbar_window,
 };
 use arun_runtime::voice_runtime::{
-    dismiss_voice_error, handle_tray_voice_typing, set_voice_api_key, start_voice_typing,
-    stop_voice_typing, toggle_voice_typing,
+    cancel_whisper_download, dismiss_voice_error, get_whisper_download_progress,
+    handle_tray_voice_typing, open_whisper_models_folder, remove_whisper_model, set_voice_api_key,
+    start_voice_typing, start_whisper_download, stop_voice_typing, toggle_voice_typing,
 };
 use arun_runtime::{
     AppState, CandidatePopupState, HookEnvironmentStatus, OverlayCommand, PredictionStats,
     RuntimeEvent, RuntimeEventSink, TypingStatus, VoicePillState, WindowHandles,
 };
+use arun_voice::WhisperDownloadProgress;
 use gpui::{App, AsyncApp, Context, Entity};
 
 use crate::platform::{hide_window, show_and_focus_window, system_prefers_dark_mode};
@@ -162,6 +164,7 @@ pub struct ArunStore {
     pub voice_pill: VoicePillState,
     pub voice_level: f32,
     pub voice_speech_active: bool,
+    pub whisper_download: WhisperDownloadProgress,
     pub topbar_visible: bool,
     pub osk_visible: bool,
     pub system_is_dark: bool,
@@ -171,12 +174,11 @@ pub struct ArunStore {
 }
 
 impl ArunStore {
-    /// Creates a new [`ArunStore`] initialized from `state` and `handles`.
-    ///
-    /// Configures `VoiceRuntime::set_webview_available(false)` because GPUI runs natively
-    /// without an embedded WebView2 `SpeechRecognition` bridge.
+    /// Configures `VoiceRuntime::set_webview_available(false)` (no embedded WebView2) and enables
+    /// the native loopback browser Web Speech bridge (`set_browser_bridge_enabled(true)`).
     pub fn new(state: Arc<AppState>, handles: Arc<WindowHandles>, system_is_dark: bool) -> Self {
         state.voice_runtime.set_webview_available(false);
+        state.voice_runtime.set_browser_bridge_enabled(true);
         let config = state.get_config();
         let typing_status = state.get_typing_status();
         let candidate_state = state.get_candidate_state();
@@ -184,6 +186,7 @@ impl ArunStore {
         let voice_pill = state.voice_runtime.get_status();
         let voice_level = voice_pill.level;
         let voice_speech_active = voice_pill.speech_active;
+        let whisper_download = get_whisper_download_progress(&state);
         let topbar_visible = state.is_topbar_visible();
         let osk_visible = state.is_osk_visible();
 
@@ -197,6 +200,7 @@ impl ArunStore {
             voice_pill,
             voice_level,
             voice_speech_active,
+            whisper_download,
             topbar_visible,
             osk_visible,
             system_is_dark,
@@ -525,6 +529,11 @@ impl ArunStore {
 
     /// Starts voice typing capture and shows the floating Voice Pill.
     pub fn start_voice(&mut self, cx: &mut Context<Self>) -> Result<VoicePillState, String> {
+        if !self.config.voice.enabled {
+            let mut next = self.config.clone();
+            next.voice.enabled = true;
+            let _ = self.update_config(next, cx);
+        }
         let res = start_voice_typing(&self.state);
         self.sync_voice_snapshot(&res);
         cx.notify();
@@ -541,10 +550,52 @@ impl ArunStore {
 
     /// Toggles voice typing between listening and idle.
     pub fn toggle_voice(&mut self, cx: &mut Context<Self>) -> Result<VoicePillState, String> {
+        if !self.config.voice.enabled {
+            let mut next = self.config.clone();
+            next.voice.enabled = true;
+            let _ = self.update_config(next, cx);
+        }
         let res = toggle_voice_typing(&self.state);
         self.sync_voice_snapshot(&res);
         cx.notify();
         res
+    }
+
+    /// Starts downloading `whisper-cli.exe` runtime (if missing) and/or a GGML Whisper model.
+    pub fn start_whisper_download(
+        &mut self,
+        model_id: Option<String>,
+        include_runtime: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let res = start_whisper_download(&self.state, model_id, include_runtime);
+        self.whisper_download = get_whisper_download_progress(&self.state);
+        cx.notify();
+        res
+    }
+
+    /// Cancels any active local Whisper model/runtime download.
+    pub fn cancel_whisper_download(&mut self, cx: &mut Context<Self>) {
+        cancel_whisper_download(&self.state);
+        self.whisper_download = get_whisper_download_progress(&self.state);
+        cx.notify();
+    }
+
+    /// Deletes a downloaded GGML Whisper model file from the local models directory.
+    pub fn delete_whisper_model(
+        &mut self,
+        filename: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let res = remove_whisper_model(&self.state, filename);
+        self.config = self.state.get_config();
+        cx.notify();
+        res
+    }
+
+    /// Opens the local Whisper models folder in File Explorer.
+    pub fn open_whisper_models_folder(&self) -> Result<(), String> {
+        open_whisper_models_folder(&self.state)
     }
 
     /// Dismisses any visible voice error banner and resets voice state to `Idle`.
@@ -670,6 +721,11 @@ impl ArunStore {
                 self.voice_level = pill.level;
                 self.voice_speech_active = pill.speech_active;
                 self.voice_pill = pill;
+                cx.notify();
+            }
+            RuntimeEvent::WhisperDownloadUpdated(progress) => {
+                self.whisper_download = progress;
+                self.config = self.state.get_config();
                 cx.notify();
             }
             RuntimeEvent::OverlayVisibilityChanged {

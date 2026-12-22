@@ -7,15 +7,20 @@ use std::thread::{self, JoinHandle};
 
 use arun_core::{ArunConfig, TextEditDelta, TypingLanguage, VoiceEvent, VoiceState};
 use arun_voice::{
-    apply_spoken_punctuation, is_loopback_http_url, list_audio_input_devices,
-    validate_cloud_endpoint, AudioDeviceInfo, CloudWhisperProvider, LocalWhisperProvider,
-    SherpaOnnxProvider, SttProvider, VoiceCaptureSession, VoiceController, WebSpeechBridgeProvider,
+    apply_spoken_punctuation, delete_whisper_model, detect_installed_browsers,
+    download_and_install_whisper_runtime, download_whisper_model, find_catalog_model,
+    inspect_whisper_inventory, is_loopback_http_url, launch_browser_for_web_speech,
+    list_audio_input_devices, resolve_browser_choice, validate_cloud_endpoint, AudioDeviceInfo,
+    CloudWhisperProvider, DetectedBrowser, LocalWhisperProvider, SherpaOnnxProvider, SttProvider,
+    VoiceCaptureSession, VoiceController, WebSpeechBridgeProvider, WhisperDownloadProgress,
+    WhisperInventory,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::events::{OverlayCommand, RuntimeEvent};
 use crate::ime_worker::encode_output;
 use crate::state::{AppState, CandidatePopupState};
+use crate::web_speech_bridge::WebSpeechBridgeHandle;
 
 /// Event emitted for raw [`VoiceEvent`] stream updates (state, level, interim/final transcript, error).
 pub const EVENT_VOICE_EVENT: &str = "arun://voice-event";
@@ -129,16 +134,23 @@ pub struct VoiceInjectionOutcome {
 
 /// Runtime state for ARUN Voice Typing.
 pub struct VoiceRuntime {
+    local_whisper: Arc<LocalWhisperProvider>,
     cloud_provider: Arc<CloudWhisperProvider>,
     /// Runtime-only API key stored strictly in RAM; never written to config.json or logs.
     api_key: Mutex<Option<String>>,
     pill_state: RwLock<VoicePillState>,
     active_session: Mutex<Option<VoiceCaptureSession>>,
     relay_join: Mutex<Option<JoinHandle<()>>>,
+    web_speech_server: Mutex<Option<WebSpeechBridgeHandle>>,
     voice_hwnd: AtomicIsize,
-    /// Defaults to `true` for unit tests / WebView2 hosts; GPUI sets `false` so `"web-speech"`
-    /// reports an actionable error instead of hanging waiting for a browser SpeechRecognition bridge.
+    /// Defaults to `true` for unit tests / WebView2 hosts; GPUI sets `false` when no embedded
+    /// WebView2 host is present and enables `browser_bridge_enabled` instead.
     webview_available: AtomicBool,
+    /// When `true`, `"web-speech"` launches a loopback browser bridge (`Edge`/`Chrome`/`Brave`/`default`).
+    browser_bridge_enabled: AtomicBool,
+    download_progress: RwLock<WhisperDownloadProgress>,
+    download_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    download_busy: AtomicBool,
 }
 
 impl VoiceRuntime {
@@ -151,6 +163,9 @@ impl VoiceRuntime {
     ) -> Result<Self, String> {
         let web_speech = Arc::new(WebSpeechBridgeProvider::new());
         let local_whisper = Arc::new(LocalWhisperProvider::default());
+        if !config.voice.whisper_model.trim().is_empty() {
+            local_whisper.set_selected_model(Some(&config.voice.whisper_model));
+        }
         let sherpa_onnx = Arc::new(SherpaOnnxProvider::default());
         let cloud_provider = Arc::new(CloudWhisperProvider::new(
             config.voice.cloud_endpoint.clone(),
@@ -161,7 +176,7 @@ impl VoiceRuntime {
             .register_provider(web_speech)
             .map_err(|e| e.to_string())?;
         controller
-            .register_provider(local_whisper)
+            .register_provider(Arc::clone(&local_whisper) as Arc<dyn SttProvider>)
             .map_err(|e| e.to_string())?;
         controller
             .register_provider(sherpa_onnx)
@@ -176,24 +191,41 @@ impl VoiceRuntime {
             .unwrap_or_else(|| config.voice.provider.clone());
 
         Ok(Self {
+            local_whisper,
             cloud_provider,
             api_key: Mutex::new(None),
             pill_state: RwLock::new(VoicePillState::from_config(config, provider_name, false)),
             active_session: Mutex::new(None),
             relay_join: Mutex::new(None),
+            web_speech_server: Mutex::new(None),
             voice_hwnd: AtomicIsize::new(0),
             webview_available: AtomicBool::new(true),
+            browser_bridge_enabled: AtomicBool::new(false),
+            download_progress: RwLock::new(WhisperDownloadProgress::default()),
+            download_cancel: Mutex::new(None),
+            download_busy: AtomicBool::new(false),
         })
     }
 
-    /// Configures whether a WebView2 `SpeechRecognition` bridge is available in the current host.
+    /// Configures whether an embedded WebView2 `SpeechRecognition` bridge is available.
     pub fn set_webview_available(&self, available: bool) {
         self.webview_available.store(available, Ordering::Release);
     }
 
-    /// Returns `true` when the host supports `"web-speech"` via WebView2 (or test harness).
+    /// Returns `true` when an embedded WebView2 bridge is enabled (or test harness).
     pub fn is_webview_available(&self) -> bool {
         self.webview_available.load(Ordering::Acquire)
+    }
+
+    /// Configures whether external desktop browsers may run the loopback Web Speech API bridge.
+    pub fn set_browser_bridge_enabled(&self, enabled: bool) {
+        self.browser_bridge_enabled
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Returns `true` when desktop browser Web Speech bridge launching is enabled.
+    pub fn is_browser_bridge_enabled(&self) -> bool {
+        self.browser_bridge_enabled.load(Ordering::Acquire)
     }
 
     /// Registers the `"voice"` overlay HWND for non-activating show/hide/positioning.
@@ -206,8 +238,10 @@ impl VoiceRuntime {
         self.voice_hwnd.load(Ordering::Acquire)
     }
 
-    /// Updates cloud endpoint/model and pill metadata after `ArunConfig` changes.
+    /// Updates cloud endpoint/model, selected local Whisper model, and pill metadata after `ArunConfig` changes.
     pub fn sync_config(&self, controller: &VoiceController, config: &ArunConfig) {
+        self.local_whisper
+            .set_selected_model(Some(&config.voice.whisper_model));
         self.cloud_provider.update_settings(
             config.voice.cloud_endpoint.clone(),
             config.voice.cloud_model.clone(),
@@ -270,6 +304,14 @@ impl VoiceRuntime {
     }
 
     fn stop_active_capture(&self, flush: bool) {
+        let server = self
+            .web_speech_server
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(mut srv) = server {
+            srv.stop();
+        }
         let session = self
             .active_session
             .lock()
@@ -304,9 +346,220 @@ pub fn list_voice_microphones() -> Result<Vec<AudioDeviceInfo>, String> {
     list_audio_input_devices().map_err(|e| e.to_string())
 }
 
+/// Lists installed desktop browsers supporting Web Speech API plus `"default"`.
+pub fn list_web_speech_browsers() -> Vec<DetectedBrowser> {
+    detect_installed_browsers()
+}
+
+/// Returns current local Whisper runtime & downloaded GGML model inventory.
+pub fn get_whisper_inventory(state: &AppState) -> WhisperInventory {
+    let cfg = state.get_config();
+    inspect_whisper_inventory(&state.voice_runtime.local_whisper, &cfg.voice.whisper_model)
+}
+
+/// Returns current background download progress for local Whisper setup/models.
+pub fn get_whisper_download_progress(state: &AppState) -> WhisperDownloadProgress {
+    state
+        .voice_runtime
+        .download_progress
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Cancels any active local Whisper download cleanly.
+pub fn cancel_whisper_download(state: &AppState) {
+    if let Some(flag) = state
+        .voice_runtime
+        .download_cancel
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        flag.store(true, Ordering::Release);
+    }
+}
+
+/// Deletes a downloaded local GGML model safely and clears selection if it was active.
+pub fn remove_whisper_model(state: &AppState, filename: &str) -> Result<(), String> {
+    delete_whisper_model(state.voice_runtime.local_whisper.models_dir(), filename)
+        .map_err(|e| e.to_string())?;
+    let mut cfg = state.get_config();
+    if cfg
+        .voice
+        .whisper_model
+        .eq_ignore_ascii_case(filename.trim())
+    {
+        cfg.voice.whisper_model.clear();
+        state.update_config(cfg)?;
+    }
+    state.event_sink().emit(RuntimeEvent::VoiceStatusChanged(
+        state.voice_runtime.get_status(),
+    ));
+    Ok(())
+}
+
+/// Opens the local Whisper models folder (`%LOCALAPPDATA%\arun\models\whisper`) in File Explorer.
+pub fn open_whisper_models_folder(state: &AppState) -> Result<(), String> {
+    let dir = state.voice_runtime.local_whisper.models_dir();
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("failed to open models directory '{}': {e}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("failed to launch File Explorer: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Starts background download & installation of `whisper-cli.exe` runtime (if missing)
+/// and/or a curated GGML Whisper model (`model_id` = e.g. `"base"`, `"tiny"`, `"small"`, or `None` for runtime only).
+pub fn start_whisper_download(
+    state: &Arc<AppState>,
+    model_id: Option<String>,
+    include_runtime: bool,
+) -> Result<(), String> {
+    if state
+        .voice_runtime
+        .download_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("A Whisper model or runtime download is already in progress.".into());
+    }
+
+    let model_spec = match model_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => Some(find_catalog_model(id).ok_or_else(|| {
+            state
+                .voice_runtime
+                .download_busy
+                .store(false, Ordering::Release);
+            format!("Unknown Whisper model '{id}'.")
+        })?),
+        None => None,
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    *state
+        .voice_runtime
+        .download_cancel
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&cancel));
+
+    let state_bg = Arc::clone(state);
+    thread::Builder::new()
+        .name("arun-whisper-download".into())
+        .spawn(move || {
+            let emit_progress = |progress: WhisperDownloadProgress| {
+                *state_bg
+                    .voice_runtime
+                    .download_progress
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = progress.clone();
+                state_bg
+                    .event_sink()
+                    .emit(RuntimeEvent::WhisperDownloadUpdated(progress));
+            };
+
+            let models_dir = state_bg
+                .voice_runtime
+                .local_whisper
+                .models_dir()
+                .to_path_buf();
+            let mut result: Result<(), String> = Ok(());
+
+            if include_runtime && state_bg.voice_runtime.local_whisper.find_binary().is_none() {
+                if let Err(err) = download_and_install_whisper_runtime(
+                    &models_dir,
+                    Arc::clone(&cancel),
+                    &emit_progress,
+                ) {
+                    result = Err(err.to_string());
+                }
+            }
+
+            if result.is_ok() {
+                if let Some(spec) = model_spec {
+                    match download_whisper_model(
+                        spec,
+                        &models_dir,
+                        Arc::clone(&cancel),
+                        &emit_progress,
+                    ) {
+                        Ok(_) => {
+                            let mut cfg = state_bg.get_config();
+                            cfg.voice.whisper_model = spec.filename.to_owned();
+                            let _ = state_bg.update_config(cfg);
+                        }
+                        Err(err) => {
+                            result = Err(err.to_string());
+                        }
+                    }
+                }
+            }
+
+            if let Err(err_msg) = result {
+                emit_progress(WhisperDownloadProgress {
+                    active: false,
+                    target_id: model_spec
+                        .map(|m| m.id.to_owned())
+                        .unwrap_or_else(|| "runtime".into()),
+                    label: model_spec
+                        .map(|m| m.display_name.to_owned())
+                        .unwrap_or_else(|| "whisper.cpp Windows Runtime".into()),
+                    phase: "Failed".into(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    error: Some(err_msg),
+                });
+            } else {
+                emit_progress(WhisperDownloadProgress {
+                    active: false,
+                    target_id: String::new(),
+                    label: String::new(),
+                    phase: "Completed".into(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    error: None,
+                });
+            }
+
+            *state_bg
+                .voice_runtime
+                .download_cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            state_bg
+                .voice_runtime
+                .download_busy
+                .store(false, Ordering::Release);
+            state_bg.event_sink().emit(RuntimeEvent::VoiceStatusChanged(
+                state_bg.voice_runtime.get_status(),
+            ));
+        })
+        .map_err(|e| {
+            state
+                .voice_runtime
+                .download_busy
+                .store(false, Ordering::Release);
+            format!("failed to start Whisper download thread: {e}")
+        })?;
+
+    Ok(())
+}
+
 /// Lists all registered STT providers with availability, licensing, and privacy metadata.
 pub fn list_voice_providers(state: &AppState) -> Vec<VoiceProviderSummary> {
     let webview_ok = state.voice_runtime.is_webview_available();
+    let bridge_ok = state.voice_runtime.is_browser_bridge_enabled();
+    let browser_selection = state.get_config().voice.web_speech_browser;
+    let browsers = if !webview_ok && bridge_ok {
+        detect_installed_browsers()
+    } else {
+        Vec::new()
+    };
     let voice = state
         .voice
         .lock()
@@ -321,16 +574,36 @@ pub fn list_voice_providers(state: &AppState) -> Vec<VoiceProviderSummary> {
             supports_bangla: info.supports_bangla,
             supports_english: info.supports_english,
             available: if info.id == "web-speech" {
-                available && webview_ok
+                available
+                    && (webview_ok
+                        || (bridge_ok
+                            && resolve_browser_choice(&browser_selection, &browsers).is_some()))
             } else {
                 available
             },
             license: details.license,
             privacy_note: details.privacy_note,
-            limitations: details.limitations,
+            limitations: if info.id == "web-speech" && !webview_ok && bridge_ok {
+                match resolve_browser_choice(&browser_selection, &browsers) {
+                    Some(b) => format!(
+                        "Launches {} on a private 127.0.0.1 loopback bridge to capture SpeechRecognition.",
+                        b.name
+                    ),
+                    None => format!(
+                        "Selected browser '{}' was not found. Pick an installed browser or 'Auto' below.",
+                        browser_selection
+                    ),
+                }
+            } else {
+                details.limitations
+            },
             requires_audio_capture: details.requires_audio_capture,
             requires_api_key: details.requires_api_key,
-            model_ready: details.model_ready,
+            model_ready: if info.id == "web-speech" && !webview_ok && bridge_ok {
+                resolve_browser_choice(&browser_selection, &browsers).is_some()
+            } else {
+                details.model_ready
+            },
         })
         .collect()
 }
@@ -353,10 +626,10 @@ pub fn start_voice_typing(state: &Arc<AppState>) -> Result<VoicePillState, Strin
     let config = state.get_config();
     let api_key = state.voice_runtime.api_key();
 
-    if config.voice.enabled
-        && config.voice.provider == "web-speech"
-        && !state.voice_runtime.is_webview_available()
-    {
+    let webview_ok = state.voice_runtime.is_webview_available();
+    let bridge_ok = state.voice_runtime.is_browser_bridge_enabled();
+
+    if config.voice.enabled && config.voice.provider == "web-speech" && !webview_ok && !bridge_ok {
         let msg = "Web Speech API is unavailable in native GPUI mode (requires WebView2). Please select Local Whisper, Sherpa-ONNX, or Cloud Whisper in Voice Settings.".to_owned();
         return Err(record_voice_error_state(state, msg));
     }
@@ -379,7 +652,19 @@ pub fn start_voice_typing(state: &Arc<AppState>) -> Result<VoicePillState, Strin
         if voice.state() == VoiceState::Error {
             voice.reset();
         }
-        voice.start_listening().map_err(|e| e.to_string())?;
+        if let Err(err) = voice.start_listening() {
+            let msg = match &err {
+                arun_voice::VoiceError::ProviderUnavailable(id) if id == "local-whisper" => {
+                    let details = state.voice_runtime.local_whisper.details().limitations;
+                    format!(
+                        "Local Whisper is not ready ({details}). Download the Whisper runtime & model in Voice Settings."
+                    )
+                }
+                _ => err.to_string(),
+            };
+            drop(voice);
+            return Err(record_voice_error_state(state, msg));
+        }
         voice
             .active_provider()
             .ok_or_else(|| format!("STT provider '{}' is not registered", config.voice.provider))?
@@ -425,6 +710,36 @@ pub fn start_voice_typing(state: &Arc<AppState>) -> Result<VoicePillState, Strin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *relay = Some(join);
+    } else if config.voice.provider == "web-speech" && !webview_ok && bridge_ok {
+        let bridge = match WebSpeechBridgeHandle::start(Arc::clone(state), &config.voice.language) {
+            Ok(b) => b,
+            Err(err) => {
+                let mut voice = state
+                    .voice
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                voice.reset();
+                return Err(record_voice_error_state(state, err));
+            }
+        };
+        let bridge_url = bridge.bridge_url(&config.voice.language);
+        *state
+            .voice_runtime
+            .web_speech_server
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bridge);
+
+        if let Err(err) =
+            launch_browser_for_web_speech(&config.voice.web_speech_browser, &bridge_url)
+        {
+            state.voice_runtime.stop_active_capture(false);
+            let mut voice = state
+                .voice
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            voice.reset();
+            return Err(record_voice_error_state(state, err.to_string()));
+        }
     }
 
     update_typing_voice_state(state, VoiceState::Listening);
@@ -820,7 +1135,7 @@ fn handle_live_voice_event(state: &Arc<AppState>, event: VoiceEvent) {
     }
 }
 
-fn record_voice_error_state(state: &AppState, message: String) -> String {
+pub(crate) fn record_voice_error_state(state: &AppState, message: String) -> String {
     state.voice_runtime.stop_active_capture(false);
     {
         let mut voice = state

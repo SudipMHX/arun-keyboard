@@ -167,6 +167,7 @@ impl SttProvider for WebSpeechBridgeProvider {
 pub struct LocalWhisperProvider {
     info: SttProviderInfo,
     models_dir: PathBuf,
+    selected_model: RwLock<Option<String>>,
 }
 
 impl LocalWhisperProvider {
@@ -181,7 +182,34 @@ impl LocalWhisperProvider {
                 supports_english: true,
             },
             models_dir,
+            selected_model: RwLock::new(None),
         }
+    }
+
+    /// Updates the preferred GGML model filename (`None` or empty = auto-select installed model).
+    pub fn set_selected_model(&self, model_filename: Option<&str>) {
+        let cleaned = model_filename
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.contains(['/', '\\', ':', '\0'])
+                    && !s.contains("..")
+                    && s.to_ascii_lowercase().ends_with(".bin")
+            })
+            .map(str::to_owned);
+        let mut guard = self
+            .selected_model
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = cleaned;
+    }
+
+    /// Returns the currently preferred model filename override, if any.
+    pub fn selected_model(&self) -> Option<String> {
+        self.selected_model
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Returns the configured directory searched for `whisper-cli` and `ggml-*.bin` models.
@@ -199,8 +227,15 @@ impl LocalWhisperProvider {
         find_binary_in_dir(&self.models_dir, &candidates)
     }
 
-    /// Searches `models_dir` for a `ggml-*.bin` model file.
+    /// Searches `models_dir` for the selected (or first installed) `ggml-*.bin` model file.
     pub fn find_model(&self) -> Option<PathBuf> {
+        if let Some(preferred) = self.selected_model() {
+            let preferred_path = self.models_dir.join(&preferred);
+            if preferred_path.is_file() {
+                return Some(preferred_path);
+            }
+        }
+
         let entries = std::fs::read_dir(&self.models_dir).ok()?;
         let mut matches: Vec<PathBuf> = entries
             .flatten()
@@ -906,7 +941,12 @@ fn clean_cli_transcript(stdout: &str) -> String {
     stdout
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|line| {
+            !line.is_empty()
+                && !line.eq_ignore_ascii_case("[BLANK_AUDIO]")
+                && !line.eq_ignore_ascii_case("[INAUDIBLE]")
+                && !line.eq_ignore_ascii_case("(silence)")
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -924,4 +964,49 @@ fn parse_sherpa_output(stdout: &str) -> String {
         }
     }
     clean_cli_transcript(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static PROV_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn local_whisper_provider_honors_selected_model_and_filters_blank_audio() {
+        let seq = PROV_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("arun_prov_model_test_{}_{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(dir.join("ggml-base.bin"), b"base").unwrap();
+        std::fs::write(dir.join("ggml-small.bin"), b"small").unwrap();
+
+        let provider = LocalWhisperProvider::new(dir.clone());
+        // Default sorted pick -> ggml-base.bin
+        assert_eq!(
+            provider.find_model().unwrap().file_name().unwrap(),
+            "ggml-base.bin"
+        );
+
+        // Selecting ggml-small.bin switches target model
+        provider.set_selected_model(Some("ggml-small.bin"));
+        assert_eq!(
+            provider.find_model().unwrap().file_name().unwrap(),
+            "ggml-small.bin"
+        );
+
+        // Path traversal is rejected and falls back cleanly
+        provider.set_selected_model(Some("../evil.bin"));
+        assert!(provider.selected_model().is_none());
+
+        assert_eq!(
+            clean_cli_transcript("[BLANK_AUDIO]\nআমি বাংলায় লিখি\n(silence)"),
+            "আমি বাংলায় লিখি"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

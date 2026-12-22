@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use arun_core::{ArunConfig, VoiceEvent};
+use arun_voice::WhisperDownloadProgress;
 
 use crate::state::{CandidatePopupState, HookEnvironmentStatus, TypingStatus};
 use crate::voice_runtime::VoicePillState;
@@ -45,6 +46,7 @@ pub enum RuntimeEvent {
     HookEnvironmentChanged(HookEnvironmentStatus),
     VoiceEvent(VoiceEvent),
     VoiceStatusChanged(VoicePillState),
+    WhisperDownloadUpdated(WhisperDownloadProgress),
     OverlayVisibilityChanged {
         topbar_visible: bool,
         osk_visible: bool,

@@ -8,6 +8,7 @@ pub mod paths;
 pub mod services;
 pub mod state;
 pub mod voice_runtime;
+pub mod web_speech_bridge;
 
 pub use cli::{
     is_portable_mode, parse_launch_flags, resolve_portable_paths, version_banner, LaunchFlags,
