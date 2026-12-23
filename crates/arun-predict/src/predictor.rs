@@ -220,6 +220,63 @@ impl NextWordPredictor {
         Ok(())
     }
 
+    /// Seeds the built-in curated Bangla starter corpus (`unigrams`, `bigrams`, `trigrams`)
+    /// into SQLite `store` and syncs all entries into the in-memory [`RadixTrie`].
+    pub fn seed_starter_into_store(
+        &mut self,
+        store: &LearningStore,
+        timestamp_unix: i64,
+    ) -> Result<crate::store::LearnedStats, PredictorError> {
+        let stats = store.seed_starter_corpus(
+            STARTER_UNIGRAMS,
+            STARTER_BIGRAMS,
+            STARTER_TRIGRAMS,
+            timestamp_unix,
+        )?;
+        if let Ok(all) = store.all_user_words() {
+            let synced: Vec<(String, u32)> = all
+                .into_iter()
+                .map(|(w, f)| (w, f.min(u64::from(u32::MAX)) as u32))
+                .collect();
+            self.sync_user_words(&synced);
+        }
+        Ok(stats)
+    }
+
+    /// Trains `store` and the in-memory [`RadixTrie`] from free-form Bangla sentences/text.
+    pub fn train_text_into_store(
+        &mut self,
+        store: &LearningStore,
+        text: &str,
+        timestamp_unix: i64,
+    ) -> Result<(crate::store::LearnedStats, usize), PredictorError> {
+        let (stats, count) = store.train_from_text(text, timestamp_unix)?;
+        if let Ok(all) = store.all_user_words() {
+            let synced: Vec<(String, u32)> = all
+                .into_iter()
+                .map(|(w, f)| (w, f.min(u64::from(u32::MAX)) as u32))
+                .collect();
+            self.sync_user_words(&synced);
+        }
+        Ok((stats, count))
+    }
+
+    /// Adds a custom `(context -> next_word)` prediction rule into SQLite `store` and syncs `self.trie`.
+    pub fn add_custom_next_word(
+        &mut self,
+        store: &LearningStore,
+        context: &str,
+        next_word: &str,
+        timestamp_unix: i64,
+    ) -> Result<(), PredictorError> {
+        store.add_custom_phrase(context, next_word, timestamp_unix)?;
+        let clean = next_word.trim();
+        if !clean.is_empty() {
+            self.trie.boost(clean, 1, true);
+        }
+        Ok(())
+    }
+
     /// Measures the in-memory byte footprint of the predictor's trie and n-gram tables.
     pub fn memory_usage_bytes(&self) -> PredictorMemoryStats {
         let trie_bytes =

@@ -16,7 +16,9 @@ use arun_layouts::{
 use arun_phonetic::{
     AutoCorrectDict, PersonalDictionary, PhoneticMode, PhoneticOptions, PhoneticSession,
 };
-use arun_predict::{CustomDictionary, LearningStore, NextWordPredictor, WordDictionary};
+use arun_predict::{
+    CustomDictionary, LearnedDbEntries, LearningStore, NextWordPredictor, WordDictionary,
+};
 use arun_voice::VoiceController;
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +104,13 @@ pub struct PredictionStats {
     pub learn_locally: bool,
     pub enabled: bool,
     pub max_suggestions: usize,
+}
+
+/// Top learned SQLite entries + database file path shown in the Next-Word DB explorer.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PredictionDbOverview {
+    pub db_path: Option<String>,
+    pub entries: LearnedDbEntries,
 }
 
 /// Live Win32 hook & foreground target status emitted via `RuntimeEvent::HookEnvironmentChanged`.
@@ -933,6 +942,158 @@ impl AppState {
         self.update_config(cfg)
     }
 
+    /// Seeds the curated Bangla starter corpus (`unigrams`, `bigrams`, `trigrams`) into
+    /// SQLite `learning.db` and refreshes the in-memory predictor.
+    pub fn seed_starter_prediction_db(&self) -> Result<PredictionStats, String> {
+        let now = unix_now_secs();
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut predictor = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        predictor
+            .seed_starter_into_store(&learning, now)
+            .map_err(|e| e.to_string())?;
+        drop((learning, predictor));
+        self.get_prediction_stats()
+    }
+
+    /// Trains `learning.db` and the live predictor from free-form Bangla text (`sentences`),
+    /// returning `(updated_stats, tokens_learned)`.
+    pub fn train_prediction_db_text(&self, text: &str) -> Result<(PredictionStats, usize), String> {
+        if text.trim().is_empty() {
+            return Err("Enter Bangla text or sentences to train the Next-Word DB.".into());
+        }
+        let now = unix_now_secs();
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut predictor = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (_stats, learned_tokens) = predictor
+            .train_text_into_store(&learning, text, now)
+            .map_err(|e| e.to_string())?;
+        drop((learning, predictor));
+        if learned_tokens == 0 {
+            return Err(
+                "No Bangla words found to train. Paste or import Bangla script text (বাংলা).".into(),
+            );
+        }
+        Ok((self.get_prediction_stats()?, learned_tokens))
+    }
+
+    /// Imports a UTF-8 `.txt` / `.csv` / `.tsv` Bangla text file into `learning.db` (5 MiB limit).
+    pub fn import_prediction_db_file(
+        &self,
+        path: &Path,
+    ) -> Result<(PredictionStats, usize), String> {
+        const MAX_CORPUS_BYTES: u64 = 5 * 1024 * 1024;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
+        if meta.len() > MAX_CORPUS_BYTES {
+            return Err("Corpus file exceeds 5 MiB size limit.".into());
+        }
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| format!("Could not read UTF-8 text from '{}': {e}", path.display()))?;
+        self.train_prediction_db_text(&content)
+    }
+
+    /// Adds a custom `(context -> next_word)` prediction rule into `learning.db`.
+    pub fn add_custom_prediction_rule(
+        &self,
+        context: &str,
+        next_word: &str,
+    ) -> Result<PredictionStats, String> {
+        let now = unix_now_secs();
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut predictor = self
+            .predictor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        predictor
+            .add_custom_next_word(&learning, context, next_word, now)
+            .map_err(|e| e.to_string())?;
+        drop((learning, predictor));
+        self.get_prediction_stats()
+    }
+
+    /// Returns the `learning.db` path and top unigram, bigram, and trigram entries.
+    pub fn list_prediction_db_entries(&self, limit: usize) -> Result<PredictionDbOverview, String> {
+        let entries = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .list_entries(limit)
+            .map_err(|e| e.to_string())?;
+        Ok(PredictionDbOverview {
+            db_path: self
+                .learning_db_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            entries,
+        })
+    }
+
+    /// Removes one unigram, bigram, or trigram entry from `learning.db`.
+    pub fn remove_prediction_db_entry(
+        &self,
+        kind: &str,
+        w1: &str,
+        w2: &str,
+        w3: &str,
+    ) -> Result<PredictionStats, String> {
+        let learning = self
+            .learning_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match kind {
+            "word" => {
+                learning.delete_word(w1).map_err(|e| e.to_string())?;
+                self.predictor
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove_user_word(w1);
+            }
+            "bigram" => learning.delete_bigram(w1, w2).map_err(|e| e.to_string())?,
+            "trigram" => learning
+                .delete_trigram(w1, w2, w3)
+                .map_err(|e| e.to_string())?,
+            _ => return Err(format!("Unsupported entry kind '{kind}'.")),
+        }
+        drop(learning);
+        self.get_prediction_stats()
+    }
+
+    /// Opens the folder containing `learning.db` in Windows Explorer.
+    pub fn open_prediction_db_folder(&self) -> Result<(), String> {
+        let target_dir = self
+            .learning_db_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or(self.data_dir.as_deref())
+            .ok_or_else(|| "Next-Word DB is running in ephemeral memory mode.".to_string())?;
+        std::fs::create_dir_all(target_dir)
+            .map_err(|e| format!("Failed to access '{}': {e}", target_dir.display()))?;
+        #[cfg(windows)]
+        {
+            std::process::Command::new("explorer.exe")
+                .arg(target_dir)
+                .spawn()
+                .map_err(|e| format!("Failed to launch File Explorer: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Commits the active candidate via the live IME worker (if running) or locally in unit tests.
     pub fn commit_candidate(&self) -> Result<(), String> {
         let runtime_guard = self
@@ -1233,14 +1394,18 @@ fn build_layout_engine(config: &ArunConfig, layouts_dir: Option<&Path>) -> Layou
     engine
 }
 
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 fn quarantine_corrupt_file(path: &Path) {
     if !path.exists() {
         return;
     }
-    let epoch_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let epoch_secs = unix_now_secs();
     let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
         return;
     };

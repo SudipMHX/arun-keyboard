@@ -20,9 +20,9 @@ pub use services::{
     ThemePresetPackage,
 };
 pub use state::{
-    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PopupMode, PredictionStats,
-    TypingStatus, EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED, EVENT_HOOK_ENVIRONMENT_CHANGED,
-    EVENT_TYPING_STATUS_CHANGED,
+    AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PopupMode, PredictionDbOverview,
+    PredictionStats, TypingStatus, EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED,
+    EVENT_HOOK_ENVIRONMENT_CHANGED, EVENT_TYPING_STATUS_CHANGED,
 };
 pub use voice_runtime::{
     VoicePillState, VoiceProviderSummary, EVENT_VOICE_EVENT, EVENT_VOICE_STATUS_CHANGED,
@@ -1863,6 +1863,101 @@ mod tests {
         assert_eq!(status.language, TypingLanguage::English);
         assert_eq!(state.get_config().voice.language, "en-US");
         assert_eq!(state.voice_runtime.get_status().language, "en-US");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seed_train_and_manage_prediction_db_end_to_end() {
+        let dir = temp_test_dir("pred_db_builder");
+        let db_path = dir.join("learning.db");
+        let state = AppState::initialize(dir.join("config.json"), Some(&db_path)).unwrap();
+
+        assert_eq!(state.get_prediction_stats().unwrap().word_count, 0);
+
+        let seeded = state.seed_starter_prediction_db().unwrap();
+        assert!(seeded.word_count >= 500);
+        assert!(seeded.bigram_count >= 300);
+        assert!(seeded.trigram_count >= 100);
+
+        let (trained, count) = state
+            .train_prediction_db_text("সুপ্রভাত সবাই কেমন আছ।")
+            .unwrap();
+        assert_eq!(count, 4);
+        assert!(trained.bigram_count > seeded.bigram_count);
+
+        let after_rule = state
+            .add_custom_prediction_rule("ধন্যবাদ আমার", "বন্ধু")
+            .unwrap();
+        assert!(after_rule.trigram_count > trained.trigram_count);
+
+        let overview = state.list_prediction_db_entries(10).unwrap();
+        assert!(overview.db_path.is_some());
+        assert!(!overview.entries.top_bigrams.is_empty());
+
+        state
+            .remove_prediction_db_entry("trigram", "ধন্যবাদ", "আমার", "বন্ধু")
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_active_spelling_shows_at_top_of_candidates_in_dictionary_mode() {
+        let dir = temp_test_dir("top_spelling");
+        let state = AppState::initialize(dir.join("config.json"), None).unwrap();
+
+        let mut cfg = state.get_config();
+        cfg.phonetic.mode = "dictionary".into();
+        state.update_config(cfg.clone()).unwrap();
+
+        {
+            let mut phonetic = state.phonetic.lock().unwrap();
+            let mut ime = state.ime_composition.lock().unwrap();
+            let mut layout = state.layout_engine.lock().unwrap();
+            let learning = state.learning_store.lock().unwrap();
+            let mut predictor = state.predictor.lock().unwrap();
+
+            struct FixedDictProvider;
+            impl arun_phonetic::PhoneticSuggestionProvider for FixedDictProvider {
+                fn suggest(&self, raw_middle: &str, _phonetic_bangla: &str) -> Vec<String> {
+                    if raw_middle == "omor" {
+                        vec!["আমার".into(), "অমর".into()]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            }
+            phonetic.set_suggestion_provider(Some(Box::new(FixedDictProvider)));
+
+            let status = state.get_typing_status();
+            let mut last_popup = None;
+            for vk in [0x4Fu32, 0x4D, 0x4F, 0x52] {
+                let ev = arun_hook::KeyEvent {
+                    vk_code: vk,
+                    key_down: true,
+                    ..Default::default()
+                };
+                for act in ime.process_key(
+                    &ev,
+                    &mut phonetic,
+                    &mut layout,
+                    &learning,
+                    &status,
+                    &cfg,
+                    &mut predictor,
+                ) {
+                    if let ime_worker::ImeOutputAction::CandidatesChanged(p) = act {
+                        last_popup = Some(p);
+                    }
+                }
+            }
+
+            let popup = last_popup.expect("candidate popup emitted");
+            assert_eq!(phonetic.committed_preview(), "আমার");
+            assert_eq!(popup.selected_index, 0);
+            assert_eq!(popup.candidates[0].text, "আমার");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

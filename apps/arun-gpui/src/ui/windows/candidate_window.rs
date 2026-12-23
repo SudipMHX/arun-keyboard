@@ -30,6 +30,7 @@ impl CandidateWindowView {
     fn render_header(
         &self,
         is_prediction: bool,
+        active_spelling: Option<&str>,
         popup: &arun_runtime::CandidatePopupState,
         has_autocorrect: bool,
         appearance: &ResolvedAppearance,
@@ -63,7 +64,7 @@ impl CandidateWindowView {
             } else {
                 popup.raw_input.as_str()
             };
-            div()
+            let mut row = div()
                 .flex()
                 .items_center()
                 .gap_1p5()
@@ -75,17 +76,27 @@ impl CandidateWindowView {
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(p.accent),
-                )
-                .child(
+                );
+            if let Some(current_word) = active_spelling.filter(|w| !w.is_empty()) {
+                row = row.child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(appearance.font_mono)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font(bangla_font(appearance, FontWeight::BOLD))
+                        .text_sm()
                         .text_color(p.text_primary)
-                        .child(SharedString::from(display_raw.to_string())),
-                )
+                        .child(SharedString::from(current_word.to_string())),
+                );
+            }
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(appearance.font_mono)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_muted)
+                    .child(SharedString::from(display_raw.to_string())),
+            )
         };
 
         let mut badges = div().flex().items_center().flex_shrink_0().gap_1();
@@ -254,15 +265,15 @@ impl CandidateWindowView {
             .gap_1()
             .px_2()
             .py_1()
-            .border_t_1()
+            .border_b_1()
             .border_color(p.border)
             .bg(p.elevated)
             .child(
                 div()
                     .text_size(px(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_muted)
-                    .child("Suggestions"),
+                    .text_color(p.accent)
+                    .child("Next:"),
             )
             .children(predictions.iter().map(|pred| {
                 div()
@@ -274,7 +285,7 @@ impl CandidateWindowView {
                     .bg(p.solid)
                     .font(bangla_font(appearance, FontWeight::MEDIUM))
                     .text_size(px(11.0))
-                    .text_color(p.text_secondary)
+                    .text_color(p.text_primary)
                     .child(SharedString::from(pred.text.clone()))
             }))
     }
@@ -293,10 +304,14 @@ impl Render for CandidateWindowView {
         };
 
         let is_prediction = popup.popup_mode == PopupMode::Prediction;
-        let visible_candidates =
-            &popup.candidates[..popup.candidates.len().min(MAX_VISIBLE_CANDIDATES)];
         let visible_predictions =
             &popup.predictions[..popup.predictions.len().min(MAX_VISIBLE_PREDICTIONS)];
+        let candidate_cap = if !is_prediction && !visible_predictions.is_empty() {
+            6
+        } else {
+            MAX_VISIBLE_CANDIDATES
+        };
+        let visible_candidates = &popup.candidates[..popup.candidates.len().min(candidate_cap)];
         let active_items = if is_prediction {
             visible_predictions
         } else {
@@ -311,6 +326,13 @@ impl Render for CandidateWindowView {
         let selected_index = popup
             .selected_index
             .min(active_items.len().saturating_sub(1));
+        let active_spelling = if !is_prediction {
+            visible_candidates
+                .get(selected_index)
+                .map(|c| c.text.as_str())
+        } else {
+            None
+        };
         let has_autocorrect = !is_prediction
             && (visible_candidates
                 .get(selected_index)
@@ -338,26 +360,38 @@ impl Render for CandidateWindowView {
             .bg(p.popup)
             .text_color(p.text_primary)
             .font_family(appearance.font_ui)
-            .child(self.render_header(is_prediction, &popup, has_autocorrect, &appearance))
-            .child(
-                div()
-                    .id("candidate-listbox")
-                    .role(Role::ListBox)
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .p_1()
-                    .children(active_items.iter().enumerate().map(|(idx, item)| {
-                        self.render_row(
-                            idx,
-                            item,
-                            idx == selected_index,
-                            is_prediction,
-                            &appearance,
-                            cx,
-                        )
-                    })),
-            );
+            .child(self.render_header(
+                is_prediction,
+                active_spelling,
+                &popup,
+                has_autocorrect,
+                &appearance,
+            ));
+
+        // Show Next-Word / prefix suggestions right under the header (on top of fallback candidates).
+        if !is_prediction && !visible_predictions.is_empty() {
+            surface = surface.child(self.render_prediction_chips(visible_predictions, &appearance));
+        }
+
+        surface = surface.child(
+            div()
+                .id("candidate-listbox")
+                .role(Role::ListBox)
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .p_1()
+                .children(active_items.iter().enumerate().map(|(idx, item)| {
+                    self.render_row(
+                        idx,
+                        item,
+                        idx == selected_index,
+                        is_prediction,
+                        &appearance,
+                        cx,
+                    )
+                })),
+        );
 
         if let Some(sheen) = glass_specular_sheen(&appearance) {
             surface = surface.child(sheen);
@@ -366,10 +400,6 @@ impl Render for CandidateWindowView {
         let shadows = layered_glass_shadow(&appearance, GlassElevation::Overlay);
         if !shadows.is_empty() {
             surface = surface.shadow(shadows);
-        }
-
-        if !is_prediction && !visible_predictions.is_empty() {
-            surface = surface.child(self.render_prediction_chips(visible_predictions, &appearance));
         }
 
         let hint = if is_prediction {

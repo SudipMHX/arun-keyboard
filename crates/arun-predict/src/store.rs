@@ -30,6 +30,31 @@ pub struct LearnedStats {
     pub trigram_count: u64,
 }
 
+/// Stored bigram rule `(prev_word -> next_word)` from `learned_bigrams`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnedBigramEntry {
+    pub prev_word: String,
+    pub next_word: String,
+    pub frequency: u64,
+}
+
+/// Stored trigram rule `(w1 w2 -> next_word)` from `learned_trigrams`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnedTrigramEntry {
+    pub w1: String,
+    pub w2: String,
+    pub next_word: String,
+    pub frequency: u64,
+}
+
+/// Snapshot of top unigram, bigram, and trigram entries inside [`LearningStore`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LearnedDbEntries {
+    pub top_words: Vec<PredictionItem>,
+    pub top_bigrams: Vec<LearnedBigramEntry>,
+    pub top_trigrams: Vec<LearnedTrigramEntry>,
+}
+
 /// Local privacy-respecting SQLite store for user unigrams (`user_words`),
 /// bigrams (`learned_bigrams`), and trigrams (`learned_trigrams`).
 #[derive(Debug)]
@@ -489,6 +514,256 @@ impl LearningStore {
         Ok(())
     }
 
+    /// Seeds the SQLite database with starter unigrams, bigrams, and trigrams inside a single
+    /// transaction without shrinking existing higher user frequencies.
+    pub fn seed_starter_corpus(
+        &self,
+        unigrams: &[(&str, u32)],
+        bigrams: &[(&str, &str, u32)],
+        trigrams: &[(&str, &str, &str, u32)],
+        timestamp_unix: i64,
+    ) -> Result<LearnedStats, PredictorError> {
+        {
+            let tx = self.conn.unchecked_transaction()?;
+            {
+                let mut stmt_u = tx.prepare(
+                    "INSERT INTO user_words (word, frequency, last_used_unix)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(word) DO UPDATE SET
+                         frequency = MAX(frequency, excluded.frequency),
+                         last_used_unix = MAX(last_used_unix, excluded.last_used_unix)",
+                )?;
+                for &(word, freq) in unigrams {
+                    let w = word.trim();
+                    if !w.is_empty() {
+                        stmt_u.execute(params![w, i64::from(freq.max(1)), timestamp_unix])?;
+                    }
+                }
+            }
+            {
+                let mut stmt_b = tx.prepare(
+                    "INSERT INTO learned_bigrams (prev_word, next_word, frequency, last_used_unix)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(prev_word, next_word) DO UPDATE SET
+                         frequency = MAX(frequency, excluded.frequency),
+                         last_used_unix = MAX(last_used_unix, excluded.last_used_unix)",
+                )?;
+                for &(prev, next, freq) in bigrams {
+                    let p = prev.trim();
+                    let n = next.trim();
+                    if !p.is_empty() && !n.is_empty() {
+                        stmt_b.execute(params![p, n, i64::from(freq.max(1)), timestamp_unix])?;
+                    }
+                }
+            }
+            {
+                let mut stmt_t = tx.prepare(
+                    "INSERT INTO learned_trigrams (w1, w2, next_word, frequency, last_used_unix)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(w1, w2, next_word) DO UPDATE SET
+                         frequency = MAX(frequency, excluded.frequency),
+                         last_used_unix = MAX(last_used_unix, excluded.last_used_unix)",
+                )?;
+                for &(w1, w2, next, freq) in trigrams {
+                    let a = w1.trim();
+                    let b = w2.trim();
+                    let n = next.trim();
+                    if !a.is_empty() && !b.is_empty() && !n.is_empty() {
+                        stmt_t.execute(params![a, b, n, i64::from(freq.max(1)), timestamp_unix])?;
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+        self.learned_stats()
+    }
+
+    /// Tokenizes raw Bangla sentences/text into unigrams, bigrams, and trigrams and records
+    /// them atomically into SQLite, returning `(updated_stats, tokens_learned)`.
+    pub fn train_from_text(
+        &self,
+        text: &str,
+        timestamp_unix: i64,
+    ) -> Result<(LearnedStats, usize), PredictorError> {
+        let mut learned_tokens = 0usize;
+        {
+            let tx = self.conn.unchecked_transaction()?;
+            let mut stmt_u = tx.prepare(
+                "INSERT INTO user_words (word, frequency, last_used_unix)
+                 VALUES (?1, 1, ?2)
+                 ON CONFLICT(word) DO UPDATE SET
+                     frequency = frequency + 1,
+                     last_used_unix = MAX(last_used_unix, excluded.last_used_unix)",
+            )?;
+            let mut stmt_b = tx.prepare(
+                "INSERT INTO learned_bigrams (prev_word, next_word, frequency, last_used_unix)
+                 VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(prev_word, next_word) DO UPDATE SET
+                     frequency = frequency + 1,
+                     last_used_unix = MAX(last_used_unix, excluded.last_used_unix)",
+            )?;
+            let mut stmt_t = tx.prepare(
+                "INSERT INTO learned_trigrams (w1, w2, next_word, frequency, last_used_unix)
+                 VALUES (?1, ?2, ?3, 1, ?4)
+                 ON CONFLICT(w1, w2, next_word) DO UPDATE SET
+                     frequency = frequency + 1,
+                     last_used_unix = MAX(last_used_unix, excluded.last_used_unix)",
+            )?;
+
+            for sentence in text.split(['।', '?', '!', '.', '\n', '\r', ';']) {
+                let mut prev2: Option<String> = None;
+                let mut prev1: Option<String> = None;
+
+                for raw_tok in sentence.split_whitespace() {
+                    let clean = clean_corpus_token(raw_tok);
+                    if clean.is_empty()
+                        || !clean
+                            .chars()
+                            .any(|ch| ('\u{0980}'..='\u{09FF}').contains(&ch))
+                    {
+                        continue;
+                    }
+
+                    stmt_u.execute(params![clean, timestamp_unix])?;
+                    if let Some(p1) = prev1.as_deref() {
+                        stmt_b.execute(params![p1, clean, timestamp_unix])?;
+                        if let Some(p2) = prev2.as_deref() {
+                            stmt_t.execute(params![p2, p1, clean, timestamp_unix])?;
+                        }
+                    }
+
+                    learned_tokens += 1;
+                    prev2 = prev1.take();
+                    prev1 = Some(clean.to_owned());
+                }
+            }
+
+            drop(stmt_u);
+            drop(stmt_b);
+            drop(stmt_t);
+            tx.commit()?;
+        }
+
+        let stats = self.learned_stats()?;
+        Ok((stats, learned_tokens))
+    }
+
+    /// Adds a custom user next-word rule from 0–2 previous context words (`"আমি"` or `"আমি বাংলায়"` -> `"লিখি"`).
+    pub fn add_custom_phrase(
+        &self,
+        context: &str,
+        next_word: &str,
+        timestamp_unix: i64,
+    ) -> Result<(), PredictorError> {
+        let next_clean = clean_corpus_token(next_word);
+        if next_clean.is_empty() {
+            return Err(PredictorError::InvalidInput(
+                "next word must not be empty".into(),
+            ));
+        }
+        let ctx_tokens: Vec<&str> = context
+            .split_whitespace()
+            .map(clean_corpus_token)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let (prev2, prev1) = match ctx_tokens.len() {
+            0 => (None, None),
+            1 => (None, Some(ctx_tokens[0])),
+            n => (Some(ctx_tokens[n - 2]), Some(ctx_tokens[n - 1])),
+        };
+        self.record_sequence(prev2, prev1, next_clean, timestamp_unix)
+    }
+
+    /// Lists top unigrams, bigrams, and trigrams stored in `learning.db` ordered by frequency.
+    pub fn list_entries(&self, limit: usize) -> Result<LearnedDbEntries, PredictorError> {
+        if limit == 0 {
+            return Ok(LearnedDbEntries::default());
+        }
+        let top_words = self.top_user_words(limit)?;
+
+        let mut stmt_b = self.conn.prepare(
+            "SELECT prev_word, next_word, frequency
+             FROM learned_bigrams
+             ORDER BY frequency DESC, last_used_unix DESC, prev_word ASC
+             LIMIT ?1",
+        )?;
+        let bigram_rows = stmt_b.query_map(params![limit as i64], |row| {
+            let prev_word: String = row.get(0)?;
+            let next_word: String = row.get(1)?;
+            let freq_raw: i64 = row.get(2)?;
+            Ok(LearnedBigramEntry {
+                prev_word,
+                next_word,
+                frequency: freq_raw.max(0) as u64,
+            })
+        })?;
+        let mut top_bigrams = Vec::new();
+        for row in bigram_rows {
+            top_bigrams.push(row?);
+        }
+
+        let mut stmt_t = self.conn.prepare(
+            "SELECT w1, w2, next_word, frequency
+             FROM learned_trigrams
+             ORDER BY frequency DESC, last_used_unix DESC, w1 ASC
+             LIMIT ?1",
+        )?;
+        let trigram_rows = stmt_t.query_map(params![limit as i64], |row| {
+            let w1: String = row.get(0)?;
+            let w2: String = row.get(1)?;
+            let next_word: String = row.get(2)?;
+            let freq_raw: i64 = row.get(3)?;
+            Ok(LearnedTrigramEntry {
+                w1,
+                w2,
+                next_word,
+                frequency: freq_raw.max(0) as u64,
+            })
+        })?;
+        let mut top_trigrams = Vec::new();
+        for row in trigram_rows {
+            top_trigrams.push(row?);
+        }
+
+        Ok(LearnedDbEntries {
+            top_words,
+            top_bigrams,
+            top_trigrams,
+        })
+    }
+
+    /// Removes one unigram from `user_words`.
+    pub fn delete_word(&self, word: &str) -> Result<(), PredictorError> {
+        self.conn.execute(
+            "DELETE FROM user_words WHERE word = ?1",
+            params![word.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// Removes one bigram rule `(prev_word -> next_word)` from `learned_bigrams`.
+    pub fn delete_bigram(&self, prev_word: &str, next_word: &str) -> Result<(), PredictorError> {
+        self.conn.execute(
+            "DELETE FROM learned_bigrams WHERE prev_word = ?1 AND next_word = ?2",
+            params![prev_word.trim(), next_word.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// Removes one trigram rule `(w1, w2 -> next_word)` from `learned_trigrams`.
+    pub fn delete_trigram(
+        &self,
+        w1: &str,
+        w2: &str,
+        next_word: &str,
+    ) -> Result<(), PredictorError> {
+        self.conn.execute(
+            "DELETE FROM learned_trigrams WHERE w1 = ?1 AND w2 = ?2 AND next_word = ?3",
+            params![w1.trim(), w2.trim(), next_word.trim()],
+        )?;
+        Ok(())
+    }
+
     /// Returns the list of schema tables created in the database (useful for diagnostics/tests).
     pub fn table_names(&self) -> Result<Vec<String>, PredictorError> {
         let mut stmt = self
@@ -501,6 +776,35 @@ impl LearningStore {
         }
         Ok(names)
     }
+}
+
+fn clean_corpus_token(raw: &str) -> &str {
+    raw.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '"' | '\''
+                | '‘'
+                | '’'
+                | '“'
+                | '”'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ';'
+                | ':'
+                | '—'
+                | '-'
+                | '…'
+                | '।'
+                | '?'
+                | '!'
+                | '.'
+        ) || ch.is_whitespace()
+    })
 }
 
 #[cfg(test)]
@@ -639,5 +943,47 @@ mod tests {
 
         store.clear_all().unwrap();
         assert_eq!(store.learned_stats().unwrap(), LearnedStats::default());
+    }
+
+    #[test]
+    fn seed_train_custom_phrase_list_and_delete_entries_work() {
+        let store = LearningStore::open_in_memory().unwrap();
+        let seeded = store
+            .seed_starter_corpus(
+                &[("আমি", 500), ("বাংলায়", 300)],
+                &[("আমি", "বাংলায়", 120)],
+                &[("আমি", "বাংলায়", "লিখি", 80)],
+                100,
+            )
+            .unwrap();
+        assert_eq!(seeded.word_count, 2);
+        assert_eq!(seeded.bigram_count, 1);
+        assert_eq!(seeded.trigram_count, 1);
+
+        let (after_train, tokens) = store
+            .train_from_text("তুমি কেমন আছ? আমি ভালো আছি। hello world", 101)
+            .unwrap();
+        assert_eq!(tokens, 6);
+        assert!(after_train.bigram_count >= 5);
+        assert!(after_train.trigram_count >= 3);
+
+        store.add_custom_phrase("সুপ্রভাত প্রিয়", "বন্ধু", 102).unwrap();
+        let tri = store.suggest_trigrams("সুপ্রভাত", "প্রিয়", 5).unwrap();
+        assert_eq!(tri.len(), 1);
+        assert_eq!(tri[0].word, "বন্ধু");
+
+        let entries = store.list_entries(20).unwrap();
+        assert!(!entries.top_words.is_empty());
+        assert!(!entries.top_bigrams.is_empty());
+        assert!(!entries.top_trigrams.is_empty());
+
+        store.delete_trigram("সুপ্রভাত", "প্রিয়", "বন্ধু").unwrap();
+        assert!(store
+            .suggest_trigrams("সুপ্রভাত", "প্রিয়", 5)
+            .unwrap()
+            .is_empty());
+        store.delete_bigram("আমি", "বাংলায়").unwrap();
+        store.delete_word("বন্ধু").unwrap();
+        assert_eq!(store.word_frequency("বন্ধু").unwrap(), 0);
     }
 }

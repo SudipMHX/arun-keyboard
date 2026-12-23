@@ -1,56 +1,89 @@
 //! Next-Word Prediction & Local Learning screen with SQLite stats and excluded apps editor.
 
 use arun_core::WindowKind;
+use arun_runtime::PredictionDbOverview;
 use gpui::{
-    div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, Role, SharedString,
-    Subscription, Window,
+    div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, PathPromptOptions, Role,
+    SharedString, Subscription, Window,
 };
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_segmented_control, arun_switch_row, badge, section_header,
-    ArunTextInput, BadgeTone, ButtonVariant,
+    arun_button, arun_card, arun_segmented_control, arun_switch_row, badge, bangla_font,
+    section_header, ArunTextInput, BadgeTone, ButtonVariant,
 };
 use crate::ui::screens::{format_count, format_memory_bytes};
 use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
 
 const COMMON_EXCLUDED_APPS: [&str; 3] = ["keepassxc.exe", "1password.exe", "bitwarden.exe"];
+const DB_PREVIEW_LIMIT: usize = 16;
 
-/// Next-word prediction metrics, privacy controls, and excluded-apps manager screen.
+/// Next-word prediction metrics, DB builder/explorer, privacy controls, and excluded-apps manager screen.
 pub struct PredictionScreen {
     store: Entity<ArunStore>,
     _subscription: Subscription,
     app_input: Entity<ArunTextInput>,
+    rule_ctx_input: Entity<ArunTextInput>,
+    rule_next_input: Entity<ArunTextInput>,
+    corpus_input: Entity<ArunTextInput>,
+    db_overview: PredictionDbOverview,
 }
 
 impl PredictionScreen {
     /// Creates a new [`PredictionScreen`] bound to `store`.
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
-        let appearance = {
+        let (appearance, db_overview) = {
             let snap = store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
-
-        let app_input = cx.new(|cx| {
-            ArunTextInput::new("e.g. keepassxc.exe", appearance, cx).with_monospace(true)
-        });
-
-        let subscription = cx.observe(&store, |this, store, cx| {
-            let appearance = {
-                let snap = store.read(cx);
+            (
                 resolve_window_appearance(
                     &snap.config.appearance,
                     WindowKind::Main,
                     snap.system_is_dark,
+                ),
+                snap.list_prediction_db_entries(DB_PREVIEW_LIMIT)
+                    .unwrap_or_default(),
+            )
+        };
+
+        let app_input = cx.new(|cx| {
+            ArunTextInput::new("e.g. keepassxc.exe", appearance.clone(), cx).with_monospace(true)
+        });
+        let rule_ctx_input = cx.new(|cx| {
+            ArunTextInput::new("Previous word(s), e.g. আমি বাংলায়", appearance.clone(), cx)
+        });
+        let rule_next_input =
+            cx.new(|cx| ArunTextInput::new("Next word, e.g. লিখি", appearance.clone(), cx));
+        let corpus_input = cx.new(|cx| {
+            ArunTextInput::new(
+                "Paste Bangla sentences here (e.g. আমি বাংলায় গান গাই। তুমি কেমন আছ?)...",
+                appearance,
+                cx,
+            )
+            .with_multiline(true)
+        });
+
+        let subscription = cx.observe(&store, |this, store, cx| {
+            let (appearance, overview) = {
+                let snap = store.read(cx);
+                (
+                    resolve_window_appearance(
+                        &snap.config.appearance,
+                        WindowKind::Main,
+                        snap.system_is_dark,
+                    ),
+                    snap.list_prediction_db_entries(DB_PREVIEW_LIMIT)
+                        .unwrap_or_default(),
                 )
             };
-            this.app_input.update(cx, |input, cx| {
-                input.set_appearance(appearance, cx);
-            });
+            this.db_overview = overview;
+            this.app_input
+                .update(cx, |input, cx| input.set_appearance(appearance.clone(), cx));
+            this.rule_ctx_input
+                .update(cx, |input, cx| input.set_appearance(appearance.clone(), cx));
+            this.rule_next_input
+                .update(cx, |input, cx| input.set_appearance(appearance.clone(), cx));
+            this.corpus_input
+                .update(cx, |input, cx| input.set_appearance(appearance, cx));
             cx.notify();
         });
 
@@ -58,7 +91,46 @@ impl PredictionScreen {
             store,
             _subscription: subscription,
             app_input,
+            rule_ctx_input,
+            rule_next_input,
+            corpus_input,
+            db_overview,
         }
+    }
+
+    fn refresh_db_overview(&mut self, cx: &mut Context<Self>) {
+        self.db_overview = self
+            .store
+            .read(cx)
+            .list_prediction_db_entries(DB_PREVIEW_LIMIT)
+            .unwrap_or_default();
+        cx.notify();
+    }
+
+    fn handle_import_corpus_file(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Bangla Text Corpus (.txt, .csv, .tsv) into Next-Word DB".into()),
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |this, cx| {
+                        let ok = this
+                            .store
+                            .update(cx, |s, cx| s.import_prediction_db_file(&path, cx))
+                            .is_ok();
+                        if ok {
+                            this.refresh_db_overview(cx);
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn add_excluded_app(&mut self, raw_name: &str, clear_input: bool, cx: &mut Context<Self>) {
@@ -133,6 +205,46 @@ impl PredictionScreen {
         } else {
             ("Active (Local SQLite)", BadgeTone::Success)
         };
+
+        let store_seed = self.store.clone();
+        let seed_btn = arun_button(
+            "pred-seed-starter",
+            "Seed Bangla Starter DB",
+            ButtonVariant::Primary,
+            false,
+            appearance,
+            move |_, _, cx| {
+                store_seed.update(cx, |s, cx| {
+                    let _ = s.seed_starter_prediction_db(cx);
+                });
+            },
+        );
+
+        let import_btn = arun_button(
+            "pred-import-file",
+            "Import .txt File",
+            ButtonVariant::Secondary,
+            false,
+            appearance,
+            cx.listener(|this, _, _, cx| {
+                this.handle_import_corpus_file(cx);
+            }),
+        );
+
+        let store_open_dir = self.store.clone();
+        let open_dir_btn = arun_button(
+            "pred-open-db-folder",
+            "Open DB Folder",
+            ButtonVariant::Secondary,
+            false,
+            appearance,
+            move |_, _, cx| {
+                let err_opt = store_open_dir.read(cx).open_prediction_db_folder().err();
+                if let Some(err) = err_opt {
+                    store_open_dir.update(cx, |s, cx| s.set_feedback(false, err, cx));
+                }
+            },
+        );
 
         let store_clear = self.store.clone();
         let clear_btn = arun_button(
@@ -225,9 +337,287 @@ impl PredictionScreen {
                                 "100% offline N-gram engine stored locally in OS profile SQLite",
                             )),
                     )
-                    .child(clear_btn),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(seed_btn)
+                            .child(import_btn)
+                            .child(open_dir_btn)
+                            .child(clear_btn),
+                    ),
             )
             .child(metrics_grid)
+    }
+
+    fn render_db_builder_card(
+        &self,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = &appearance.palette;
+        let db_path_label = self
+            .db_overview
+            .db_path
+            .as_deref()
+            .unwrap_or("In-memory session (portable/default uses learning.db)");
+
+        let add_rule_btn = arun_button(
+            "pred-add-rule-btn",
+            "+ Add Next-Word Rule",
+            ButtonVariant::Primary,
+            false,
+            appearance,
+            cx.listener(|this, _, _, cx| {
+                let ctx_text = this.rule_ctx_input.read(cx).text().to_string();
+                let next_text = this.rule_next_input.read(cx).text().to_string();
+                let ok = this
+                    .store
+                    .update(cx, |s, cx| {
+                        s.add_custom_prediction_rule(&ctx_text, &next_text, cx)
+                    })
+                    .is_ok();
+                if ok {
+                    this.rule_next_input
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                    this.refresh_db_overview(cx);
+                }
+            }),
+        );
+
+        let train_btn = arun_button(
+            "pred-train-text-btn",
+            "Train DB from Text",
+            ButtonVariant::Secondary,
+            false,
+            appearance,
+            cx.listener(|this, _, _, cx| {
+                let text = this.corpus_input.read(cx).text().to_string();
+                let ok = this
+                    .store
+                    .update(cx, |s, cx| s.train_prediction_db_text(&text, cx))
+                    .is_ok();
+                if ok {
+                    this.corpus_input
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                    this.refresh_db_overview(cx);
+                }
+            }),
+        );
+
+        let mut card = arun_card(appearance)
+            .gap_3p5()
+            .child(section_header(
+                "Build & Train Next-Word Suggestion DB",
+                SharedString::from(format!("SQLite file: {db_path_label}")),
+                None,
+                appearance,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(180.0)).child(self.rule_ctx_input.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.accent)
+                            .child("→"),
+                    )
+                    .child(div().flex_1().min_w(px(160.0)).child(self.rule_next_input.clone()))
+                    .child(add_rule_btn),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.corpus_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_muted)
+                                    .child("Paste Bangla sentences or import a UTF-8 .txt file to build bigrams & trigrams."),
+                            )
+                            .child(train_btn),
+                    ),
+            );
+
+        let entries = &self.db_overview.entries;
+        if entries.top_bigrams.is_empty()
+            && entries.top_trigrams.is_empty()
+            && entries.top_words.is_empty()
+        {
+            card = card.child(
+                div()
+                    .rounded(px(appearance.radius_sm_px()))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.elevated)
+                    .px_3p5()
+                    .py_2p5()
+                    .text_xs()
+                    .text_color(p.text_muted)
+                    .child("Your local Next-Word SQLite DB is currently empty. Click \"Seed Bangla Starter DB\" above or add/train sentences here."),
+            );
+        } else {
+            let hover_bg = p.danger_bg;
+            let danger_fg = p.danger;
+
+            if !entries.top_bigrams.is_empty() {
+                let mut chips = div().flex().flex_wrap().gap_1p5();
+                for (idx, bg) in entries.top_bigrams.iter().enumerate() {
+                    let prev = bg.prev_word.clone();
+                    let next = bg.next_word.clone();
+                    chips = chips.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .rounded(px(appearance.radius_sm_px()))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.elevated)
+                            .px_2p5()
+                            .py_1()
+                            .child(
+                                div()
+                                    .font(bangla_font(appearance, FontWeight::MEDIUM))
+                                    .text_xs()
+                                    .text_color(p.text_primary)
+                                    .child(SharedString::from(format!(
+                                        "{} → {} ({})",
+                                        bg.prev_word, bg.next_word, bg.frequency
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .id(("pred-del-bigram", idx))
+                                    .role(Role::Button)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .rounded(px(4.0))
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.text_muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(danger_fg))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let ok = this
+                                            .store
+                                            .update(cx, |s, cx| {
+                                                s.remove_prediction_db_entry(
+                                                    "bigram", &prev, &next, "", cx,
+                                                )
+                                            })
+                                            .is_ok();
+                                        if ok {
+                                            this.refresh_db_overview(cx);
+                                        }
+                                    }))
+                                    .child("×"),
+                            ),
+                    );
+                }
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_muted)
+                                .child("Top Bigram Suggestions (Previous Word → Next Word)"),
+                        )
+                        .child(chips),
+                );
+            }
+
+            if !entries.top_trigrams.is_empty() {
+                let mut chips = div().flex().flex_wrap().gap_1p5();
+                for (idx, tg) in entries.top_trigrams.iter().enumerate() {
+                    let w1 = tg.w1.clone();
+                    let w2 = tg.w2.clone();
+                    let next = tg.next_word.clone();
+                    chips = chips.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .rounded(px(appearance.radius_sm_px()))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.elevated)
+                            .px_2p5()
+                            .py_1()
+                            .child(
+                                div()
+                                    .font(bangla_font(appearance, FontWeight::MEDIUM))
+                                    .text_xs()
+                                    .text_color(p.text_primary)
+                                    .child(SharedString::from(format!(
+                                        "{} {} → {} ({})",
+                                        tg.w1, tg.w2, tg.next_word, tg.frequency
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .id(("pred-del-trigram", idx))
+                                    .role(Role::Button)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .rounded(px(4.0))
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.text_muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(danger_fg))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let ok = this
+                                            .store
+                                            .update(cx, |s, cx| {
+                                                s.remove_prediction_db_entry(
+                                                    "trigram", &w1, &w2, &next, cx,
+                                                )
+                                            })
+                                            .is_ok();
+                                        if ok {
+                                            this.refresh_db_overview(cx);
+                                        }
+                                    }))
+                                    .child("×"),
+                            ),
+                    );
+                }
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_muted)
+                                .child("Top Trigram Suggestions (Two Words → Next Word)"),
+                        )
+                        .child(chips),
+                );
+            }
+        }
+
+        card
     }
 
     fn render_controls_card(
@@ -548,6 +938,7 @@ impl Render for PredictionScreen {
             .gap_4()
             .w_full()
             .child(self.render_stats_card(&appearance, cx))
+            .child(self.render_db_builder_card(&appearance, cx))
             .child(self.render_controls_card(&appearance, cx))
             .child(self.render_excluded_apps_card(&appearance, cx))
     }

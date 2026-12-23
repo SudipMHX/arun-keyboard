@@ -1,5 +1,6 @@
 //! Non-blocking bridge between `arun-runtime`, Windows system tray, and GPUI `Entity<ArunStore>`.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -19,8 +20,8 @@ use arun_runtime::voice_runtime::{
     start_voice_typing, start_whisper_download, stop_voice_typing, toggle_voice_typing,
 };
 use arun_runtime::{
-    AppState, CandidatePopupState, HookEnvironmentStatus, OverlayCommand, PredictionStats,
-    RuntimeEvent, RuntimeEventSink, TypingStatus, VoicePillState, WindowHandles,
+    AppState, CandidatePopupState, HookEnvironmentStatus, OverlayCommand, PredictionDbOverview,
+    PredictionStats, RuntimeEvent, RuntimeEventSink, TypingStatus, VoicePillState, WindowHandles,
 };
 use arun_voice::WhisperDownloadProgress;
 use gpui::{App, AsyncApp, Context, Entity};
@@ -470,6 +471,120 @@ impl ArunStore {
         }
         cx.notify();
         res
+    }
+
+    /// Seeds the curated Bangla starter corpus into `learning.db`.
+    pub fn seed_starter_prediction_db(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<PredictionStats, String> {
+        let res = self.state.seed_starter_prediction_db();
+        match &res {
+            Ok(stats) => {
+                self.feedback = Some((
+                    true,
+                    format!(
+                        "Seeded Next-Word DB: {} words, {} bigrams, {} trigrams.",
+                        stats.word_count, stats.bigram_count, stats.trigram_count
+                    ),
+                ));
+            }
+            Err(err) => self.feedback = Some((false, err.clone())),
+        }
+        cx.notify();
+        res
+    }
+
+    /// Trains `learning.db` from pasted Bangla sentences/text.
+    pub fn train_prediction_db_text(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(PredictionStats, usize), String> {
+        let res = self.state.train_prediction_db_text(text);
+        match &res {
+            Ok((stats, count)) => {
+                self.feedback = Some((
+                    true,
+                    format!(
+                        "Trained {count} Bangla tokens into Next-Word DB ({} bigrams, {} trigrams total).",
+                        stats.bigram_count, stats.trigram_count
+                    ),
+                ));
+            }
+            Err(err) => self.feedback = Some((false, err.clone())),
+        }
+        cx.notify();
+        res
+    }
+
+    /// Imports a UTF-8 `.txt`/`.csv`/`.tsv` Bangla corpus file into `learning.db`.
+    pub fn import_prediction_db_file(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(PredictionStats, usize), String> {
+        let res = self.state.import_prediction_db_file(path);
+        match &res {
+            Ok((stats, count)) => {
+                self.feedback = Some((
+                    true,
+                    format!(
+                        "Imported {count} Bangla tokens from file ({} bigrams, {} trigrams total).",
+                        stats.bigram_count, stats.trigram_count
+                    ),
+                ));
+            }
+            Err(err) => self.feedback = Some((false, err.clone())),
+        }
+        cx.notify();
+        res
+    }
+
+    /// Adds a custom `(context -> next_word)` prediction rule into `learning.db`.
+    pub fn add_custom_prediction_rule(
+        &mut self,
+        context: &str,
+        next_word: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<PredictionStats, String> {
+        let res = self.state.add_custom_prediction_rule(context, next_word);
+        match &res {
+            Ok(_) => {
+                self.feedback = Some((true, "Added custom next-word rule to DB.".into()));
+            }
+            Err(err) => self.feedback = Some((false, err.clone())),
+        }
+        cx.notify();
+        res
+    }
+
+    /// Removes a learned unigram, bigram, or trigram entry from `learning.db`.
+    pub fn remove_prediction_db_entry(
+        &mut self,
+        kind: &str,
+        w1: &str,
+        w2: &str,
+        w3: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<PredictionStats, String> {
+        let res = self.state.remove_prediction_db_entry(kind, w1, w2, w3);
+        match &res {
+            Ok(_) => self.feedback = Some((true, "Removed entry from Next-Word DB.".into())),
+            Err(err) => self.feedback = Some((false, err.clone())),
+        }
+        cx.notify();
+        res
+    }
+
+    /// Lists top Next-Word DB entries and the SQLite DB path.
+    pub fn list_prediction_db_entries(&self, limit: usize) -> Result<PredictionDbOverview, String> {
+        self.state.list_prediction_db_entries(limit)
+    }
+
+    /// Opens the folder containing `learning.db` in File Explorer.
+    pub fn open_prediction_db_folder(&self) -> Result<(), String> {
+        self.state.open_prediction_db_folder()
     }
 
     /// Updates `prediction.learning_paused`, persists config, and notifies views.

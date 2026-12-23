@@ -23,7 +23,10 @@ pub use spell::{
     build_spell_phonetic_regex, reverse_phonetic, unicode_denormalize, CustomDictionary,
     IgnoreOptions, SpellChecker,
 };
-pub use store::{LearnedStats, LearningStore, PredictionItem};
+pub use store::{
+    LearnedBigramEntry, LearnedDbEntries, LearnedStats, LearnedTrigramEntry, LearningStore,
+    PredictionItem,
+};
 pub use trie::{RadixTrie, TrieEntry};
 
 /// Returns the crate identifier.

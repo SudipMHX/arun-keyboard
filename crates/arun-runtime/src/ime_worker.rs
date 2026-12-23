@@ -782,11 +782,17 @@ impl ImeCompositionState {
         self.popup_mode = PopupMode::Composition;
         self.candidates = precomputed_candidates.unwrap_or_else(|| phonetic.candidates());
         let active_unicode = phonetic.committed_preview();
-        self.selected_index = self
+        if let Some(pos) = self
             .candidates
             .iter()
             .position(|c| c.text == active_unicode)
-            .unwrap_or(0);
+        {
+            if pos > 0 {
+                let current = self.candidates.remove(pos);
+                self.candidates.insert(0, current);
+            }
+        }
+        self.selected_index = 0;
         self.update_composition_predictions(active_unicode, learning, config, predictor);
 
         let next_encoded = encode_output(active_unicode, status.output_encoding);
