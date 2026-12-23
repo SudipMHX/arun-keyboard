@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -30,6 +30,7 @@ pub struct WebSpeechBridgeHandle {
     addr: SocketAddr,
     token: String,
     active: Arc<AtomicBool>,
+    client_connected: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -54,14 +55,26 @@ impl WebSpeechBridgeHandle {
 
         let token = generate_session_token();
         let active = Arc::new(AtomicBool::new(true));
+        let client_connected = Arc::new(AtomicBool::new(false));
+        let stop_ack = Arc::new(AtomicBool::new(false));
         let active_worker = Arc::clone(&active);
+        let connected_worker = Arc::clone(&client_connected);
+        let stop_ack_worker = Arc::clone(&stop_ack);
         let token_worker = token.clone();
         let lang_owned = sanitize_lang_tag(language);
 
         let join = thread::Builder::new()
             .name("arun-web-speech-bridge".into())
             .spawn(move || {
-                run_bridge_server(listener, active_worker, state, token_worker, lang_owned);
+                run_bridge_server(
+                    listener,
+                    active_worker,
+                    connected_worker,
+                    stop_ack_worker,
+                    state,
+                    token_worker,
+                    lang_owned,
+                );
             })
             .map_err(|e| format!("failed to spawn Web Speech bridge thread: {e}"))?;
 
@@ -69,6 +82,7 @@ impl WebSpeechBridgeHandle {
             addr,
             token,
             active,
+            client_connected,
             join: Some(join),
         })
     }
@@ -84,11 +98,13 @@ impl WebSpeechBridgeHandle {
         )
     }
 
-    /// Signals the bridge to tell the browser to stop listening, then terminates the server thread.
+    /// Signals the bridge to tell the browser to stop listening, waits briefly for `/api/poll`
+    /// acknowledgement so the browser tab/window can auto-close, then stops the server thread.
     pub fn stop(&mut self) {
         self.active.store(false, Ordering::Release);
-        // Wake accept loop cleanly and let a final poll read `active = false`.
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(60));
+        if !self.client_connected.load(Ordering::Acquire) {
+            let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(60));
+        }
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -138,20 +154,43 @@ fn sanitize_lang_tag(lang: &str) -> String {
 fn run_bridge_server(
     listener: TcpListener,
     active: Arc<AtomicBool>,
+    client_connected: Arc<AtomicBool>,
+    stop_ack: Arc<AtomicBool>,
     state: Arc<AppState>,
     token: String,
     language: String,
 ) {
-    while active.load(Ordering::Acquire) {
+    let mut stop_deadline: Option<Instant> = None;
+
+    loop {
+        if !active.load(Ordering::Acquire) {
+            if !client_connected.load(Ordering::Acquire) || stop_ack.load(Ordering::Acquire) {
+                break;
+            }
+            let deadline =
+                stop_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(750));
+            if Instant::now() >= *deadline {
+                break;
+            }
+        }
+
         match listener.accept() {
             Ok((stream, _peer)) => {
-                handle_http_connection(stream, &active, &state, &token, &language);
+                handle_http_connection(
+                    stream,
+                    &active,
+                    &client_connected,
+                    &stop_ack,
+                    &state,
+                    &token,
+                    &language,
+                );
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(40));
             }
         }
     }
@@ -160,6 +199,8 @@ fn run_bridge_server(
 fn handle_http_connection(
     mut stream: TcpStream,
     active: &AtomicBool,
+    client_connected: &AtomicBool,
+    stop_ack: &AtomicBool,
     state: &Arc<AppState>,
     expected_token: &str,
     language: &str,
@@ -211,6 +252,7 @@ fn handle_http_connection(
 
     match (method, path) {
         ("GET", "/") => {
+            client_connected.store(true, Ordering::Release);
             let html = build_bridge_html(expected_token, language);
             write_http_response(
                 &mut stream,
@@ -220,6 +262,7 @@ fn handle_http_connection(
             );
         }
         ("GET", "/api/poll") => {
+            client_connected.store(true, Ordering::Release);
             let is_active = active.load(Ordering::Acquire);
             let live_lang = sanitize_lang_tag(&state.voice_runtime.get_status().language);
             let json = format!(
@@ -233,6 +276,9 @@ fn handle_http_connection(
                 "application/json; charset=utf-8",
                 json.as_bytes(),
             );
+            if !is_active {
+                stop_ack.store(true, Ordering::Release);
+            }
         }
         ("POST", "/api/event") => {
             let len = content_length.min(MAX_POST_BODY_BYTES);
@@ -279,6 +325,12 @@ fn handle_http_connection(
 
 fn dispatch_browser_speech_event(state: &Arc<AppState>, ev: BridgeEventPayload) {
     match ev.kind.as_str() {
+        "listening" => {
+            state.voice_runtime.on_web_speech_listening();
+        }
+        "permission-needed" => {
+            state.voice_runtime.on_web_speech_permission_needed();
+        }
         "interim" => {
             let _ = submit_voice_transcript(state, ev.text, false);
         }
@@ -339,17 +391,17 @@ fn build_bridge_html(token: &str, language: &str) -> String {
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 16px;
+      padding: 10px;
       box-sizing: border-box;
     }}
     .card {{
       width: 100%;
-      max-width: 400px;
+      max-width: 300px;
       background: rgba(255,255,255,0.06);
       border: 1px solid rgba(255,255,255,0.16);
-      border-radius: 16px;
-      padding: 18px;
-      box-shadow: 0 18px 40px rgba(0,0,0,0.45);
+      border-radius: 14px;
+      padding: 12px;
+      box-shadow: 0 14px 32px rgba(0,0,0,0.45);
     }}
     .row {{ display:flex; align-items:center; justify-content:space-between; gap:10px; }}
     .title {{ font-size: 16px; font-weight: 700; }}
@@ -440,7 +492,7 @@ fn build_bridge_html(token: &str, language: &str) -> String {
 
       rec.onstart = () => {{
         statusEl.textContent = "Listening (" + LANG + ")";
-        postEvent("state", "listening");
+        postEvent("listening", LANG);
       }};
 
       rec.onresult = (event) => {{
@@ -469,6 +521,7 @@ fn build_bridge_html(token: &str, language: &str) -> String {
         statusEl.textContent = "Error: " + err;
         if (err === "not-allowed" || err === "service-not-allowed") {{
           previewEl.textContent = "Click 'Start / Restart Microphone' and allow microphone permission for 127.0.0.1.";
+          postEvent("permission-needed", err);
         }} else if (err === "network") {{
           postEvent("error", "Browser Web Speech API reported a network/service error.");
         }}
@@ -492,18 +545,26 @@ fn build_bridge_html(token: &str, language: &str) -> String {
       }}
     }}
 
+    try {{ window.resizeTo(320, 200); }} catch (_) {{}}
     micBtn.addEventListener("click", () => startRecognition());
 
+    function closeBridgeTab() {{
+      active = false;
+      clearInterval(pollTimer);
+      statusEl.textContent = "Stopped";
+      if (rec) {{ try {{ rec.stop(); }} catch (_) {{}} }}
+      try {{ window.open("", "_self"); }} catch (_) {{}}
+      try {{ window.close(); }} catch (_) {{}}
+    }}
+
+    let pollFailures = 0;
     const pollTimer = setInterval(async () => {{
       try {{
         const r = await fetch("/api/poll?token=" + encodeURIComponent(TOKEN));
         const data = await r.json();
+        pollFailures = 0;
         if (!data.active) {{
-          active = false;
-          clearInterval(pollTimer);
-          statusEl.textContent = "Stopped";
-          if (rec) {{ try {{ rec.stop(); }} catch (_) {{}} }}
-          window.close();
+          closeBridgeTab();
           return;
         }}
         if (data.language && data.language !== LANG) {{
@@ -511,8 +572,13 @@ fn build_bridge_html(token: &str, language: &str) -> String {
           if (langBannerEl) langBannerEl.textContent = LANG;
           startRecognition();
         }}
-      }} catch (_) {{}}
-    }}, 500);
+      }} catch (_) {{
+        pollFailures += 1;
+        if (pollFailures >= 2) {{
+          closeBridgeTab();
+        }}
+      }}
+    }}, 250);
 
     startRecognition();
   </script>
@@ -594,7 +660,23 @@ mod tests {
             "আমি বাংলা\u{09df} গান গাই।"
         );
 
-        bridge.stop();
+        // 4. Stopping the bridge delivers `active:false` to `/api/poll` cleanly before closing
+        let stopper = std::thread::spawn(move || {
+            bridge.stop();
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let mut poll_sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        poll_sock
+            .write_all(
+                format!("GET /api/poll?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut poll_resp = String::new();
+        let _ = poll_sock.read_to_string(&mut poll_resp);
+        assert!(poll_resp.contains(r#""active":false"#));
+        stopper.join().unwrap();
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -128,13 +128,30 @@ pub fn resample_mono_16khz(samples: &[f32], src_rate: u32, channels: u16) -> Vec
     let last_idx = mono.len() - 1;
     let mut resampled = Vec::with_capacity(out_len);
 
-    for i in 0..out_len {
-        let src_pos = (i as f64) * ratio;
-        let idx0 = (src_pos.floor() as usize).min(last_idx);
-        let idx1 = (idx0 + 1).min(last_idx);
-        let frac = (src_pos - (idx0 as f64)) as f32;
-        let sample = mono[idx0] + (mono[idx1] - mono[idx0]) * frac;
-        resampled.push(sample.clamp(-1.0, 1.0));
+    if ratio > 1.25 {
+        // Box-window low-pass decimation prevents high-frequency consonant aliasing when
+        // downsampling 44.1 kHz / 48 kHz Windows microphone streams to 16 kHz Whisper input.
+        let half_win = ratio * 0.5;
+        for i in 0..out_len {
+            let center = (i as f64) * ratio;
+            let start = ((center - half_win).floor().max(0.0) as usize).min(last_idx);
+            let end = ((center + half_win).ceil().min(last_idx as f64) as usize).max(start);
+            let mut sum = 0.0f32;
+            let count = (end - start + 1) as f32;
+            for &sample in &mono[start..=end] {
+                sum += sample;
+            }
+            resampled.push((sum / count).clamp(-1.0, 1.0));
+        }
+    } else {
+        for i in 0..out_len {
+            let src_pos = (i as f64) * ratio;
+            let idx0 = (src_pos.floor() as usize).min(last_idx);
+            let idx1 = (idx0 + 1).min(last_idx);
+            let frac = (src_pos - (idx0 as f64)) as f32;
+            let sample = mono[idx0] + (mono[idx1] - mono[idx0]) * frac;
+            resampled.push(sample.clamp(-1.0, 1.0));
+        }
     }
 
     resampled

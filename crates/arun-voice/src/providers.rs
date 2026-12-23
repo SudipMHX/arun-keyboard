@@ -39,6 +39,28 @@ impl Drop for TempWavFile {
     }
 }
 
+/// RAII guard for `--output-txt --output-file <prefix>` files written by `whisper-cli`.
+struct TempOutputTxt {
+    prefix: PathBuf,
+    txt_path: PathBuf,
+}
+
+impl TempOutputTxt {
+    fn new() -> Self {
+        let seq = TEMP_WAV_SEQ.fetch_add(1, Ordering::Relaxed);
+        let prefix =
+            std::env::temp_dir().join(format!("arun_whisper_out_{}_{seq}", std::process::id()));
+        let txt_path = PathBuf::from(format!("{}.txt", prefix.display()));
+        Self { prefix, txt_path }
+    }
+}
+
+impl Drop for TempOutputTxt {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.txt_path);
+    }
+}
+
 fn default_models_base_dir() -> PathBuf {
     #[cfg(windows)]
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
@@ -227,7 +249,7 @@ impl LocalWhisperProvider {
         find_binary_in_dir(&self.models_dir, &candidates)
     }
 
-    /// Searches `models_dir` for the selected (or first installed) `ggml-*.bin` model file.
+    /// Searches `models_dir` for the selected (or highest-accuracy installed) `ggml-*.bin` model.
     pub fn find_model(&self) -> Option<PathBuf> {
         if let Some(preferred) = self.selected_model() {
             let preferred_path = self.models_dir.join(&preferred);
@@ -248,7 +270,13 @@ impl LocalWhisperProvider {
                     })
             })
             .collect();
-        matches.sort();
+        matches.sort_by(|a, b| {
+            let na = a.file_name().and_then(OsStr::to_str).unwrap_or("");
+            let nb = b.file_name().and_then(OsStr::to_str).unwrap_or("");
+            whisper_model_priority(na)
+                .cmp(&whisper_model_priority(nb))
+                .then_with(|| na.cmp(nb))
+        });
         matches.into_iter().next()
     }
 }
@@ -318,9 +346,19 @@ impl SttProvider for LocalWhisperProvider {
             ))
         })?;
 
-        let wav_bytes = encode_wav_pcm16_16khz(pcm_16khz);
+        let prepared_pcm = prepare_whisper_pcm(pcm_16khz);
+        if prepared_pcm.is_empty() {
+            return Ok(String::new());
+        }
+
+        let wav_bytes = encode_wav_pcm16_16khz(&prepared_pcm);
         let temp_wav = TempWavFile::create(&wav_bytes)?;
+        let temp_out = TempOutputTxt::new();
         let lang = normalize_lang_subtag(language);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 4))
+            .unwrap_or(2)
+            .to_string();
 
         let mut cmd = Command::new(&bin);
         configure_hidden_command(&mut cmd);
@@ -330,7 +368,16 @@ impl SttProvider for LocalWhisperProvider {
             .arg(temp_wav.path())
             .arg("-l")
             .arg(lang)
-            .arg("-nt");
+            .arg("-t")
+            .arg(&threads)
+            .arg("-sns")
+            .arg("-nth")
+            .arg("0.45")
+            .arg("-nt")
+            .arg("-np")
+            .arg("-otxt")
+            .arg("-of")
+            .arg(&temp_out.prefix);
 
         let output = cmd.output().map_err(|e| {
             VoiceError::Transcription(format!("failed to execute whisper-cli: {e}"))
@@ -343,6 +390,15 @@ impl SttProvider for LocalWhisperProvider {
             } else {
                 format!("whisper-cli failed: {stderr}")
             }));
+        }
+
+        // Read UTF-8 text emitted by `-otxt` first (immune to Windows console codepage mangling),
+        // falling back to stdout if the `.txt` file wasn't created.
+        if let Ok(txt) = std::fs::read_to_string(&temp_out.txt_path) {
+            let cleaned = clean_cli_transcript(&txt);
+            if !cleaned.is_empty() {
+                return Ok(cleaned);
+            }
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -937,15 +993,97 @@ fn inspect_sherpa_bundle_dir(dir: &Path) -> Option<SherpaModelLayout> {
     })
 }
 
+fn whisper_model_priority(filename: &str) -> u8 {
+    let lower = filename.to_ascii_lowercase();
+    if lower.contains("large-v3-turbo") {
+        0
+    } else if lower.contains("large") {
+        1
+    } else if lower.contains("medium") {
+        2
+    } else if lower.contains("small") {
+        3
+    } else if lower.contains("base") {
+        4
+    } else if lower.contains("tiny") {
+        5
+    } else {
+        6
+    }
+}
+
+/// Removes DC offset, normalizes quiet microphone recordings, and pads 250 ms of silence
+/// around 16 kHz mono PCM so `whisper.cpp` does not clip initial or final syllables.
+fn prepare_whisper_pcm(pcm_16khz: &[f32]) -> Vec<f32> {
+    if pcm_16khz.is_empty() {
+        return Vec::new();
+    }
+
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for &s in pcm_16khz {
+        if s.is_finite() {
+            sum += f64::from(s.clamp(-1.0, 1.0));
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Vec::new();
+    }
+    let mean = (sum / (count as f64)) as f32;
+
+    let mut ac_peak = 0.0f32;
+    for &s in pcm_16khz {
+        if s.is_finite() {
+            let centered = (s.clamp(-1.0, 1.0) - mean).abs();
+            if centered > ac_peak {
+                ac_peak = centered;
+            }
+        }
+    }
+
+    let (dc_offset, gain) = if ac_peak >= 0.005 {
+        let boost = if ac_peak < 0.55 {
+            (0.70 / ac_peak).min(10.0)
+        } else {
+            1.0
+        };
+        (mean, boost)
+    } else {
+        (0.0, 1.0)
+    };
+
+    const PAD_SAMPLES: usize = 4_000; // 250 ms at 16 kHz
+    let mut out = Vec::with_capacity(pcm_16khz.len() + PAD_SAMPLES * 2);
+    out.resize(PAD_SAMPLES, 0.0);
+    for &s in pcm_16khz {
+        let sample = if s.is_finite() {
+            (s.clamp(-1.0, 1.0) - dc_offset) * gain
+        } else {
+            0.0
+        };
+        out.push(sample.clamp(-1.0, 1.0));
+    }
+    out.resize(out.len() + PAD_SAMPLES, 0.0);
+    out
+}
+
 fn clean_cli_transcript(stdout: &str) -> String {
     stdout
         .lines()
         .map(str::trim)
         .filter(|line| {
+            let lower = line.to_ascii_lowercase();
             !line.is_empty()
-                && !line.eq_ignore_ascii_case("[BLANK_AUDIO]")
-                && !line.eq_ignore_ascii_case("[INAUDIBLE]")
-                && !line.eq_ignore_ascii_case("(silence)")
+                && lower != "[blank_audio]"
+                && lower != "[inaudible]"
+                && lower != "(silence)"
+                && lower != "[silence]"
+                && lower != "(music)"
+                && lower != "[music]"
+                && lower != "(applause)"
+                && lower != "[applause]"
+                && lower != "(no audio)"
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -985,17 +1123,17 @@ mod tests {
         std::fs::write(dir.join("ggml-small.bin"), b"small").unwrap();
 
         let provider = LocalWhisperProvider::new(dir.clone());
-        // Default sorted pick -> ggml-base.bin
-        assert_eq!(
-            provider.find_model().unwrap().file_name().unwrap(),
-            "ggml-base.bin"
-        );
-
-        // Selecting ggml-small.bin switches target model
-        provider.set_selected_model(Some("ggml-small.bin"));
+        // Automatic priority prefers higher-accuracy small over base when unselected
         assert_eq!(
             provider.find_model().unwrap().file_name().unwrap(),
             "ggml-small.bin"
+        );
+
+        // Selecting ggml-base.bin explicitly switches target model back to base
+        provider.set_selected_model(Some("ggml-base.bin"));
+        assert_eq!(
+            provider.find_model().unwrap().file_name().unwrap(),
+            "ggml-base.bin"
         );
 
         // Path traversal is rejected and falls back cleanly
@@ -1006,6 +1144,21 @@ mod tests {
             clean_cli_transcript("[BLANK_AUDIO]\nআমি বাংলায় লিখি\n(silence)"),
             "আমি বাংলায় লিখি"
         );
+
+        // prepare_whisper_pcm removes DC offset, boosts quiet speech, and pads 250ms silence
+        assert!(prepare_whisper_pcm(&[]).is_empty());
+        let flat = prepare_whisper_pcm(&[0.25; 1600]);
+        assert_eq!(flat.len(), 1600 + 8_000);
+        assert_eq!(flat[4000], 0.25);
+        let mut quiet_wave = vec![0.10f32; 3200]; // constant DC + quiet speech oscillation
+        for (i, sample) in quiet_wave.iter_mut().enumerate() {
+            *sample += if i % 2 == 0 { 0.04 } else { -0.04 };
+        }
+        let prepared = prepare_whisper_pcm(&quiet_wave);
+        assert_eq!(prepared.len(), 3200 + 8_000);
+        assert_eq!(prepared[0], 0.0);
+        assert_eq!(prepared[prepared.len() - 1], 0.0);
+        assert!(prepared[4000].abs() > 0.35);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -34,13 +34,13 @@ pub struct WhisperModelSpec {
 }
 
 /// Curated official `ggerganov/whisper.cpp` GGML models (multi-lingual with Bangla + English).
-pub const WHISPER_MODEL_CATALOG: [WhisperModelSpec; 4] = [
+pub const WHISPER_MODEL_CATALOG: [WhisperModelSpec; 6] = [
     WhisperModelSpec {
         id: "tiny",
         filename: "ggml-tiny.bin",
         display_name: "Tiny (~75 MB)",
         approx_size_mb: 75,
-        summary: "Fastest startup & lowest RAM for 2–4 GB PCs (basic Bangla, crisp English).",
+        summary: "Fastest startup on 2–4 GB PCs (English only — not accurate for Bangla).",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
         recommended: false,
     },
@@ -49,8 +49,17 @@ pub const WHISPER_MODEL_CATALOG: [WhisperModelSpec; 4] = [
         filename: "ggml-base.bin",
         display_name: "Base (~142 MB)",
         approx_size_mb: 142,
-        summary: "Recommended balance of Bangla + English accuracy and speed.",
+        summary: "Fast English offline dictation (weak Bangla accuracy — use Small Q5 for Bangla).",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        recommended: false,
+    },
+    WhisperModelSpec {
+        id: "small-q5_1",
+        filename: "ggml-small-q5_1.bin",
+        display_name: "Small Q5 (~181 MB)",
+        approx_size_mb: 181,
+        summary: "Recommended: compact 181 MB Whisper Small — handles Bangla & English much better than Base.",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
         recommended: true,
     },
     WhisperModelSpec {
@@ -58,8 +67,17 @@ pub const WHISPER_MODEL_CATALOG: [WhisperModelSpec; 4] = [
         filename: "ggml-small.bin",
         display_name: "Small (~466 MB)",
         approx_size_mb: 466,
-        summary: "High Bangla accuracy for longer offline dictation.",
+        summary: "Full-precision Whisper Small for reliable offline Bangla + English dictation.",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+        recommended: false,
+    },
+    WhisperModelSpec {
+        id: "large-v3-turbo-q5_0",
+        filename: "ggml-large-v3-turbo-q5_0.bin",
+        display_name: "Large-v3 Turbo Q5 (~547 MB)",
+        approx_size_mb: 547,
+        summary: "Best Bangla + English accuracy with fast Turbo decoder (needs ~2 GB free RAM).",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
         recommended: false,
     },
     WhisperModelSpec {
@@ -67,7 +85,7 @@ pub const WHISPER_MODEL_CATALOG: [WhisperModelSpec; 4] = [
         filename: "ggml-medium.bin",
         display_name: "Medium (~1.5 GB)",
         approx_size_mb: 1500,
-        summary: "Studio Bangla recognition (requires >= 8 GB RAM).",
+        summary: "Studio multilingual recognition (requires >= 8 GB RAM).",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
         recommended: false,
     },

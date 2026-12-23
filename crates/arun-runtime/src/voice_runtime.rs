@@ -9,11 +9,11 @@ use arun_core::{ArunConfig, TextEditDelta, TypingLanguage, VoiceEvent, VoiceStat
 use arun_voice::{
     apply_spoken_punctuation, delete_whisper_model, detect_installed_browsers,
     download_and_install_whisper_runtime, download_whisper_model, find_catalog_model,
-    inspect_whisper_inventory, is_loopback_http_url, launch_browser_for_web_speech,
+    inspect_whisper_inventory, is_loopback_http_url, launch_browser_for_web_speech_managed,
     list_audio_input_devices, resolve_browser_choice, validate_cloud_endpoint, AudioDeviceInfo,
-    CloudWhisperProvider, DetectedBrowser, LocalWhisperProvider, SherpaOnnxProvider, SttProvider,
-    VoiceCaptureSession, VoiceController, WebSpeechBridgeProvider, WhisperDownloadProgress,
-    WhisperInventory,
+    CloudWhisperProvider, DetectedBrowser, LaunchedWebSpeechBrowser, LocalWhisperProvider,
+    SherpaOnnxProvider, SttProvider, VoiceCaptureSession, VoiceController, WebSpeechBridgeProvider,
+    WhisperDownloadProgress, WhisperInventory,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +142,8 @@ pub struct VoiceRuntime {
     active_session: Mutex<Option<VoiceCaptureSession>>,
     relay_join: Mutex<Option<JoinHandle<()>>>,
     web_speech_server: Mutex<Option<WebSpeechBridgeHandle>>,
+    web_speech_browser: Mutex<Option<LaunchedWebSpeechBrowser>>,
+    web_speech_prev_fg_hwnd: AtomicIsize,
     voice_hwnd: AtomicIsize,
     /// Defaults to `true` for unit tests / WebView2 hosts; GPUI sets `false` when no embedded
     /// WebView2 host is present and enables `browser_bridge_enabled` instead.
@@ -198,6 +200,8 @@ impl VoiceRuntime {
             active_session: Mutex::new(None),
             relay_join: Mutex::new(None),
             web_speech_server: Mutex::new(None),
+            web_speech_browser: Mutex::new(None),
+            web_speech_prev_fg_hwnd: AtomicIsize::new(0),
             voice_hwnd: AtomicIsize::new(0),
             webview_available: AtomicBool::new(true),
             browser_bridge_enabled: AtomicBool::new(false),
@@ -312,7 +316,44 @@ impl VoiceRuntime {
             .clone()
     }
 
+    /// Hides the isolated Web Speech mini-browser silently once microphone capture is active
+    /// and restores focus back to the user's target typing window.
+    pub fn on_web_speech_listening(&self) {
+        if let Some(browser) = self
+            .web_speech_browser
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            browser.hide_window();
+        }
+        #[cfg(windows)]
+        {
+            let prev = self.web_speech_prev_fg_hwnd.swap(0, Ordering::AcqRel);
+            if prev != 0 {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+                // SAFETY: `prev` was captured from `foreground_window_hwnd()` immediately before
+                // launching the Web Speech bridge browser; `SetForegroundWindow` tolerates stale HWNDs.
+                let _ = unsafe { SetForegroundWindow(HWND(prev as *mut core::ffi::c_void)) };
+            }
+        }
+    }
+
+    /// Ensures the compact Web Speech mini-browser window is visible if mic permission is required.
+    pub fn on_web_speech_permission_needed(&self) {
+        if let Some(browser) = self
+            .web_speech_browser
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            browser.show_window();
+        }
+    }
+
     fn stop_active_capture(&self, flush: bool) {
+        self.web_speech_prev_fg_hwnd.store(0, Ordering::Release);
         let server = self
             .web_speech_server
             .lock()
@@ -320,6 +361,14 @@ impl VoiceRuntime {
             .take();
         if let Some(mut srv) = server {
             srv.stop();
+        }
+        let browser = self
+            .web_speech_browser
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(mut browser) = browser {
+            browser.close_gracefully();
         }
         let session = self
             .active_session
@@ -720,9 +769,22 @@ pub fn start_voice_typing(state: &Arc<AppState>) -> Result<VoicePillState, Strin
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *relay = Some(join);
     } else if config.voice.provider == "web-speech" && !webview_ok && bridge_ok {
+        #[cfg(windows)]
+        {
+            let prev_fg = arun_hook::caret::foreground_window_hwnd();
+            state
+                .voice_runtime
+                .web_speech_prev_fg_hwnd
+                .store(prev_fg, Ordering::Release);
+        }
+
         let bridge = match WebSpeechBridgeHandle::start(Arc::clone(state), &config.voice.language) {
             Ok(b) => b,
             Err(err) => {
+                state
+                    .voice_runtime
+                    .web_speech_prev_fg_hwnd
+                    .store(0, Ordering::Release);
                 let mut voice = state
                     .voice
                     .lock()
@@ -738,16 +800,23 @@ pub fn start_voice_typing(state: &Arc<AppState>) -> Result<VoicePillState, Strin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bridge);
 
-        if let Err(err) =
-            launch_browser_for_web_speech(&config.voice.web_speech_browser, &bridge_url)
-        {
-            state.voice_runtime.stop_active_capture(false);
-            let mut voice = state
-                .voice
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            voice.reset();
-            return Err(record_voice_error_state(state, err.to_string()));
+        match launch_browser_for_web_speech_managed(&config.voice.web_speech_browser, &bridge_url) {
+            Ok((_browser_name, launched)) => {
+                *state
+                    .voice_runtime
+                    .web_speech_browser
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(launched);
+            }
+            Err(err) => {
+                state.voice_runtime.stop_active_capture(false);
+                let mut voice = state
+                    .voice
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                voice.reset();
+                return Err(record_voice_error_state(state, err.to_string()));
+            }
         }
     }
 

@@ -974,7 +974,7 @@ impl VoiceScreen {
                     .gap_2()
                     .child(div().flex_1().min_w(px(220.0)).child(section_header(
                         "Browser Web Speech API — Select Browser",
-                        "Launches a compact private 127.0.0.1 bridge window in your chosen browser when dictating",
+                        "Opens a compact bridge window that hides once listening starts and auto-closes when Voice Typing stops",
                         None,
                         appearance,
                     )))
@@ -1106,7 +1106,10 @@ impl VoiceScreen {
                 .gap_2()
                 .child(div().flex_1().min_w(px(220.0)).child(section_header(
                     "Local Whisper — Download Model & Runtime",
-                    SharedString::from(format!("Models folder: {}", inv.models_dir)),
+                    SharedString::from(format!(
+                        "Models folder: {} · For Bangla + English, download Small Q5 (~181 MB) or Large-v3 Turbo Q5 (~547 MB) rather than Tiny/Base.",
+                        inv.models_dir
+                    )),
                     None,
                     appearance,
                 )))

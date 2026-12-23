@@ -1,7 +1,8 @@
 //! External browser discovery and selection for the Web Speech API bridge.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,11 +77,81 @@ pub fn resolve_browser_choice<'a>(
     browsers.iter().find(|b| b.id == "default")
 }
 
+/// Handle for an isolated Chromium (`--app`) Web Speech bridge window, allowing ARUN to
+/// hide it silently once listening starts and close it automatically when voice stops.
+#[derive(Debug, Default)]
+pub struct LaunchedWebSpeechBrowser {
+    child: Option<Child>,
+}
+
+impl LaunchedWebSpeechBrowser {
+    /// Returns the OS process ID of the isolated bridge browser window, if tracked.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    /// Hides the browser bridge window once `SpeechRecognition` is actively listening.
+    pub fn hide_window(&self) {
+        #[cfg(windows)]
+        if let Some(pid) = self.pid() {
+            set_process_windows_visibility(pid, false);
+        }
+    }
+
+    /// Shows the compact browser bridge window (for example when mic permission is needed).
+    pub fn show_window(&self) {
+        #[cfg(windows)]
+        if let Some(pid) = self.pid() {
+            set_process_windows_visibility(pid, true);
+        }
+    }
+
+    /// Requests clean window closure and ensures the spawned bridge browser exits.
+    pub fn close_gracefully(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+
+        #[cfg(windows)]
+        close_process_windows(child.id());
+
+        let deadline = Instant::now() + Duration::from_millis(350);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl Drop for LaunchedWebSpeechBrowser {
+    fn drop(&mut self) {
+        self.close_gracefully();
+    }
+}
+
 /// Launches the selected browser pointed at `bridge_url` (validated loopback `http://127.0.0.1:<port>/...`).
 pub fn launch_browser_for_web_speech(
     selection: &str,
     bridge_url: &str,
 ) -> Result<String, VoiceError> {
+    let (name, _handle) = launch_browser_for_web_speech_managed(selection, bridge_url)?;
+    Ok(name)
+}
+
+/// Launches the selected browser in a compact/manageable window and returns `(browser_name, handle)`.
+pub fn launch_browser_for_web_speech_managed(
+    selection: &str,
+    bridge_url: &str,
+) -> Result<(String, LaunchedWebSpeechBrowser), VoiceError> {
     if !bridge_url.starts_with("http://127.0.0.1:") {
         return Err(VoiceError::InvalidConfig(
             "Web Speech bridge URL must target 127.0.0.1 loopback".into(),
@@ -103,16 +174,25 @@ pub fn launch_browser_for_web_speech(
             )));
         }
 
+        let profile_dir = web_speech_profile_dir(&chosen.id);
+        let _ = std::fs::create_dir_all(&profile_dir);
+
         let mut cmd = Command::new(path);
-        cmd.arg(format!("--app={bridge_url}"))
-            .arg("--window-size=440,360")
+        cmd.arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg(format!("--app={bridge_url}"))
+            .arg("--new-window")
+            .arg("--window-size=320,200")
+            .arg("--window-position=24,24")
             .arg("--no-first-run")
-            .arg("--use-fake-ui-for-media-stream=0");
+            .arg("--no-default-browser-check");
         // Ignore stderr/stdout so spawning browser never blocks parent process.
-        cmd.spawn().map_err(|e| {
+        let child = cmd.spawn().map_err(|e| {
             VoiceError::Transcription(format!("failed to launch {}: {e}", chosen.name))
         })?;
-        return Ok(chosen.name.clone());
+        return Ok((
+            chosen.name.clone(),
+            LaunchedWebSpeechBrowser { child: Some(child) },
+        ));
     }
 
     #[cfg(windows)]
@@ -125,7 +205,10 @@ pub fn launch_browser_for_web_speech(
                     "failed to open System Default Browser for Web Speech API: {e}"
                 ))
             })?;
-        Ok(chosen.name.clone())
+        Ok((
+            chosen.name.clone(),
+            LaunchedWebSpeechBrowser { child: None },
+        ))
     }
     #[cfg(not(windows))]
     {
@@ -134,6 +217,85 @@ pub fn launch_browser_for_web_speech(
             "System Default Browser Web Speech launch is only configured on Windows".into(),
         ))
     }
+}
+
+fn web_speech_profile_dir(browser_id: &str) -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local_app_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed)
+                .join("arun")
+                .join("web-speech-profile")
+                .join(browser_id);
+        }
+    }
+    std::env::temp_dir()
+        .join("arun-web-speech-profile")
+        .join(browser_id)
+}
+
+#[cfg(windows)]
+fn set_process_windows_visibility(target_pid: u32, visible: bool) {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+    };
+
+    struct Ctx {
+        pid: u32,
+        visible: bool,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to a valid `Ctx` on the stack for the duration of `EnumWindows`.
+        let ctx = unsafe { &*(lparam.0 as *const Ctx) };
+        let mut window_pid = 0u32;
+        // SAFETY: `hwnd` is supplied by `EnumWindows` and `window_pid` is writable.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
+            if window_pid == ctx.pid {
+                let cmd = if ctx.visible {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                };
+                let _ = ShowWindow(hwnd, cmd);
+            }
+        }
+        BOOL(1)
+    }
+
+    let ctx = Ctx {
+        pid: target_pid,
+        visible,
+    };
+    // SAFETY: `enum_cb` only reads `ctx` synchronously before `EnumWindows` returns.
+    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&ctx as *const Ctx) as isize)) };
+}
+
+#[cfg(windows)]
+fn close_process_windows(target_pid: u32) {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    };
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let target_pid = lparam.0 as u32;
+        let mut window_pid = 0u32;
+        // SAFETY: `hwnd` is valid during `EnumWindows` callback and `window_pid` is writable.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
+            if window_pid == target_pid {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+
+    // SAFETY: `lparam` encodes the target PID integer value.
+    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(target_pid as isize)) };
 }
 
 fn find_browser_executable(exe_name: &str) -> Option<PathBuf> {

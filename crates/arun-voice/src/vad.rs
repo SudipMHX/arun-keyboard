@@ -30,12 +30,12 @@ impl Default for VadConfig {
     fn default() -> Self {
         Self {
             sample_rate: TARGET_SAMPLE_RATE_HZ,
-            silence_timeout_ms: 1_800,
+            silence_timeout_ms: 1_400,
             max_utterance_ms: 30_000,
-            min_speech_rms: 0.015,
-            speech_multiplier: 2.5,
+            min_speech_rms: 0.010,
+            speech_multiplier: 2.2,
             noise_alpha: 0.05,
-            pre_roll_ms: 160,
+            pre_roll_ms: 280,
         }
     }
 }

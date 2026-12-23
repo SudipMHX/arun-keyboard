@@ -26,8 +26,9 @@ pub use providers::{
 };
 pub use vad::{frame_rms, VadConfig, VadStepResult, VoiceActivityDetector};
 pub use web_speech_browser::{
-    detect_installed_browsers, launch_browser_for_web_speech, resolve_browser_choice,
-    DetectedBrowser,
+    detect_installed_browsers, launch_browser_for_web_speech,
+    launch_browser_for_web_speech_managed, resolve_browser_choice, DetectedBrowser,
+    LaunchedWebSpeechBrowser,
 };
 pub use whisper_models::{
     delete_whisper_model, download_and_install_whisper_runtime, download_whisper_model,
