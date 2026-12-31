@@ -11,9 +11,12 @@ use gpui::{App, AppContext, QuitMode};
 use gpui_platform::application;
 
 use arun_gpui::app_bridge::{
-    spawn_tray_forwarder, start_bridge_loop, ArunStore, BridgeMessage, GpuiRuntimeSink,
+    spawn_tray_forwarder, spawn_wallpaper_refresh, start_bridge_loop, ArunStore, BridgeMessage,
+    GpuiRuntimeSink,
 };
-use arun_gpui::platform::{system_prefers_dark_mode, SingleInstanceGuard, SingleInstanceOutcome};
+use arun_gpui::platform::{
+    read_system_look, spawn_system_look_watcher, SingleInstanceGuard, SingleInstanceOutcome,
+};
 use arun_gpui::tray::ArunTray;
 use arun_gpui::ui::components::register_text_input_keybindings;
 use arun_gpui::ui::windows::open_all_windows;
@@ -94,11 +97,32 @@ fn main() {
         };
 
         let handles = Arc::new(WindowHandles::default());
-        let system_dark = system_prefers_dark_mode();
-        let store = cx.new(|_| ArunStore::new(Arc::clone(&app_state), handles, system_dark));
+        let initial_look = read_system_look();
+        let store = cx.new(|cx| {
+            let mut store = ArunStore::new(Arc::clone(&app_state), handles, initial_look.dark);
+            store.apply_system_look(initial_look, cx);
+            store
+        });
 
-        spawn_tray_forwarder(tray_rx, bridge_tx, cx);
-        start_bridge_loop(bridge_rx, store.clone(), tray, cx);
+        let (watch_tx, watch_rx) = async_channel::unbounded();
+        spawn_system_look_watcher(watch_tx);
+        let bridge_watch_tx = bridge_tx.clone();
+        cx.spawn(async move |_cx: &mut gpui::AsyncApp| {
+            while let Ok(evt) = watch_rx.recv().await {
+                if bridge_watch_tx
+                    .send(BridgeMessage::SystemWatch(evt))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        spawn_wallpaper_refresh(bridge_tx.clone());
+
+        spawn_tray_forwarder(tray_rx, bridge_tx.clone(), cx);
+        start_bridge_loop(bridge_rx, bridge_tx, store.clone(), tray, cx);
         open_all_windows(store, flags, cx);
     });
 }

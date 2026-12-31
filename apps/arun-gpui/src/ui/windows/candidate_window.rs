@@ -8,9 +8,10 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, BadgeTone, GlassElevation,
+    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, tabular_numerals,
+    ui_font_family, BadgeTone, GlassElevation,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::themes::{resolve_window_appearance_with_look, ResolvedAppearance};
 
 const MAX_VISIBLE_CANDIDATES: usize = 8;
 const MAX_VISIBLE_PREDICTIONS: usize = 5;
@@ -222,6 +223,7 @@ impl CandidateWindowView {
                         .border_color(index_border)
                         .bg(index_bg)
                         .font_family(appearance.font_mono)
+                        .font_features(tabular_numerals())
                         .text_size(px(10.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(index_fg)
@@ -295,10 +297,11 @@ impl Render for CandidateWindowView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (appearance, popup) = {
             let s = self.store.read(cx);
-            let appearance = resolve_window_appearance(
+            let appearance = resolve_window_appearance_with_look(
                 &s.config.appearance,
                 WindowKind::Candidate,
-                s.system_is_dark,
+                &s.system_look,
+                s.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
             );
             (appearance, s.candidate_state.clone())
         };
@@ -350,16 +353,21 @@ impl Render for CandidateWindowView {
             .flex_col()
             .w_full()
             .overflow_hidden()
-            .rounded(px(appearance.radius_md_px()))
+            .rounded(px(appearance.radius_capsule_px()))
             .border(px(border_w))
-            .border_color(if !appearance.no_transparency_mode {
-                appearance.glass_border
+            .border_color(
+                appearance
+                    .smooth
+                    .edge
+                    .unwrap_or_else(|| appearance.smooth.rim_top.alpha(0.36)),
+            )
+            .bg(if appearance.smooth.edge.is_some() {
+                p.popup
             } else {
-                p.border
+                appearance.smooth.solid.alpha(0.94)
             })
-            .bg(p.popup)
-            .text_color(p.text_primary)
-            .font_family(appearance.font_ui)
+            .text_color(appearance.smooth.text)
+            .font_family(ui_font_family(&appearance))
             .child(self.render_header(
                 is_prediction,
                 active_spelling,

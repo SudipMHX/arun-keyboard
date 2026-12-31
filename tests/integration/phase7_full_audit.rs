@@ -414,6 +414,7 @@ fn large_dictionary_search_spellcheck_and_13_theme_switching() {
                     blur_enabled: Some(false),
                     border_radius: Some(12),
                     shadow_intensity: Some(50),
+                    backdrop_mode: Some("solid".into()),
                 },
             );
         }

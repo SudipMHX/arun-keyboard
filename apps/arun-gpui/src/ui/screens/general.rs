@@ -1,29 +1,19 @@
 //! General & Startup Behavior screen plus Floating Overlays & Tray controls.
 
-use arun_core::WindowKind;
 use gpui::{
-    div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, Role, SharedString,
-    Subscription, Window,
+    div, prelude::*, Context, Entity, Subscription, Window,
 };
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_switch_row, section_header, BadgeTone, ButtonVariant,
+    arun_button, arun_switch_row, section_label, smooth_action_row, smooth_row,
+    smooth_segment_row, ButtonVariant,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
-const UI_MODE_OPTIONS: [(&str, &str, &str); 2] = [
-    (
-        "top-bar",
-        "Floating Top Bar",
-        "Show compact non-activating top bar when ARUN starts",
-    ),
-    (
-        "tray",
-        "System Tray Only",
-        "Start quietly in the Windows notification tray",
-    ),
-];
+const UI_MODE_OPTIONS: [(&str, &str); 2] =
+    [("top-bar", "Floating bar"), ("tray", "Tray only")];
 
 const DOCK_POSITIONS: [(&str, &str); 4] = [
     ("top-left", "Top Left"),
@@ -52,129 +42,45 @@ impl GeneralScreen {
         }
     }
 
-    fn render_startup_card(
+    fn render_basics_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let config = self.store.read(cx).config.clone();
-        let p = &appearance.palette;
 
-        let store_autostart = self.store.clone();
-        let cfg_autostart = config.clone();
-        let start_with_windows_row = arun_switch_row(
-            "general-start-with-windows",
-            "Start Arun with Windows",
-            "Launch Arun automatically when you sign in to Windows",
-            config.general.start_with_windows,
+        let store_mode = self.store.clone();
+        let cfg_mode = config.clone();
+        let ui_mode_row = smooth_segment_row(
+            "general-ui-mode",
+            "Default interface",
+            "Choose whether ARUN shows the floating bar or starts quietly in the tray",
+            &UI_MODE_OPTIONS,
+            &config.general.default_ui_mode,
             false,
             appearance,
-            move |checked, _, cx| {
-                let mut next = cfg_autostart.clone();
-                next.general.start_with_windows = checked;
-                store_autostart.update(cx, |s, cx| {
+            move |value, _, cx| {
+                let mut next = cfg_mode.clone();
+                next.general.default_ui_mode = value.to_string();
+                let label = if value == "top-bar" {
+                    "Floating bar"
+                } else {
+                    "Tray only"
+                };
+                store_mode.update(cx, |s, cx| {
                     if s.update_config(next, cx).is_ok() {
-                        s.set_feedback(
-                            true,
-                            if checked {
-                                "Enabled launch with Windows."
-                            } else {
-                                "Disabled launch with Windows."
-                            },
-                            cx,
-                        );
+                        s.set_feedback(true, format!("Default UI mode set to {label}."), cx);
                     }
                 });
             },
         );
 
-        let mut mode_cards = div().grid().grid_cols(2).gap_2p5();
-        for (value, label, description) in UI_MODE_OPTIONS {
-            let selected = config.general.default_ui_mode == value;
-            let store_mode = self.store.clone();
-            let cfg_mode = config.clone();
-            let hover_bg = p.hover;
-            let focus_ring = p.accent;
-
-            let mut card = div()
-                .id(SharedString::from(format!("general-ui-mode-{value}")))
-                .role(Role::RadioButton)
-                .aria_selected(selected)
-                .aria_label(label)
-                .focusable()
-                .tab_stop(true)
-                .cursor(CursorStyle::PointingHand)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .rounded(px(appearance.radius_sm_px()))
-                .border_1()
-                .border_color(if selected { p.border_strong } else { p.border })
-                .bg(if selected { p.accent_soft } else { p.solid })
-                .p_3()
-                .focus_visible(move |s| s.border_2().border_color(focus_ring))
-                .on_click(move |_, _, cx| {
-                    let mut next = cfg_mode.clone();
-                    next.general.default_ui_mode = value.to_string();
-                    store_mode.update(cx, |s, cx| {
-                        if s.update_config(next, cx).is_ok() {
-                            s.set_feedback(true, format!("Default UI mode set to {label}."), cx);
-                        }
-                    });
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.text_primary)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(p.text_muted)
-                        .child(description),
-                );
-
-            if !selected {
-                card = card.hover(move |s| s.bg(hover_bg));
-            }
-            mode_cards = mode_cards.child(card);
-        }
-
-        let ui_mode_panel = div()
-            .flex()
-            .flex_col()
-            .gap_2p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .p_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
-                            .child("Default UI Mode"),
-                    )
-                    .child(div().text_xs().text_color(p.text_muted).child(
-                        "Choose whether Arun shows the Floating Bar or runs tray-only at startup",
-                    )),
-            )
-            .child(mode_cards);
-
         let store_updates = self.store.clone();
         let cfg_updates = config.clone();
         let updates_row = arun_switch_row(
             "general-check-updates",
-            "Check for Updates Automatically",
-            "Notify when new releases of Arun are published",
+            "Check for updates automatically",
+            "Notify when a new release of ARUN is published",
             config.general.check_updates,
             false,
             appearance,
@@ -197,26 +103,47 @@ impl GeneralScreen {
             },
         );
 
-        arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "General & Startup Behavior",
-                "Configure Windows startup, default launch surface, and update checks",
-                None,
-                appearance,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(start_with_windows_row)
-                    .child(ui_mode_panel)
-                    .child(updates_row),
-            )
+        let store_autostart = self.store.clone();
+        let cfg_autostart = config.clone();
+        let autostart_row = arun_switch_row(
+            "general-start-with-windows",
+            "Start with Windows",
+            "Launch ARUN automatically when you sign in",
+            config.general.start_with_windows,
+            false,
+            appearance,
+            move |checked, _, cx| {
+                let mut next = cfg_autostart.clone();
+                next.general.start_with_windows = checked;
+                store_autostart.update(cx, |s, cx| {
+                    if s.update_config(next, cx).is_ok() {
+                        s.set_feedback(
+                            true,
+                            if checked {
+                                "Enabled launch with Windows."
+                            } else {
+                                "Disabled launch with Windows."
+                            },
+                            cx,
+                        );
+                    }
+                });
+            },
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Basics", appearance))
+            .child(ui_mode_row)
+            .child(updates_row)
+            .child(section_label("Windows", appearance))
+            .child(autostart_row)
     }
 
-    fn render_overlays_card(
+    fn render_overlays_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
@@ -225,93 +152,53 @@ impl GeneralScreen {
             let snap = self.store.read(cx);
             (snap.topbar_visible, snap.osk_visible)
         };
-        let p = &appearance.palette;
 
-        let toggle_topbar_btn = arun_button(
+        let v_topbar = cx.entity();
+        let topbar_switch = arun_switch_row(
             "general-toggle-topbar",
-            if topbar_visible {
-                "Hide Floating Top Bar"
-            } else {
-                "Toggle Floating Top Bar"
-            },
-            if topbar_visible {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            },
+            "Floating top bar",
+            "Quick language switcher and microphone pill overlay",
+            topbar_visible,
             false,
             appearance,
-            cx.listener(|this, _, _, cx| {
-                let next = this.store.update(cx, |s, cx| s.toggle_topbar(cx));
-                this.overlay_notice = Some(if next {
-                    "Floating Top Bar shown.".into()
-                } else {
-                    "Floating Top Bar hidden.".into()
+            move |_, _, cx| {
+                v_topbar.update(cx, |this, cx| {
+                    let next = this.store.update(cx, |s, cx| s.toggle_topbar(cx));
+                    this.overlay_notice = Some(if next {
+                        "Floating Top Bar shown.".into()
+                    } else {
+                        "Floating Top Bar hidden.".into()
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            }),
+            },
         );
 
-        let toggle_osk_btn = arun_button(
+        let v_osk = cx.entity();
+        let osk_switch = arun_switch_row(
             "general-toggle-osk",
-            if osk_visible {
-                "Hide On-Screen Keyboard"
-            } else {
-                "Toggle On-Screen Keyboard"
-            },
-            if osk_visible {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            },
+            "On-screen keyboard",
+            "Interactive Bangla layout viewer without stealing app focus",
+            osk_visible,
             false,
             appearance,
-            cx.listener(|this, _, _, cx| {
-                let next = this.store.update(cx, |s, cx| s.toggle_osk(cx));
-                this.overlay_notice = Some(if next {
-                    "On-Screen Keyboard shown.".into()
-                } else {
-                    "On-Screen Keyboard hidden.".into()
+            move |_, _, cx| {
+                v_osk.update(cx, |this, cx| {
+                    let next = this.store.update(cx, |s, cx| s.toggle_osk(cx));
+                    this.overlay_notice = Some(if next {
+                        "On-Screen Keyboard shown.".into()
+                    } else {
+                        "On-Screen Keyboard hidden.".into()
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            }),
+            },
         );
 
-        let hide_tray_btn = arun_button(
-            "general-hide-to-tray",
-            "Hide to Tray",
-            ButtonVariant::Secondary,
-            false,
-            appearance,
-            cx.listener(|this, _, _, cx| {
-                this.store.read(cx).hide_main_window();
-                this.overlay_notice = Some("Settings Studio minimized to system tray.".into());
-                cx.notify();
-            }),
-        );
-
-        let mut dock_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_3p5()
-            .py_2p5()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_secondary)
-                    .child("Dock Top Bar:"),
-            );
-
+        let mut dock_strip = div().flex().flex_wrap().items_center().gap_1p5();
         for (dock_id, label) in DOCK_POSITIONS {
-            dock_row = dock_row.child(arun_button(
-                SharedString::from(format!("general-dock-{dock_id}")),
+            dock_strip = dock_strip.child(arun_button(
+                gpui::SharedString::from(format!("general-dock-{dock_id}")),
                 label,
                 ButtonVariant::Secondary,
                 false,
@@ -326,49 +213,53 @@ impl GeneralScreen {
             ));
         }
 
-        let badge_opt = self
-            .overlay_notice
-            .as_ref()
-            .map(|msg| (SharedString::from(msg.clone()), BadgeTone::Accent));
+        let dock_row = smooth_row(
+            "Dock top bar",
+            self.overlay_notice
+                .clone()
+                .unwrap_or_else(|| "Snap the floating bar to a screen edge".into()),
+            dock_strip,
+            appearance,
+        );
 
-        arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "Floating Overlays & Tray Controls",
-                "Launch or dock non-activating desktop overlays without disturbing active apps",
-                badge_opt,
-                appearance,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(toggle_topbar_btn)
-                    .child(toggle_osk_btn)
-                    .child(hide_tray_btn),
-            )
+        let hide_tray_row = smooth_action_row(
+            "general-hide-to-tray",
+            "Hide settings window",
+            "Minimize Settings Studio cleanly to the Windows notification tray",
+            "Hide to tray",
+            ButtonVariant::Secondary,
+            false,
+            appearance,
+            cx.listener(|this, _, _, cx| {
+                this.store.read(cx).hide_main_window();
+                this.overlay_notice = Some("Settings Studio minimized to system tray.".into());
+                cx.notify();
+            }),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Floating overlays", appearance))
+            .child(topbar_switch)
+            .child(osk_switch)
             .child(dock_row)
+            .child(hide_tray_row)
     }
 }
 
 impl Render for GeneralScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = {
-            let snap = self.store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
+        let appearance = main_window_appearance(self.store.read(cx));
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2()
             .w_full()
-            .child(self.render_startup_card(&appearance, cx))
-            .child(self.render_overlays_card(&appearance, cx))
+            .child(self.render_basics_section(&appearance, cx))
+            .child(self.render_overlays_section(&appearance, cx))
     }
 }

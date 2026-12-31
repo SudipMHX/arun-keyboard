@@ -114,6 +114,131 @@ pub fn is_valid_theme_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Returns `true` when `value` is `"auto"`, `"windows"`, or a valid `#RRGGBB`/`#RRGGBBAA` color.
+pub fn is_valid_accent_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    matches!(trimmed, "auto" | "windows") || is_valid_hex_color(trimmed)
+}
+
+/// Converts a `0xRRGGBB` literal into an opaque [`gpui::Hsla`] via [`gpui::rgb`].
+#[inline]
+pub fn rgb_u32_to_hsla(rgb: u32) -> Hsla {
+    hex_rgb_to_hsla(rgb & 0x00FF_FFFF)
+}
+
+/// Creates a [`gpui::Hsla`] from `(h_deg, s, l)` where `h_deg` is degrees `[0, 360)`.
+#[inline]
+pub fn hsla_hsl(h_deg: f32, s: f32, l: f32) -> Hsla {
+    hsla_hsla(h_deg, s, l, 1.0)
+}
+
+/// Creates a [`gpui::Hsla`] from `(h_deg, s, l, a)` where `h_deg` is degrees `[0, 360)`.
+#[inline]
+pub fn hsla_hsla(h_deg: f32, s: f32, l: f32, a: f32) -> Hsla {
+    Hsla {
+        h: h_deg.rem_euclid(360.0) / 360.0,
+        s: s.clamp(0.0, 1.0),
+        l: l.clamp(0.0, 1.0),
+        a: a.clamp(0.0, 1.0),
+    }
+}
+
+/// Linearly interpolates two colors in RGBA space (Smooth `Color::mix`).
+pub fn hsla_mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    let ra: Rgba = a.into();
+    let rb: Rgba = b.into();
+    Rgba {
+        r: ra.r * u + rb.r * t,
+        g: ra.g * u + rb.g * t,
+        b: ra.b * u + rb.b * t,
+        a: ra.a * u + rb.a * t,
+    }
+    .into()
+}
+
+/// Alpha-composites `fg` over opaque-friendly `bg`.
+pub fn hsla_over(fg: Hsla, bg: Hsla) -> Hsla {
+    let rf: Rgba = fg.into();
+    let rb: Rgba = bg.into();
+    let inv = 1.0 - rf.a;
+    Rgba {
+        r: rf.r * rf.a + rb.r * inv,
+        g: rf.g * rf.a + rb.g * inv,
+        b: rf.b * rf.a + rb.b * inv,
+        a: (rf.a + rb.a * inv).clamp(0.0, 1.0),
+    }
+    .into()
+}
+
+fn srgb_to_linear(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes WCAG 2.x relative luminance (`0.0..=1.0`).
+pub fn relative_luminance(c: Hsla) -> f32 {
+    let rgba: Rgba = c.into();
+    0.2126 * srgb_to_linear(rgba.r)
+        + 0.7152 * srgb_to_linear(rgba.g)
+        + 0.0722 * srgb_to_linear(rgba.b)
+}
+
+/// Computes WCAG 2.x contrast ratio (`1.0..=21.0`).
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Pulls muted or pale accents into Smooth's saturated range (`vivid()`).
+pub fn accent_vivid(c: Hsla, dark: bool) -> Hsla {
+    if dark {
+        Hsla {
+            h: c.h,
+            s: c.s.max(0.76),
+            l: c.l.clamp(0.58, 0.74),
+            a: c.a,
+        }
+    } else {
+        Hsla {
+            h: c.h,
+            s: c.s.max(0.70),
+            l: c.l.clamp(0.32, 0.46),
+            a: c.a,
+        }
+    }
+}
+
+/// Nudges `accent` lightness so it satisfies WCAG AA (`>= 4.5:1`) against `background`.
+pub fn accent_readable(accent: Hsla, dark: bool, background: Hsla) -> Hsla {
+    let mut candidate = accent;
+    let delta = if dark { 0.04 } else { -0.04 };
+    for _ in 0..18 {
+        if contrast_ratio(candidate, background) >= 4.5 {
+            return candidate;
+        }
+        candidate.l = (candidate.l + delta).clamp(0.08, 0.94);
+    }
+    candidate
+}
+
+/// Selects `#FFFFFF` or `#09090D` for maximum WCAG contrast over `accent`.
+pub fn pick_on_accent(accent: Hsla) -> Hsla {
+    let white = hex_rgb_to_hsla(0xFFFFFF);
+    let ink = hex_rgb_to_hsla(0x09090D);
+    if contrast_ratio(white, accent) >= contrast_ratio(ink, accent) {
+        white
+    } else {
+        ink
+    }
+}
+
 /// Returns `true` when `value` is a safe font family name with no control/CSS-injection chars.
 pub fn is_safe_font_name(value: &str) -> bool {
     let trimmed = value.trim();

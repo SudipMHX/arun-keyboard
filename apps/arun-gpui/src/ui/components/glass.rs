@@ -6,13 +6,15 @@
 //! adapted to ARUN's zero-idle-redraw 13-theme GPUI architecture.
 
 use gpui::{
-    div, linear_color_stop, linear_gradient, point, prelude::*, px, App, BoxShadow, ClickEvent,
-    CursorStyle, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Role,
-    SharedString, Stateful, StyleRefinement, Styled, Window,
+    div, img, linear_color_stop, linear_gradient, point, prelude::*, px, App, BoxShadow,
+    ClickEvent, CursorStyle, Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton,
+    ObjectFit, ParentElement, Pixels, Role, SharedString, Stateful, StyleRefinement, Styled,
+    Window,
 };
 
+use crate::platform::{monitor_full_rect_for_window, window_screen_rect, WallpaperSnapshot};
 use crate::ui::components::controls::{button_colors, ButtonVariant};
-use crate::ui::themes::ResolvedAppearance;
+use crate::ui::themes::{BackdropMode, ResolvedAppearance};
 
 /// Structural depth tier controlling shadow spread and inner specular intensity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -501,6 +503,164 @@ pub fn glass_button(
     }
 
     btn
+}
+
+/// Returns the rounded border stroke color for floating overlay surfaces (`TopBar`, `OSK`, etc.).
+pub fn overlay_surface_border_color(appearance: &ResolvedAppearance) -> Hsla {
+    appearance
+        .smooth
+        .edge
+        .unwrap_or_else(|| appearance.smooth.rim_top.alpha(0.38))
+}
+
+/// Builds the positioned backdrop layer (`Wallpaper`, `Live` frosted glass, or `Solid`) wrapped
+/// inside `.absolute().inset_0().rounded(radius).overflow_hidden()` so parent outer shadows never clip.
+pub fn overlay_backdrop_layer(
+    appearance: &ResolvedAppearance,
+    radius: Pixels,
+    wallpaper: Option<&WallpaperSnapshot>,
+    hwnd: isize,
+    dpi_scale: f32,
+    container_offset: (f32, f32),
+    live_veil_scale: f32,
+) -> Div {
+    let mut layer = div()
+        .absolute()
+        .inset_0()
+        .rounded(radius)
+        .overflow_hidden();
+
+    let s = &appearance.smooth;
+    if appearance.backdrop_mode == BackdropMode::Wallpaper
+        && !appearance.low_performance_mode
+        && !appearance.no_transparency_mode
+    {
+        layer = layer.bg(s.solid);
+        if let Some(wp) = wallpaper {
+            let scale_dpi = dpi_scale.max(0.5);
+            let wp_img = if let (Some((wl, wt, _, _)), Some((ml, mt, mr, mb))) = (
+                window_screen_rect(hwnd),
+                monitor_full_rect_for_window(hwnd),
+            ) {
+                let mon_w = (mr - ml).max(1) as f32;
+                let mon_h = (mb - mt).max(1) as f32;
+                let img_w = wp.width.max(1) as f32;
+                let img_h = wp.height.max(1) as f32;
+                let scale = (mon_w / img_w).max(mon_h / img_h);
+                let disp_pw = img_w * scale;
+                let disp_ph = img_h * scale;
+                let disp_px = ml as f32 + (mon_w - disp_pw) * 0.5;
+                let disp_py = mt as f32 + (mon_h - disp_ph) * 0.5;
+                img(wp.render_image.clone())
+                    .absolute()
+                    .left(px((disp_px - wl as f32) / scale_dpi - container_offset.0))
+                    .top(px((disp_py - wt as f32) / scale_dpi - container_offset.1))
+                    .w(px(disp_pw / scale_dpi))
+                    .h(px(disp_ph / scale_dpi))
+            } else {
+                img(wp.render_image.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+            };
+            layer = layer.child(wp_img);
+        }
+        return layer.child(
+            div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(s.tint_top, 0.0),
+                linear_color_stop(s.tint_bottom, 1.0),
+            )),
+        );
+    }
+
+    if appearance.backdrop_mode == BackdropMode::Live
+        && !appearance.low_performance_mode
+        && !appearance.no_transparency_mode
+    {
+        let top = s.tint_top.alpha((s.tint_top.a * live_veil_scale).clamp(0.24, 0.88));
+        let bot = s
+            .tint_bottom
+            .alpha((s.tint_bottom.a * live_veil_scale).clamp(0.28, 0.90));
+        return layer.bg(linear_gradient(
+            180.0,
+            linear_color_stop(top, 0.0),
+            linear_color_stop(bot, 1.0),
+        ));
+    }
+
+    layer.bg(s.solid)
+}
+
+/// Compact 3-segment switcher (`Live | Wallpaper | Solid`) for floating overlays.
+pub fn overlay_backdrop_mode_switcher(
+    id_prefix: &'static str,
+    active_mode: BackdropMode,
+    appearance: &ResolvedAppearance,
+    on_select: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let s = &appearance.smooth;
+    let hover_bg = s.card_hover;
+    let text_color = s.text;
+    let current = active_mode.as_str();
+
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .p_0p5()
+        .rounded(px(appearance.radius_sm_px()))
+        .bg(s.well)
+        .border_1()
+        .border_color(s.line);
+
+    for (idx, (val, label)) in [
+        ("live", "Live"),
+        ("wallpaper", "Wallpaper"),
+        ("solid", "Solid"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selected = current == val;
+        let handler = on_select.clone();
+        row = row.child(
+            div()
+                .id((id_prefix, idx))
+                .role(Role::RadioButton)
+                .aria_selected(selected)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_1()
+                .h(px(21.0))
+                .px_1p5()
+                .rounded(px((appearance.radius_sm_px() - 2.0).max(2.0)))
+                .bg(if selected {
+                    s.accent_fill
+                } else {
+                    Hsla::transparent_black()
+                })
+                .text_color(if selected { s.on_accent } else { s.dim })
+                .text_size(px(10.5))
+                .font_weight(if selected {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .whitespace_nowrap()
+                .cursor(CursorStyle::PointingHand)
+                .when(!selected, |d| {
+                    d.hover(move |st| st.bg(hover_bg).text_color(text_color))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| handler(val, window, cx))
+                .child(label),
+        );
+    }
+
+    row
 }
 
 #[cfg(test)]

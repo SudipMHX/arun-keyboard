@@ -43,6 +43,46 @@ pub const BANGLA_FONT_OPTIONS: [&str; 7] = [
 pub const DEFAULT_BANGLA_FONT_FALLBACKS: [&str; 4] =
     ["Kalpurush", "Noto Sans Bengali", "Nirmala UI", "Vrinda"];
 
+/// Smooth-inspired vivid glass accent swatches plus ARUN Sunrise orange.
+pub const SMOOTH_ACCENT_SWATCHES: [AccentSwatch; 9] = [
+    AccentSwatch {
+        hex: "#8CB4FF",
+        name: "Sky Blue",
+    },
+    AccentSwatch {
+        hex: "#B49BFF",
+        name: "Soft Violet",
+    },
+    AccentSwatch {
+        hex: "#FF8AC8",
+        name: "Blossom Pink",
+    },
+    AccentSwatch {
+        hex: "#FF7A84",
+        name: "Coral Rose",
+    },
+    AccentSwatch {
+        hex: "#FF6B35",
+        name: "Sunrise Orange",
+    },
+    AccentSwatch {
+        hex: "#FFB25C",
+        name: "Apricot",
+    },
+    AccentSwatch {
+        hex: "#FFC72C",
+        name: "Marigold Gold",
+    },
+    AccentSwatch {
+        hex: "#4AD987",
+        name: "Meadow Green",
+    },
+    AccentSwatch {
+        hex: "#2ED9B4",
+        name: "Mint Teal",
+    },
+];
+
 /// Curated Sunrise & Bengal accent swatches.
 pub const SUNRISE_ACCENT_SWATCHES: [AccentSwatch; 6] = [
     AccentSwatch {

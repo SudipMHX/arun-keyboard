@@ -17,11 +17,13 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::platform::{
-    apply_dwm_backdrop, configure_main_window_chrome_and_icon, extract_hwnd, hide_window,
-    show_and_focus_window, DwmBackdropMode, MAIN_WINDOW_TITLE,
+    apply_dwm_backdrop, apply_overlay_dwm_backdrop, configure_main_window_chrome_and_icon,
+    extract_hwnd, hide_window, show_and_focus_window, DwmBackdropMode, MAIN_WINDOW_TITLE,
 };
 use crate::ui::screens::MainStudioView;
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::themes::{
+    resolve_window_appearance_with_look, BackdropMode, ResolvedAppearance,
+};
 
 pub mod candidate_window;
 pub mod osk_window;
@@ -45,10 +47,10 @@ const TOPBAR_LOGICAL_HEIGHT: i32 = 42;
 const OSK_LOGICAL_WIDTH: i32 = 780;
 const OSK_LOGICAL_HEIGHT: i32 = 320;
 
-const MAIN_LOGICAL_WIDTH: f32 = 1024.0;
-const MAIN_LOGICAL_HEIGHT: f32 = 680.0;
-const MAIN_MIN_WIDTH: f32 = 820.0;
-const MAIN_MIN_HEIGHT: f32 = 540.0;
+const MAIN_LOGICAL_WIDTH: f32 = 940.0;
+const MAIN_LOGICAL_HEIGHT: f32 = 640.0;
+const MAIN_MIN_WIDTH: f32 = 780.0;
+const MAIN_MIN_HEIGHT: f32 = 520.0;
 
 static MAIN_OPENING: AtomicBool = AtomicBool::new(false);
 static TOPBAR_OPENING: AtomicBool = AtomicBool::new(false);
@@ -302,13 +304,27 @@ pub fn ensure_overlay_and_position(
                 }
             }
             ArunWindowKind::OnScreenKeyboard => {
+                let store_for_dwm = store_for_reg.clone();
                 let task = cx.update(|cx| {
-                    open_overlay_window(
+                    open_overlay_window_with_setup(
                         logical_w,
                         logical_h,
                         Arc::clone(&handles_for_task),
                         |h| &h.osk,
                         move |cx| OskWindowView::new(store_for_view, cx),
+                        move |hwnd, window, cx| {
+                            sync_osk_backdrop_on_hwnd(hwnd, store_for_dwm.read(cx));
+                            let store_obs = store_for_dwm.clone();
+                            window
+                                .observe(&store_for_dwm, cx, move |observed_store, window, cx| {
+                                    sync_osk_backdrop_on_hwnd(
+                                        extract_hwnd(window),
+                                        observed_store.read(cx),
+                                    );
+                                })
+                                .detach();
+                            let _ = store_obs;
+                        },
                         cx,
                     )
                 });
@@ -344,6 +360,26 @@ fn open_overlay_window<V: Render + 'static>(
     build_view: impl FnOnce(&mut Context<V>) -> V + 'static,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<V>>> {
+    open_overlay_window_with_setup(
+        logical_width,
+        logical_height,
+        handles,
+        slot,
+        build_view,
+        |_hwnd, _window, _cx| {},
+        cx,
+    )
+}
+
+fn open_overlay_window_with_setup<V: Render + 'static>(
+    logical_width: i32,
+    logical_height: i32,
+    handles: Arc<WindowHandles>,
+    slot: fn(&WindowHandles) -> &AtomicIsize,
+    build_view: impl FnOnce(&mut Context<V>) -> V + 'static,
+    setup_window: impl FnOnce(isize, &mut gpui::Window, &mut App) + 'static,
+    cx: &mut App,
+) -> Task<anyhow::Result<WindowHandle<V>>> {
     let bounds = Bounds {
         origin: gpui::point(px(0.0), px(0.0)),
         size: size(px(logical_width as f32), px(logical_height as f32)),
@@ -367,9 +403,38 @@ fn open_overlay_window<V: Render + 'static>(
             let hwnd = extract_hwnd(window);
             slot(&handles).store(hwnd, Ordering::Release);
             configure_overlay_hwnd(hwnd);
+            setup_window(hwnd, window, cx);
             cx.new(build_view)
         },
     )
+}
+
+/// Returns whether the Avro Mouse On-Screen Keyboard currently qualifies for OS Acrylic blur.
+pub(crate) fn should_osk_use_acrylic(store: &ArunStore, appearance: &ResolvedAppearance) -> bool {
+    let osk_blur = store
+        .config
+        .appearance
+        .window_overrides
+        .get(&ArunWindowKind::OnScreenKeyboard)
+        .and_then(|o| o.blur_enabled)
+        .unwrap_or(store.config.appearance.blur_enabled);
+    appearance.backdrop_mode == BackdropMode::Live
+        && osk_blur
+        && !appearance.low_performance_mode
+        && !appearance.no_transparency_mode
+        && !appearance.high_contrast
+        && appearance.border_radius_px > 0
+}
+
+fn sync_osk_backdrop_on_hwnd(hwnd: isize, store: &ArunStore) {
+    let appearance = resolve_window_appearance_with_look(
+        &store.config.appearance,
+        ArunWindowKind::OnScreenKeyboard,
+        &store.system_look,
+        store.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
+    );
+    let enable_acrylic = should_osk_use_acrylic(store, &appearance);
+    apply_overlay_dwm_backdrop(hwnd, appearance.is_dark, enable_acrylic);
 }
 
 fn open_main_studio_window(
@@ -386,8 +451,12 @@ fn open_main_studio_window(
 
     let (initial_appearance, store_for_view, store_for_dwm) = {
         let s = store.read(cx);
-        let resolved =
-            resolve_window_appearance(&s.config.appearance, ArunWindowKind::Main, s.system_is_dark);
+        let resolved = resolve_window_appearance_with_look(
+            &s.config.appearance,
+            ArunWindowKind::Main,
+            &s.system_look,
+            s.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
+        );
         (resolved, store.clone(), store.clone())
     };
     let initial_bg = gpui_window_background_for_appearance(&initial_appearance);
@@ -416,10 +485,11 @@ fn open_main_studio_window(
 
             let appearance = {
                 let s = store.read(cx);
-                resolve_window_appearance(
+                resolve_window_appearance_with_look(
                     &s.config.appearance,
                     ArunWindowKind::Main,
-                    s.system_is_dark,
+                    &s.system_look,
+                    s.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
                 )
             };
             window.set_background_appearance(gpui_window_background_for_appearance(&appearance));
@@ -433,10 +503,11 @@ fn open_main_studio_window(
             window
                 .observe(&store_for_dwm, cx, move |observed_store, window, cx| {
                     let s = observed_store.read(cx);
-                    let next_appearance = resolve_window_appearance(
+                    let next_appearance = resolve_window_appearance_with_look(
                         &s.config.appearance,
                         ArunWindowKind::Main,
-                        s.system_is_dark,
+                        &s.system_look,
+                        s.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
                     );
                     window.set_background_appearance(gpui_window_background_for_appearance(
                         &next_appearance,
@@ -460,20 +531,15 @@ fn open_main_studio_window(
 }
 
 fn dwm_backdrop_for_appearance(appearance: &ResolvedAppearance) -> DwmBackdropMode {
-    if !appearance.blur_enabled
+    if appearance.backdrop_mode != BackdropMode::Live
+        || !appearance.blur_enabled
         || appearance.low_performance_mode
         || appearance.no_transparency_mode
     {
         return DwmBackdropMode::None;
     }
 
-    match appearance.theme_id {
-        "windows-fluent" | "windows-11-light" | "windows-11-dark" => DwmBackdropMode::Mica,
-        "liquid-glass" | "glassmorphism" | "macos-inspired" | "aurora-gradient" => {
-            DwmBackdropMode::Acrylic
-        }
-        _ => DwmBackdropMode::None,
-    }
+    DwmBackdropMode::Acrylic
 }
 
 fn gpui_window_background_for_appearance(

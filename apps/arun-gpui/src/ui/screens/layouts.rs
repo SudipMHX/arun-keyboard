@@ -1,6 +1,6 @@
 //! Keyboard Layouts Gallery, 4-layer 47-key visual preview, .avrolayout importer, and fixed options.
 
-use arun_core::{InputMethodMode, LayoutsConfig, WindowKind};
+use arun_core::{InputMethodMode, LayoutsConfig};
 use arun_layouts::{KeyCode, LayoutDefinition};
 use arun_runtime::services::{get_layout_definition, import_avrolayout_xml, list_layouts};
 use arun_runtime::LayoutSummary;
@@ -11,10 +11,11 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_keycap, arun_segmented_control, arun_switch_row, badge,
-    section_header, ArunTextInput, BadgeTone, ButtonVariant, KeycapState,
+    arun_button, arun_keycap, arun_segmented_control, arun_switch_row, badge, feedback_banner,
+    section_label, ui_font_family, ArunTextInput, BadgeTone, ButtonVariant, KeycapState,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyLayer {
@@ -191,11 +192,7 @@ impl LayoutsScreen {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let (appearance, layouts, active_id, layout_def) = {
             let snap = store.read(cx);
-            let appearance = resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            );
+            let appearance = main_window_appearance(snap);
             let layouts = list_layouts(&snap.state);
             let active_id = if snap.config.layouts.active_layout_id.trim().is_empty() {
                 "avrophonetic".to_string()
@@ -225,11 +222,7 @@ impl LayoutsScreen {
         let subscription = cx.observe(&store, |this, store, cx| {
             let (appearance, layouts, active_id) = {
                 let snap = store.read(cx);
-                let appearance = resolve_window_appearance(
-                    &snap.config.appearance,
-                    WindowKind::Main,
-                    snap.system_is_dark,
-                );
+                let appearance = main_window_appearance(snap);
                 let layouts = list_layouts(&snap.state);
                 let active_id = snap.config.layouts.active_layout_id.clone();
                 (appearance, layouts, active_id)
@@ -388,9 +381,9 @@ impl LayoutsScreen {
                 InputMethodMode::FixedLayout { id } => id.clone(),
             }
         };
-        let p = &appearance.palette;
+        let smooth = &appearance.smooth;
 
-        let mut grid = div().grid().grid_cols(3).gap_3();
+        let mut grid = div().grid().grid_cols(3).gap_2p5().w_full();
         for (idx, layout) in self.layouts.iter().enumerate() {
             let is_active = active_layout_id == layout.id;
             let is_inspected = self.inspected_layout_id == layout.id;
@@ -412,89 +405,93 @@ impl LayoutsScreen {
             let layout_for_activate = layout.clone();
             let layout_id_for_preview = layout.id.clone();
 
-            grid = grid.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .gap_3()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(if is_active || is_inspected {
-                        p.border_strong
-                    } else {
-                        p.border
-                    })
-                    .bg(if is_active { p.accent_soft } else { p.elevated })
-                    .p_3p5()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(p.text_primary)
-                                            .child(SharedString::from(layout.name.clone())),
-                                    )
-                                    .child(badge(kind_badge, BadgeTone::Neutral, appearance)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(p.text_muted)
-                                    .child(SharedString::from(description)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child(arun_button(
-                                ("layout-activate", idx),
-                                if is_active { "Active" } else { "Activate" },
-                                if is_active {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                is_active,
-                                appearance,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.activate_layout(&layout_for_activate, cx);
-                                }),
-                            )))
-                            .child(arun_button(
-                                ("layout-preview", idx),
-                                "Preview",
-                                ButtonVariant::Ghost,
-                                false,
-                                appearance,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_inspected_layout(layout_id_for_preview.clone(), cx);
-                                }),
-                            )),
-                    ),
-            );
+            let mut tile = div()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap_3()
+                .rounded(px(appearance.radius_capsule_px()))
+                .bg(if is_active {
+                    smooth.card_hover
+                } else {
+                    smooth.card
+                })
+                .font_family(ui_font_family(appearance))
+                .p_3p5()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(smooth.text)
+                                        .child(SharedString::from(layout.name.clone())),
+                                )
+                                .child(badge(kind_badge, BadgeTone::Neutral, appearance)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(smooth.faint)
+                                .child(SharedString::from(description)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(arun_button(
+                            ("layout-activate", idx),
+                            if is_active { "Active" } else { "Activate" },
+                            if is_active {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            is_active,
+                            appearance,
+                            cx.listener(move |this, _, _, cx| {
+                                this.activate_layout(&layout_for_activate, cx);
+                            }),
+                        )))
+                        .child(arun_button(
+                            ("layout-preview", idx),
+                            "Preview",
+                            ButtonVariant::Ghost,
+                            false,
+                            appearance,
+                            cx.listener(move |this, _, _, cx| {
+                                this.select_inspected_layout(layout_id_for_preview.clone(), cx);
+                            }),
+                        )),
+                );
+
+            if is_active || is_inspected {
+                tile = tile.border(px(1.5)).border_color(smooth.accent);
+            } else if let Some(edge) = smooth.edge {
+                tile = tile
+                    .border(px(f32::from(appearance.border_width_px.max(1))))
+                    .border_color(edge);
+            }
+            grid = grid.child(tile);
         }
 
-        arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "Keyboard Layouts Gallery",
-                "Switch active Bangla input method or inspect keymaps across built-in & imported layouts",
-                None,
-                appearance,
-            ))
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Keyboard Layouts", appearance))
             .child(grid)
     }
 
@@ -503,7 +500,7 @@ impl LayoutsScreen {
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = &appearance.palette;
+        let smooth = &appearance.smooth;
         let (shift, alt_gr) = self.active_layer.modifiers();
         let is_phonetic = self.inspected_layout_id == "avrophonetic";
         let layout_title = self
@@ -534,11 +531,15 @@ impl LayoutsScreen {
             .flex()
             .flex_col()
             .gap_1p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
             .p_3();
+
+        if let Some(edge) = smooth.edge {
+            matrix = matrix
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
 
         for row in KEYBOARD_ROWS {
             let mut row_div = div().flex().items_center().justify_center().gap_1();
@@ -564,35 +565,34 @@ impl LayoutsScreen {
             matrix = matrix.child(row_div);
         }
 
-        arun_card(appearance)
-            .gap_3p5()
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_3()
-                    .child(
-                        div().flex_1().min_w(px(220.0)).child(section_header(
-                            format!("Keymap Preview — {layout_title}"),
-                            "Switch modifier layers to inspect Normal, Shift, AltGr, and Shift + AltGr Bangla outputs",
-                            None,
-                            appearance,
-                        )),
-                    )
+                    .gap_2()
+                    .child(section_label(
+                        format!("Keymap Preview · {layout_title}"),
+                        appearance,
+                    ))
                     .child(layer_control),
             )
             .child(matrix)
     }
 
-    fn render_bottom_row(
+    fn render_bottom_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let layouts_cfg = self.store.read(cx).config.layouts.clone();
-        let p = &appearance.palette;
+        let smooth = &appearance.smooth;
 
         let choose_btn = arun_button(
             "layout-choose-file",
@@ -631,14 +631,14 @@ impl LayoutsScreen {
             }),
         );
 
-        let mut importer_card = arun_card(appearance)
-            .gap_3()
-            .child(section_header(
-                "Import .avrolayout XML",
-                "Import custom Avro v5 layout XML files safely",
-                None,
-                appearance,
-            ))
+        let mut importer_capsule = div()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .font_family(ui_font_family(appearance))
+            .p_4()
             .child(
                 div()
                     .flex()
@@ -649,108 +649,80 @@ impl LayoutsScreen {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(p.text_muted)
-                            .child("Select a .avrolayout / .xml file or paste XML below"),
+                            .text_color(smooth.faint)
+                            .child("Select an .avrolayout / .xml file or paste XML below"),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_secondary)
-                            .child("Layout File Name"),
-                    )
-                    .child(self.filename_input.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_secondary)
-                            .child("XML Payload"),
-                    )
-                    .child(self.xml_input.clone()),
-            )
+            .child(self.filename_input.clone())
+            .child(self.xml_input.clone())
             .child(div().flex().child(import_btn));
 
+        if let Some(edge) = smooth.edge {
+            importer_capsule = importer_capsule
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
+
         if let Some((ok, msg)) = &self.import_status {
-            importer_card = importer_card.child(
-                div()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(if *ok {
-                        p.success.alpha(0.35)
-                    } else {
-                        p.danger.alpha(0.35)
-                    })
-                    .bg(if *ok { p.success_bg } else { p.danger_bg })
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if *ok { p.success } else { p.danger })
-                    .child(SharedString::from(msg.clone())),
-            );
+            importer_capsule = importer_capsule.child(feedback_banner(
+                !*ok,
+                msg,
+                appearance,
+                cx.listener(|this, _, _, cx| {
+                    this.import_status = None;
+                    cx.notify();
+                }),
+            ));
         }
 
         let switches: [(&str, &str, &str, bool, &str); 5] = [
             (
                 "layout-full-old-style",
-                "Full Old-Style Typing",
+                "Full old-style typing",
                 "Buffer pre-base Kars (ি, ে, ৈ) before consonant entry",
                 layouts_cfg.full_old_style,
                 "Full old-style typing updated.",
             ),
             (
                 "layout-old-style-reph",
-                "Old-Style Reph",
+                "Old-style Reph",
                 "Automatically reorder Reph (র্) after consonant clusters",
                 layouts_cfg.old_style_reph,
                 "Old-style Reph preference updated.",
             ),
             (
                 "layout-vowel-formatting",
-                "Automatic Vowel Formatting",
+                "Automatic vowel formatting",
                 "Normalize independent vowels and Kars automatically",
                 layouts_cfg.vowel_formatting,
                 "Vowel formatting preference updated.",
             ),
             (
                 "layout-fix-chandrabindu",
-                "Fix Chandrabindu Position",
+                "Fix Chandrabindu position",
                 "Move Chandrabindu (ঁ) after vowel Kar signs",
                 layouts_cfg.fix_chandrabindu,
                 "Chandrabindu positioning updated.",
             ),
             (
                 "layout-numpad-bangla",
-                "Bangla Digits on Numpad",
-                "Type ০–৯ when pressing numeric keypad keys",
+                "Bangla digits on numpad",
+                "Type ০-৯ when pressing numeric keypad keys",
                 layouts_cfg.numpad_bangla,
                 "Numpad Bangla digits preference updated.",
             ),
         ];
 
-        let mut options_card = arun_card(appearance).gap_3().child(section_header(
-            "Fixed Layout Behavior",
-            "Configure Kar ordering, Reph placement, and numpad numerals",
-            None,
-            appearance,
-        ));
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Fixed Layout Behavior", appearance));
 
         for (idx, (id, label, desc, checked, feedback_msg)) in switches.into_iter().enumerate() {
             let store = self.store.clone();
-            options_card = options_card.child(arun_switch_row(
+            sec = sec.child(arun_switch_row(
                 id,
                 label,
                 desc,
@@ -769,33 +741,22 @@ impl LayoutsScreen {
             ));
         }
 
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap_4()
-            .child(importer_card)
-            .child(options_card)
+        sec.child(section_label("Import .avrolayout XML", appearance))
+            .child(importer_capsule)
     }
 }
 
 impl Render for LayoutsScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = {
-            let snap = self.store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
+        let appearance = main_window_appearance(self.store.read(cx));
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2p5()
             .w_full()
             .child(self.render_gallery(&appearance, cx))
             .child(self.render_keymap_preview(&appearance, cx))
-            .child(self.render_bottom_row(&appearance, cx))
+            .child(self.render_bottom_section(&appearance, cx))
     }
 }

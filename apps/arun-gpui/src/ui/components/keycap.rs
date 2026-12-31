@@ -33,6 +33,21 @@ pub fn keycap_colors(
     appearance: &ResolvedAppearance,
 ) -> (Hsla, Hsla, Hsla, Hsla) {
     let p = &appearance.palette;
+    let use_overlay_glass = appearance.is_overlay
+        && appearance.backdrop_mode != crate::ui::themes::BackdropMode::Solid
+        && !appearance.low_performance_mode
+        && !appearance.no_transparency_mode
+        && !appearance.high_contrast;
+    if use_overlay_glass {
+        let s = &appearance.smooth;
+        if state.active {
+            return (s.accent_fill, s.accent_fill, s.on_accent.alpha(0.84), s.on_accent);
+        } else if state.modifier {
+            return (s.raised, s.edge.unwrap_or(s.line), s.dim, s.text);
+        } else {
+            return (s.card, s.edge.unwrap_or(s.line), s.faint, s.text);
+        }
+    }
     if state.active {
         (p.accent, p.accent, p.pill_text.alpha(0.82), p.pill_text)
     } else if state.modifier {
@@ -224,5 +239,15 @@ mod tests {
         assert_eq!(mod_border, app.palette.border_strong);
         assert_eq!(act_bg, app.palette.accent);
         assert_eq!(act_fg, app.palette.pill_text);
+
+        // In Live/Wallpaper overlay mode (OnScreenKeyboard), keycaps use translucent glass fills.
+        let osk_live = resolve_window_appearance(
+            &AppearanceConfig::default(),
+            WindowKind::OnScreenKeyboard,
+            true,
+        );
+        let (osk_bg, _, _, osk_fg) = keycap_colors(KeycapState::default(), &osk_live);
+        assert_eq!(osk_bg, osk_live.smooth.card);
+        assert_eq!(osk_fg, osk_live.smooth.text);
     }
 }

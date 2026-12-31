@@ -1,17 +1,19 @@
-//! Dashboard screen: System Readiness, Live Typing Status, and Quick Settings.
+//! Overview Dashboard screen displaying live readiness diagnostics and quick controls.
 
-use arun_core::{OutputEncoding, TypingLanguage, TypingPreviewMode, VoiceState, WindowKind};
+use arun_core::{OutputEncoding, TypingLanguage, TypingPreviewMode, VoiceState};
 use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Subscription, Window};
 
 use crate::app_bridge::{ArunStore, StudioTab};
 use crate::ui::components::{
-    arun_button, arun_card, arun_segmented_control, arun_switch_row, badge, section_header,
-    BadgeTone, ButtonVariant,
+    arun_button, arun_switch_row, badge, section_label, smooth_action_row, smooth_row,
+    smooth_segment_row, tabular_numerals, ui_font_family, BadgeTone, ButtonVariant,
 };
-use crate::ui::screens::{format_count, format_input_mode_label, format_memory_bytes};
-use crate::ui::themes::{resolve_window_appearance, theme_display_name, ResolvedAppearance};
+use crate::ui::screens::{
+    format_count, format_input_mode_label, format_memory_bytes, main_window_appearance,
+};
+use crate::ui::themes::{theme_display_name, ResolvedAppearance};
 
-/// Dashboard hub showing live IME/hook readiness and quick atomic configuration controls.
+/// Overview dashboard wired directly to [`ArunStore`].
 pub struct DashboardScreen {
     store: Entity<ArunStore>,
     _subscription: Subscription,
@@ -29,43 +31,56 @@ impl DashboardScreen {
         }
     }
 
-    fn render_metric_tile(
+    fn render_metric_pill(
         label: &'static str,
-        value: SharedString,
-        monospace: bool,
+        value: impl Into<SharedString>,
+        badge_opt: Option<(SharedString, BadgeTone)>,
         appearance: &ResolvedAppearance,
-    ) -> impl IntoElement {
-        let p = &appearance.palette;
-        let mut val_el = div()
-            .mt_1()
-            .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .text_color(p.text_primary)
-            .child(value);
-        if monospace {
-            val_el = val_el.font_family(appearance.font_mono);
-        }
-
-        div()
+    ) -> gpui::Div {
+        let mut tile = div()
             .flex()
             .flex_col()
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_3()
-            .py_2p5()
+            .justify_between()
+            .gap_1p5()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(appearance.smooth.card)
+            .font_family(ui_font_family(appearance))
+            .font_features(tabular_numerals())
+            .p_3p5()
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_muted)
+                    .text_color(appearance.smooth.dim)
                     .child(label),
             )
-            .child(val_el)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(appearance.smooth.text)
+                            .child(value.into()),
+                    )
+                    .when_some(badge_opt, |el, (b_text, b_tone)| {
+                        el.child(badge(b_text, b_tone, appearance))
+                    }),
+            );
+
+        if let Some(edge) = appearance.smooth.edge {
+            tile = tile
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
+        tile
     }
 
-    fn render_readiness_grid(
+    fn render_overview_grid(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
@@ -74,237 +89,94 @@ impl DashboardScreen {
         let app_info = snap.state.app_info();
         let typing = &snap.typing_status;
         let hook = &snap.hook_status;
-        let p = &appearance.palette;
 
-        let mut root = div().flex().flex_col().gap_4();
-
-        if hook.target_elevated {
-            let process_suffix = hook
-                .target_process
-                .as_deref()
-                .map(|name| format!(" ({name})"))
-                .unwrap_or_default();
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(p.warning.alpha(0.45))
-                    .bg(p.warning_bg)
-                    .px_4()
-                    .py_3()
-                    .text_xs()
-                    .text_color(p.warning)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .child(SharedString::from(format!(
-                                "Elevated target window detected{process_suffix}"
-                            ))),
-                    )
-                    .child(
-                        "Windows UIPI restricts standard desktop apps from injecting Bangla keystrokes \
-                         into elevated/Administrator windows. Focus a standard application or run ARUN \
-                         with matching privileges.",
-                    ),
-            );
-        }
-
-        let hook_ready = hook.hook_installed || app_info.hook_ready;
         let hook_badge = if hook.hook_installed {
-            badge("Installed", BadgeTone::Success, appearance)
-        } else if app_info.hook_ready {
-            badge("Ready", BadgeTone::Success, appearance)
+            badge("Hook Active", BadgeTone::Success, appearance)
         } else {
             badge("Standby", BadgeTone::Warning, appearance)
         };
 
-        let voice_badge = match typing.voice_state {
-            VoiceState::Listening => badge("Listening", BadgeTone::Success, appearance),
-            VoiceState::Processing => badge("Processing", BadgeTone::Warning, appearance),
-            VoiceState::Error => badge("Error", BadgeTone::Danger, appearance),
+        let voice_text = match typing.voice_state {
+            VoiceState::Listening => "Listening",
+            VoiceState::Processing => "Processing",
+            VoiceState::Error => "Error",
             VoiceState::Idle => {
                 if app_info.voice_ready {
-                    badge("Ready", BadgeTone::Success, appearance)
+                    "Ready"
                 } else {
-                    badge("Setup Needed", BadgeTone::Warning, appearance)
+                    "Setup Needed"
                 }
             }
         };
-
-        let _ = hook_ready;
-
-        let readiness_card = arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "System Readiness",
-                "Win32 hook, caret & foreground target diagnostics",
-                Some((
-                    SharedString::from(format!("v{}", app_info.version)),
-                    BadgeTone::Neutral,
-                )),
-                appearance,
-            ))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.elevated)
-                            .p_3()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_muted)
-                                    .child("Keyboard Hook"),
-                            )
-                            .child(div().flex().child(hook_badge)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.elevated)
-                            .p_3()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_muted)
-                                    .child("Voice Pipeline"),
-                            )
-                            .child(div().flex().child(voice_badge)),
-                    )
-                    .child(Self::render_metric_tile(
-                        "Focused Target",
-                        SharedString::from(
-                            hook.target_process
-                                .clone()
-                                .unwrap_or_else(|| "No active target".into()),
-                        ),
-                        true,
-                        appearance,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.elevated)
-                            .px_3()
-                            .py_2p5()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_muted)
-                                    .child("Caret & Elevation"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(p.text_primary)
-                                    .child(if hook.caret_available {
-                                        "Native Caret"
-                                    } else {
-                                        "Window Fallback"
-                                    })
-                                    .when(hook.target_elevated, |this| {
-                                        this.child(badge("UIPI", BadgeTone::Warning, appearance))
-                                    }),
-                            ),
-                    ),
-            );
+        let voice_tone = match typing.voice_state {
+            VoiceState::Listening | VoiceState::Idle if app_info.voice_ready => BadgeTone::Success,
+            VoiceState::Processing | VoiceState::Idle => BadgeTone::Warning,
+            _ => BadgeTone::Danger,
+        };
 
         let lang_label = match typing.language {
             TypingLanguage::Bangla => "Bangla",
             TypingLanguage::English => "English",
         };
-        let preview_label = match typing.preview_mode {
-            TypingPreviewMode::ClassicPreview => "Classic Preview",
-            TypingPreviewMode::LiveInline => "Live Inline",
-        };
         let encoding_label = match typing.output_encoding {
             OutputEncoding::Unicode => "Unicode (UTF-8)",
             OutputEncoding::BijoyAnsi => "Bijoy ANSI",
         };
+        let target_label = hook
+            .target_process
+            .clone()
+            .unwrap_or_else(|| "No active window".into());
+        let caret_label = if hook.caret_available {
+            "Native Caret"
+        } else {
+            "Window Fallback"
+        };
 
-        let status_card = arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "Live Typing Status",
-                "Synchronized with Rust AppState",
-                Some((SharedString::from(lang_label), BadgeTone::Accent)),
+        let mut grid = div().grid().grid_cols(2).gap_2p5().w_full();
+
+        let mut hook_tile = Self::render_metric_pill(
+            "Input Method & Hook",
+            format!("{} ({lang_label})", format_input_mode_label(&typing.input_mode)),
+            None,
+            appearance,
+        );
+        hook_tile = hook_tile.child(div().flex().items_center().gap_2().child(hook_badge));
+
+        grid = grid
+            .child(hook_tile)
+            .child(Self::render_metric_pill(
+                "Voice & Output",
+                encoding_label,
+                Some((SharedString::from(voice_text), voice_tone)),
                 appearance,
             ))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_3()
-                    .child(Self::render_metric_tile(
-                        "Active Method",
-                        SharedString::from(format_input_mode_label(&typing.input_mode)),
-                        false,
-                        appearance,
-                    ))
-                    .child(Self::render_metric_tile(
-                        "Preview Mode",
-                        SharedString::from(preview_label),
-                        false,
-                        appearance,
-                    ))
-                    .child(Self::render_metric_tile(
-                        "Output Encoding",
-                        SharedString::from(encoding_label),
-                        false,
-                        appearance,
-                    ))
-                    .child(Self::render_metric_tile(
-                        "Platform",
-                        SharedString::from(format!(
-                            "{} · {:?}",
-                            app_info.platform, typing.voice_state
-                        )),
-                        false,
-                        appearance,
-                    )),
-            );
+            .child(Self::render_metric_pill(
+                "Focused Window",
+                target_label,
+                hook.target_elevated
+                    .then(|| (SharedString::from("UIPI"), BadgeTone::Warning)),
+                appearance,
+            ))
+            .child(Self::render_metric_pill(
+                "Caret Tracking",
+                caret_label,
+                Some((
+                    SharedString::from(format!("v{}", app_info.version)),
+                    BadgeTone::Neutral,
+                )),
+                appearance,
+            ));
 
-        root.child(
-            div()
-                .grid()
-                .grid_cols(2)
-                .gap_4()
-                .child(readiness_card)
-                .child(status_card),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Live status", appearance))
+            .child(grid)
     }
 
-    fn render_quick_settings(
+    fn render_quick_controls(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
@@ -315,19 +187,6 @@ impl DashboardScreen {
         let topbar_visible = snap.topbar_visible;
         let osk_visible = snap.osk_visible;
         let stats = snap.state.get_prediction_stats().unwrap_or_default();
-        let p = &appearance.palette;
-
-        let store_topbar = self.store.clone();
-        let store_osk = self.store.clone();
-        let store_reset = self.store.clone();
-        let store_enc = self.store.clone();
-        let store_preview_mode = self.store.clone();
-        let store_preview_win = self.store.clone();
-        let store_low_perf = self.store.clone();
-        let store_pause = self.store.clone();
-        let store_color_mode = self.store.clone();
-        let store_jump = self.store.clone();
-        let store_clear = self.store.clone();
 
         let current_encoding = match typing.output_encoding {
             OutputEncoding::Unicode => "Unicode",
@@ -338,133 +197,76 @@ impl DashboardScreen {
             TypingPreviewMode::LiveInline => "LiveInline",
         };
 
-        let header_actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(arun_button(
-                "dash-toggle-topbar",
-                if topbar_visible {
-                    "Hide Floating Top Bar"
-                } else {
-                    "Floating Top Bar"
-                },
-                if topbar_visible {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                false,
-                appearance,
-                move |_, _, cx| {
-                    store_topbar.update(cx, |s, cx| {
-                        let next = s.toggle_topbar(cx);
-                        s.set_feedback(
-                            true,
-                            if next {
-                                "Floating Top Bar shown."
-                            } else {
-                                "Floating Top Bar hidden."
-                            },
-                            cx,
-                        );
-                    });
-                },
-            ))
-            .child(arun_button(
-                "dash-toggle-osk",
-                if osk_visible {
-                    "Hide On-Screen Keyboard"
-                } else {
-                    "On-Screen Keyboard"
-                },
-                if osk_visible {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                false,
-                appearance,
-                move |_, _, cx| {
-                    store_osk.update(cx, |s, cx| {
-                        let next = s.toggle_osk(cx);
-                        s.set_feedback(
-                            true,
-                            if next {
-                                "On-Screen Keyboard shown."
-                            } else {
-                                "On-Screen Keyboard hidden."
-                            },
-                            cx,
-                        );
-                    });
-                },
-            ))
-            .child(arun_button(
-                "dash-reset-defaults",
-                "Reset Defaults",
-                ButtonVariant::Secondary,
-                false,
-                appearance,
-                move |_, _, cx| {
-                    store_reset.update(cx, |s, cx| {
-                        let _ = s.reset_config(cx);
-                    });
-                },
-            ));
-
-        let encoding_row = dashboard_segmented_tile(
-            "Output Encoding",
+        let store_enc = self.store.clone();
+        let encoding_row = smooth_segment_row(
+            "dash-encoding",
+            "Output encoding",
             "Switch live output between Unicode UTF-8 and Bijoy ANSI",
-            arun_segmented_control(
-                "dash-encoding",
-                &[("Unicode", "Unicode"), ("BijoyAnsi", "Bijoy ANSI")],
-                current_encoding,
-                false,
-                appearance,
-                move |val, _, cx| {
-                    if val != current_encoding {
-                        store_enc.update(cx, |s, cx| {
-                            s.toggle_output_encoding(cx);
-                        });
-                    }
-                },
-            ),
+            &[("Unicode", "Unicode"), ("BijoyAnsi", "Bijoy ANSI")],
+            current_encoding,
+            false,
             appearance,
-        );
-
-        let preview_mode_row = dashboard_segmented_tile(
-            "Phonetic Preview Mode",
-            "Choose floating candidate popup or direct live inline typing",
-            arun_segmented_control(
-                "dash-preview-mode",
-                &[
-                    ("ClassicPreview", "Classic Preview"),
-                    ("LiveInline", "Live Inline"),
-                ],
-                current_preview_mode,
-                false,
-                appearance,
-                move |val, _, cx| {
-                    let mode = if val == "LiveInline" {
-                        TypingPreviewMode::LiveInline
-                    } else {
-                        TypingPreviewMode::ClassicPreview
-                    };
-                    store_preview_mode.update(cx, |s, cx| {
-                        s.set_preview_mode(mode, cx);
+            move |val, _, cx| {
+                if val != current_encoding {
+                    store_enc.update(cx, |s, cx| {
+                        s.toggle_output_encoding(cx);
                     });
-                },
-            ),
-            appearance,
+                }
+            },
         );
 
+        let store_preview_mode = self.store.clone();
+        let preview_mode_row = smooth_segment_row(
+            "dash-preview-mode",
+            "Phonetic preview mode",
+            "Floating candidate popup or direct inline transliteration",
+            &[
+                ("ClassicPreview", "Classic Preview"),
+                ("LiveInline", "Live Inline"),
+            ],
+            current_preview_mode,
+            false,
+            appearance,
+            move |val, _, cx| {
+                let mode = if val == "LiveInline" {
+                    TypingPreviewMode::LiveInline
+                } else {
+                    TypingPreviewMode::ClassicPreview
+                };
+                store_preview_mode.update(cx, |s, cx| {
+                    s.set_preview_mode(mode, cx);
+                });
+            },
+        );
+
+        let store_color_mode = self.store.clone();
+        let cfg_color = config.clone();
+        let active_theme_name = theme_display_name(&config.appearance.active_theme);
+        let color_mode_row = smooth_segment_row(
+            "dash-color-mode",
+            "Appearance mode",
+            format!("Switch {active_theme_name} between Light, Dark, or Like Windows"),
+            &[("dark", "Dark"), ("light", "Light"), ("system", "Like Windows")],
+            config.appearance.color_mode.as_str(),
+            false,
+            appearance,
+            move |val, _, cx| {
+                let mut next = cfg_color.clone();
+                next.appearance.color_mode = val.to_string();
+                store_color_mode.update(cx, |s, cx| {
+                    if s.update_config(next, cx).is_ok() {
+                        s.set_feedback(true, format!("Color mode set to {val}."), cx);
+                    }
+                });
+            },
+        );
+
+        let store_preview_win = self.store.clone();
         let cfg_preview = config.clone();
         let show_preview_row = arun_switch_row(
             "dash-show-preview-win",
-            "Show Phonetic Preview Window",
-            "Persist floating candidate popup preference in ARUN config",
+            "Show candidate popup window",
+            "Display floating candidate suggestions near text caret",
             config.phonetic.show_preview_window,
             false,
             appearance,
@@ -479,11 +281,12 @@ impl DashboardScreen {
             },
         );
 
+        let store_low_perf = self.store.clone();
         let cfg_perf = config.clone();
         let low_perf_row = arun_switch_row(
             "dash-low-perf",
-            "Low Performance Mode",
-            "Disable backdrop blur and heavy gradients for low-spec PCs",
+            "Low-performance mode",
+            "Use solid surfaces with zero backdrop blur for older hardware",
             config.appearance.low_performance_mode,
             false,
             appearance,
@@ -498,9 +301,10 @@ impl DashboardScreen {
             },
         );
 
+        let store_pause = self.store.clone();
         let pause_learning_row = arun_switch_row(
             "dash-pause-learning",
-            "Pause Local Word Learning",
+            "Pause local word learning",
             "Temporarily stop recording next-word predictions in SQLite",
             config.prediction.learning_paused,
             false,
@@ -522,209 +326,163 @@ impl DashboardScreen {
             },
         );
 
-        let cfg_color = config.clone();
-        let active_theme_name = theme_display_name(&config.appearance.active_theme);
-        let color_mode_row = dashboard_segmented_tile(
-            "Appearance Color Mode",
-            format!("Switch {active_theme_name} between System, Light, or Dark"),
-            arun_segmented_control(
-                "dash-color-mode",
-                &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
-                config.appearance.color_mode.as_str(),
-                false,
-                appearance,
-                move |val, _, cx| {
-                    let mut next = cfg_color.clone();
-                    next.appearance.color_mode = val.to_string();
-                    store_color_mode.update(cx, |s, cx| {
-                        if s.update_config(next, cx).is_ok() {
-                            s.set_feedback(true, format!("Color mode set to {val}."), cx);
-                        }
-                    });
-                },
-            ),
+        let store_topbar = self.store.clone();
+        let store_osk = self.store.clone();
+        let overlays_row = smooth_row(
+            "Desktop overlays",
+            "Quick launch floating tools without taking focus from apps",
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(arun_button(
+                    "dash-toggle-topbar",
+                    if topbar_visible {
+                        "Hide Top Bar"
+                    } else {
+                        "Show Top Bar"
+                    },
+                    if topbar_visible {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        store_topbar.update(cx, |s, cx| {
+                            let next = s.toggle_topbar(cx);
+                            s.set_feedback(
+                                true,
+                                if next {
+                                    "Floating Top Bar shown."
+                                } else {
+                                    "Floating Top Bar hidden."
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                ))
+                .child(arun_button(
+                    "dash-toggle-osk",
+                    if osk_visible {
+                        "Hide Keyboard"
+                    } else {
+                        "On-Screen Keyboard"
+                    },
+                    if osk_visible {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        store_osk.update(cx, |s, cx| {
+                            let next = s.toggle_osk(cx);
+                            s.set_feedback(
+                                true,
+                                if next {
+                                    "On-Screen Keyboard shown."
+                                } else {
+                                    "On-Screen Keyboard hidden."
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                )),
             appearance,
         );
 
-        let memory_footer = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text_primary)
-                                    .child("Prediction Memory & Privacy"),
-                            )
-                            .child(badge(
-                                format_memory_bytes(stats.memory_bytes),
-                                BadgeTone::Accent,
-                                appearance,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child(SharedString::from(format!(
-                                "{} words · {} bigrams · {} trigrams stored locally",
-                                format_count(stats.word_count),
-                                format_count(stats.bigram_count),
-                                format_count(stats.trigram_count),
-                            ))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(arun_button(
-                        "dash-open-prediction",
-                        "Privacy & Excluded Apps",
-                        ButtonVariant::Secondary,
-                        false,
-                        appearance,
-                        move |_, _, cx| {
-                            store_jump.update(cx, |s, cx| {
-                                s.set_active_tab(StudioTab::Prediction, cx);
-                            });
-                        },
-                    ))
-                    .child(arun_button(
-                        "dash-clear-history",
-                        "Clear Learned History",
-                        ButtonVariant::Danger,
-                        false,
-                        appearance,
-                        move |_, _, cx| {
-                            store_clear.update(cx, |s, cx| {
-                                let _ = s.clear_learned_history(cx);
-                            });
-                        },
-                    )),
-            );
+        let store_jump = self.store.clone();
+        let store_clear = self.store.clone();
+        let memory_row = smooth_row(
+            "Prediction memory & privacy",
+            SharedString::from(format!(
+                "{} words · {} bigrams · {} trigrams ({})",
+                format_count(stats.word_count),
+                format_count(stats.bigram_count),
+                format_count(stats.trigram_count),
+                format_memory_bytes(stats.memory_bytes),
+            )),
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(arun_button(
+                    "dash-open-prediction",
+                    "Excluded apps",
+                    ButtonVariant::Secondary,
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        store_jump.update(cx, |s, cx| {
+                            s.set_active_tab(StudioTab::Prediction, cx);
+                        });
+                    },
+                ))
+                .child(arun_button(
+                    "dash-clear-history",
+                    "Clear history",
+                    ButtonVariant::Danger,
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        store_clear.update(cx, |s, cx| {
+                            let _ = s.clear_learned_history(cx);
+                        });
+                    },
+                )),
+            appearance,
+        );
 
-        arun_card(appearance)
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .justify_between()
-                    .gap_3()
-                    .child(div().flex_1().min_w(px(220.0)).child(section_header(
-                        "Quick Settings",
-                        "Changes validate and persist atomically to ARUN config & live IME",
-                        None,
-                        appearance,
-                    )))
-                    .child(header_actions),
-            )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_3()
-                    .child(encoding_row)
-                    .child(preview_mode_row)
-                    .child(show_preview_row)
-                    .child(low_perf_row)
-                    .child(pause_learning_row)
-                    .child(color_mode_row),
-            )
-            .child(memory_footer)
+        let store_reset = self.store.clone();
+        let reset_row = smooth_action_row(
+            "dash-reset-defaults",
+            "Reset all settings",
+            "Restore factory defaults across keyboard, voice, and appearance",
+            "Reset defaults",
+            ButtonVariant::Secondary,
+            false,
+            appearance,
+            move |_, _, cx| {
+                store_reset.update(cx, |s, cx| {
+                    let _ = s.reset_config(cx);
+                });
+            },
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Quick settings", appearance))
+            .child(encoding_row)
+            .child(preview_mode_row)
+            .child(color_mode_row)
+            .child(show_preview_row)
+            .child(low_perf_row)
+            .child(pause_learning_row)
+            .child(section_label("Shortcuts & Storage", appearance))
+            .child(overlays_row)
+            .child(memory_row)
+            .child(reset_row)
     }
 }
 
 impl Render for DashboardScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = {
-            let snap = self.store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
+        let appearance = main_window_appearance(self.store.read(cx));
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2()
             .w_full()
-            .child(self.render_readiness_grid(&appearance, cx))
-            .child(self.render_quick_settings(&appearance, cx))
+            .child(self.render_overview_grid(&appearance, cx))
+            .child(self.render_quick_controls(&appearance, cx))
     }
-}
-
-fn dashboard_segmented_tile(
-    title: impl Into<SharedString>,
-    subtitle: impl Into<SharedString>,
-    control: impl IntoElement,
-    appearance: &ResolvedAppearance,
-) -> gpui::Div {
-    let p = &appearance.palette;
-    div()
-        .flex()
-        .flex_col()
-        .items_start()
-        .justify_between()
-        .gap_2p5()
-        .rounded(px(appearance.radius_md_px()))
-        .border_1()
-        .border_color(if appearance.is_glass_backdrop {
-            appearance.glass_border
-        } else {
-            p.border
-        })
-        .bg(if appearance.is_glass_backdrop {
-            appearance.glass_panel_bg
-        } else {
-            p.elevated
-        })
-        .px_4()
-        .py_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .w_full()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text_primary)
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.text_muted)
-                        .child(subtitle.into()),
-                ),
-        )
-        .child(control)
 }

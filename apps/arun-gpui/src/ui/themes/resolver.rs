@@ -3,9 +3,13 @@
 use arun_core::{AppearanceConfig, WindowKind};
 use gpui::Hsla;
 
-use super::color::{is_safe_font_name, is_valid_hex_color, parse_hex_hsla, rgba_to_hsla};
-use super::palette::{ColorMode, ThemePalette};
+use super::color::{
+    is_safe_font_name, is_valid_accent_value, is_valid_hex_color, parse_hex_hsla, rgb_u32_to_hsla,
+};
+use super::motion::{MotionProfile, MotionSpeed, MotionStyle};
+use super::palette::{AccentSource, BackdropMode, BorderStyle, ColorMode, SmoothPalette, ThemePalette};
 use super::registry::{find_theme, ThemeDefinition};
+use crate::platform::SystemLook;
 
 /// Validated custom canvas background mode for [`WindowKind::Main`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,12 +88,26 @@ pub struct ResolvedAppearance {
     pub motion_fast_ms: u16,
     /// Normal transition duration in milliseconds (`0` when `reduced_motion` is true).
     pub motion_normal_ms: u16,
+    /// Primary UI font family resolved from user preference or theme default.
+    pub ui_font: String,
     /// Sanitized Bangla font family name.
     pub bangla_font: String,
     /// Theme primary UI font family.
     pub font_ui: &'static str,
     /// Theme monospace font family.
     pub font_mono: &'static str,
+    /// Smooth spring physics profile derived from style, speed, intensity, and accessibility.
+    pub motion: MotionProfile,
+    /// Smooth dynamic HSL glass tokens for capsule rows, pills, tracks, and rims.
+    pub smooth: SmoothPalette,
+    /// Resolved backdrop strategy (`Live`, `Wallpaper`, or `Solid`).
+    pub backdrop_mode: BackdropMode,
+    /// Specular rim border clarity (`Normal`, `Clear`, or `Off`).
+    pub border_style: BorderStyle,
+    /// Source that supplied the active accent color (`Auto`, `Windows`, or `FixedHex`).
+    pub accent_source: AccentSource,
+    /// True when Windows High Contrast mode forced crisp accessibility borders & system colors.
+    pub high_contrast: bool,
     /// Low-performance mode flag (disables blur, transparency, and ambient glow).
     pub low_performance_mode: bool,
     /// No-transparency mode flag (forces opaque surfaces and disables blur).
@@ -139,6 +157,44 @@ impl ResolvedAppearance {
             f32::from(self.border_radius_px.saturating_add(4))
         }
     }
+
+    /// Standard Smooth row capsule corner radius (`14px`, scaled down to `0px` for sharp themes).
+    pub fn radius_capsule_px(&self) -> f32 {
+        if self.border_radius_px == 0 {
+            0.0
+        } else {
+            14.0
+        }
+    }
+}
+
+fn format_rgb_hex(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0x00FF_FFFF)
+}
+
+fn resolve_accent_choice(
+    raw_value: &str,
+    theme_default_hex: &str,
+    look: &SystemLook,
+    wallpaper_accent_rgb: Option<u32>,
+) -> (AccentSource, String) {
+    let trimmed = raw_value.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        let hex = wallpaper_accent_rgb
+            .map(format_rgb_hex)
+            .unwrap_or_else(|| theme_default_hex.to_string());
+        (AccentSource::Auto, hex)
+    } else if trimmed.eq_ignore_ascii_case("windows") {
+        let hex = look
+            .accent_rgb
+            .map(format_rgb_hex)
+            .unwrap_or_else(|| theme_default_hex.to_string());
+        (AccentSource::Windows, hex)
+    } else if is_valid_hex_color(trimmed) {
+        (AccentSource::FixedHex, trimmed.to_string())
+    } else {
+        (AccentSource::FixedHex, theme_default_hex.to_string())
+    }
 }
 
 /// Resolves effective visual tokens for `window_kind` by merging `config` with any
@@ -148,6 +204,21 @@ pub fn resolve_window_appearance(
     config: &AppearanceConfig,
     window_kind: WindowKind,
     system_is_dark: bool,
+) -> ResolvedAppearance {
+    let look = SystemLook {
+        dark: system_is_dark,
+        ..SystemLook::default()
+    };
+    resolve_window_appearance_with_look(config, window_kind, &look, None)
+}
+
+/// Resolves effective visual tokens using live Windows personalization (`look`) and
+/// optional dominant wallpaper hue (`wallpaper_accent_rgb`).
+pub fn resolve_window_appearance_with_look(
+    config: &AppearanceConfig,
+    window_kind: WindowKind,
+    look: &SystemLook,
+    wallpaper_accent_rgb: Option<u32>,
 ) -> ResolvedAppearance {
     let override_cfg = config.window_overrides.get(&window_kind);
 
@@ -175,23 +246,31 @@ pub fn resolve_window_appearance(
         .map(ColorMode::from_str_lossy)
         .unwrap_or_else(|| ColorMode::from_str_lossy(&config.color_mode));
 
-    let is_dark = theme.resolve_is_dark(color_mode, system_is_dark);
+    let high_contrast_colors = look.contrast;
+    let high_contrast = high_contrast_colors.is_some();
+    let is_dark = if let Some(hc) = high_contrast_colors {
+        rgb_u32_to_hsla(hc.background).l < 0.5
+    } else {
+        theme.resolve_is_dark(color_mode, look.dark)
+    };
 
     let override_accent = override_cfg
         .and_then(|o| o.accent_color.as_deref())
         .map(str::trim)
-        .filter(|s| is_valid_hex_color(s));
+        .filter(|s| is_valid_accent_value(s));
 
-    let global_accent = Some(config.accent_color.trim()).filter(|s| is_valid_hex_color(s));
+    let global_accent = Some(config.accent_color.trim()).filter(|s| is_valid_accent_value(s));
 
-    let accent_hex = if let Some(accent) = override_accent {
-        accent.to_string()
+    let (accent_source, accent_hex) = if let Some(hc) = high_contrast_colors {
+        (AccentSource::Windows, format_rgb_hex(hc.accent))
+    } else if let Some(accent) = override_accent {
+        resolve_accent_choice(accent, theme.default_accent_hex, look, wallpaper_accent_rgb)
     } else if has_theme_override {
-        theme.default_accent_hex.to_string()
+        (AccentSource::FixedHex, theme.default_accent_hex.to_string())
     } else if let Some(accent) = global_accent {
-        accent.to_string()
+        resolve_accent_choice(accent, theme.default_accent_hex, look, wallpaper_accent_rgb)
     } else {
-        theme.default_accent_hex.to_string()
+        (AccentSource::FixedHex, theme.default_accent_hex.to_string())
     };
 
     let raw_transparency = override_cfg
@@ -201,12 +280,47 @@ pub fn resolve_window_appearance(
 
     let low_performance_mode = config.low_performance_mode;
     let no_transparency_mode = config.no_transparency_mode;
-    let opaque_forced = low_performance_mode || no_transparency_mode;
+    let opaque_forced = low_performance_mode || no_transparency_mode || high_contrast;
 
     let surface_opacity = if opaque_forced {
         1.0
     } else {
         f32::from(transparency) / 255.0
+    };
+
+    let is_sharp_legacy_theme = matches!(
+        theme.id,
+        "minimalist-swiss" | "brutalist" | "retro-pixel"
+    );
+
+    let parsed_background = CustomBackground::from_config_str(&config.custom_background);
+    let custom_background = if !matches!(window_kind, WindowKind::Main) {
+        CustomBackground::None
+    } else if opaque_forced {
+        match parsed_background {
+            CustomBackground::SolidColor(color) => CustomBackground::SolidColor(color),
+            _ => CustomBackground::None,
+        }
+    } else {
+        parsed_background
+    };
+
+    let requested_backdrop = override_cfg
+        .and_then(|o| o.backdrop_mode.as_deref())
+        .map(BackdropMode::from_str_lossy)
+        .unwrap_or_else(|| BackdropMode::from_str_lossy(&config.backdrop_mode));
+    let has_solid_bg_override = matches!(custom_background, CustomBackground::SolidColor(_));
+    let backdrop_mode = if opaque_forced || has_solid_bg_override {
+        BackdropMode::Solid
+    } else if requested_backdrop == BackdropMode::Live && !look.transparency {
+        BackdropMode::Solid
+    } else {
+        requested_backdrop
+    };
+    let border_style = if (is_sharp_legacy_theme && backdrop_mode == BackdropMode::Solid) || high_contrast {
+        BorderStyle::Clear
+    } else {
+        BorderStyle::from_str_lossy(&config.border_style)
     };
 
     let is_overlay = !matches!(window_kind, WindowKind::Main);
@@ -216,7 +330,11 @@ pub fn resolve_window_appearance(
     let clamped_blur = config.blur_intensity.min(32);
 
     // Floating overlays avoid expensive backdrop blur for crisp, zero-lag Win32 rendering.
-    let blur_enabled = !is_overlay && config_blur_enabled && !opaque_forced && clamped_blur > 0;
+    let blur_enabled = !is_overlay
+        && config_blur_enabled
+        && !opaque_forced
+        && clamped_blur > 0
+        && backdrop_mode == BackdropMode::Live;
     let blur_px = if blur_enabled { clamped_blur } else { 0 };
 
     let border_radius_px = override_cfg
@@ -238,7 +356,13 @@ pub fn resolve_window_appearance(
         .min(100);
 
     let animation_intensity = config.animation_intensity.min(100);
-    let reduced_motion = config.reduced_motion || animation_intensity == 0;
+    let reduced_motion = config.reduced_motion
+        || animation_intensity == 0
+        || low_performance_mode
+        || !look.animations;
+    let motion_style = MotionStyle::from_str_lossy(&config.motion_style);
+    let motion_speed = MotionSpeed::from_str_lossy(&config.motion_speed);
+    let motion = MotionProfile::build(motion_style, motion_speed, animation_intensity, reduced_motion);
 
     let (motion_fast_ms, motion_normal_ms) = if reduced_motion {
         (0, 0)
@@ -250,16 +374,13 @@ pub fn resolve_window_appearance(
         )
     };
 
-    let parsed_background = CustomBackground::from_config_str(&config.custom_background);
-    let custom_background = if is_overlay {
-        CustomBackground::None
-    } else if opaque_forced {
-        match parsed_background {
-            CustomBackground::SolidColor(color) => CustomBackground::SolidColor(color),
-            _ => CustomBackground::None,
+    let ui_font = {
+        let trimmed = config.ui_font.trim();
+        if !trimmed.is_empty() && is_safe_font_name(trimmed) {
+            trimmed.to_string()
+        } else {
+            String::new()
         }
-    } else {
-        parsed_background
     };
 
     let bangla_font = if is_safe_font_name(&config.bangla_font) {
@@ -278,6 +399,26 @@ pub fn resolve_window_appearance(
         }
     }
 
+    if let Some(hc) = high_contrast_colors {
+        let bg = rgb_u32_to_hsla(hc.background);
+        let text = rgb_u32_to_hsla(hc.text);
+        let accent = rgb_u32_to_hsla(hc.accent);
+        let on_accent = rgb_u32_to_hsla(hc.on_accent);
+        let disabled = rgb_u32_to_hsla(hc.disabled);
+        palette.canvas = bg;
+        palette.elevated = bg;
+        palette.surface = bg;
+        palette.solid = bg;
+        palette.popup = bg;
+        palette.text_primary = text;
+        palette.text_secondary = disabled;
+        palette.text_muted = disabled;
+        palette.border = text;
+        palette.border_strong = accent;
+        palette.accent = accent;
+        palette.pill_text = on_accent;
+    }
+
     palette.surface_opacity = surface_opacity;
     if opaque_forced {
         palette.surface = palette.solid;
@@ -293,19 +434,48 @@ pub fn resolve_window_appearance(
         }
     }
 
-    let is_acrylic_theme = matches!(
-        theme.id,
-        "liquid-glass" | "glassmorphism" | "macos-inspired" | "aurora-gradient"
-    );
-    let is_mica_theme = matches!(
-        theme.id,
-        "windows-fluent" | "windows-11-light" | "windows-11-dark"
-    );
-    let has_solid_bg_override = matches!(custom_background, CustomBackground::SolidColor(_));
+    let tint_strength = ((f32::from(transparency) - 120.0) / 135.0)
+        .clamp(0.0, 1.0)
+        .mul_add(0.46, 0.22)
+        .clamp(0.20, 0.78);
+
+    let mut smooth = if let Some(hc) = high_contrast_colors {
+        SmoothPalette::contrast(hc)
+    } else {
+        SmoothPalette::new(is_dark, palette.accent, tint_strength, border_style)
+    };
+
+    if backdrop_mode == BackdropMode::Solid && !high_contrast {
+        let card_solid = super::color::hsla_over(palette.surface, palette.solid);
+        let hover_solid = super::color::hsla_over(palette.hover, palette.solid);
+        let well_solid = super::color::hsla_over(palette.elevated, palette.solid);
+        smooth.solid = palette.solid;
+        smooth.tint_top = palette.canvas;
+        smooth.tint_bottom = well_solid;
+        smooth.card = card_solid;
+        smooth.card_hover = hover_solid;
+        smooth.well = well_solid;
+        smooth.raised = well_solid;
+        smooth.line = palette.border;
+        smooth.edge = if theme.default_border_width_px > 0 || is_sharp_legacy_theme {
+            Some(palette.border)
+        } else {
+            Some(palette.border.alpha(0.75))
+        };
+        smooth.rim_top = palette.highlight;
+        smooth.rim_bottom = palette.border;
+        smooth.text = palette.text_primary;
+        smooth.dim = palette.text_secondary;
+        smooth.faint = palette.text_muted;
+        smooth.accent = palette.accent;
+        smooth.accent_fill = palette.accent;
+        smooth.on_accent = palette.pill_text;
+    }
+
     let is_glass_backdrop = !is_overlay
         && blur_enabled
         && !has_solid_bg_override
-        && (is_acrylic_theme || is_mica_theme);
+        && backdrop_mode == BackdropMode::Live;
 
     let (
         window_wash,
@@ -315,56 +485,31 @@ pub fn resolve_window_appearance(
         glass_card_bg,
         glass_border,
         glass_specular,
-    ) = if is_glass_backdrop {
-        let t = ((f32::from(transparency) - 120.0) / 135.0).clamp(0.0, 1.0);
-        if is_dark {
-            // Dark Glass & Dark Mica: deep obsidian/slate veil over live DWM blur with crisp white rims.
-            let wash_a = if is_acrylic_theme {
-                0.18 + 0.24 * t
-            } else {
-                0.28 + 0.26 * t
-            };
-            (
-                palette.canvas.alpha(wash_a),
-                palette.elevated.alpha(0.32 + 0.24 * t),
-                palette.elevated.alpha(0.26 + 0.22 * t),
-                palette.elevated.alpha(0.30 + 0.24 * t),
-                palette.surface.alpha(0.46 + 0.26 * t),
-                rgba_to_hsla(255, 255, 255, 0.14),
-                rgba_to_hsla(255, 255, 255, 0.20),
-            )
-        } else {
-            // Light Glass & Light Mica: airy frosted crystal veil with luminous top specular glint.
-            let wash_a = if is_acrylic_theme {
-                0.24 + 0.26 * t
-            } else {
-                0.34 + 0.28 * t
-            };
-            (
-                palette.canvas.alpha(wash_a),
-                rgba_to_hsla(255, 255, 255, 0.44 + 0.22 * t),
-                rgba_to_hsla(255, 255, 255, 0.36 + 0.20 * t),
-                rgba_to_hsla(255, 255, 255, 0.42 + 0.22 * t),
-                palette.surface.alpha(0.56 + 0.24 * t),
-                rgba_to_hsla(255, 255, 255, 0.72),
-                rgba_to_hsla(255, 255, 255, 0.94),
-            )
-        }
-    } else if !opaque_forced && (is_acrylic_theme || is_mica_theme) {
-        // Floating overlays & blur-disabled translucent mode keep crisp legibility + subtle rim glint.
-        let specular = if is_dark {
-            rgba_to_hsla(255, 255, 255, 0.15)
-        } else {
-            rgba_to_hsla(255, 255, 255, 0.86)
-        };
+    ) = if is_glass_backdrop
+        || (!is_overlay && backdrop_mode == BackdropMode::Wallpaper && !opaque_forced)
+    {
         (
-            palette.canvas,
-            palette.elevated,
-            palette.elevated,
-            palette.elevated,
-            palette.surface,
-            palette.border,
-            specular,
+            smooth.tint_top,
+            smooth.tint_top,
+            smooth.tint_bottom.alpha((smooth.tint_bottom.a * 0.92).clamp(0.18, 0.95)),
+            smooth.tint_top,
+            smooth.card,
+            smooth.line,
+            smooth.rim_top,
+        )
+    } else if backdrop_mode == BackdropMode::Solid {
+        (
+            smooth.solid,
+            smooth.solid,
+            smooth.well,
+            smooth.raised,
+            smooth.card,
+            smooth.line,
+            if opaque_forced {
+                Hsla::transparent_black()
+            } else {
+                smooth.rim_top.alpha(0.22)
+            },
         )
     } else {
         (
@@ -401,9 +546,16 @@ pub fn resolve_window_appearance(
         animation_intensity,
         motion_fast_ms,
         motion_normal_ms,
+        ui_font,
         bangla_font,
         font_ui: theme.font_ui,
         font_mono: theme.font_mono,
+        motion,
+        smooth,
+        backdrop_mode,
+        border_style,
+        accent_source,
+        high_contrast,
         low_performance_mode,
         no_transparency_mode,
         reduced_motion,

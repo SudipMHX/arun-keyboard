@@ -1484,10 +1484,14 @@ pub fn import_theme_preset(
         }
         pkg.appearance
     } else {
-        const KNOWN_APPEARANCE_KEYS: [&str; 15] = [
+        const KNOWN_APPEARANCE_KEYS: [&str; 20] = [
             "active_theme",
             "color_mode",
             "accent_color",
+            "backdrop_mode",
+            "border_style",
+            "motion_style",
+            "motion_speed",
             "custom_background",
             "transparency",
             "blur_enabled",
@@ -1495,6 +1499,7 @@ pub fn import_theme_preset(
             "border_radius",
             "shadow_intensity",
             "animation_intensity",
+            "ui_font",
             "bangla_font",
             "low_performance_mode",
             "no_transparency_mode",

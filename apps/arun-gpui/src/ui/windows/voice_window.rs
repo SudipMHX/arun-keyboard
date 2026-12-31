@@ -1,13 +1,17 @@
 //! Non-activating floating Voice Typing pill overlay driven purely by runtime events.
 
 use arun_core::{VoiceState, WindowKind};
-use gpui::{div, prelude::*, px, Context, Entity, FontWeight, Render, Role, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, AnimationExt, Context, Entity, FontWeight, Render, Role, SharedString,
+    SpringAnimation, Window,
+};
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, BadgeTone, GlassElevation,
+    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, ui_font_family, BadgeTone,
+    GlassElevation,
 };
-use crate::ui::themes::resolve_window_appearance;
+use crate::ui::themes::resolve_window_appearance_with_look;
 
 const WAVEFORM_WEIGHTS: [f32; 5] = [0.45, 0.78, 1.0, 0.78, 0.45];
 
@@ -31,10 +35,11 @@ impl Render for VoicePillWindowView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (appearance, pill, voice_level, voice_speech_active) = {
             let s = self.store.read(cx);
-            let appearance = resolve_window_appearance(
+            let appearance = resolve_window_appearance_with_look(
                 &s.config.appearance,
                 WindowKind::Voice,
-                s.system_is_dark,
+                &s.system_look,
+                s.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
             );
             (
                 appearance,
@@ -70,14 +75,15 @@ impl Render for VoicePillWindowView {
         let provider_label = format_provider_short_label(&pill.provider_id, &pill.provider_name);
         let language_tag = format_language_tag(&pill.language);
 
+        let follow_cfg = appearance.motion.follow.to_gpui_config();
         let waveform = div()
             .flex()
             .items_center()
             .gap(px(3.0))
             .h(px(22.0))
-            .px_1p5()
-            .rounded(px(appearance.radius_sm_px()))
-            .bg(p.elevated)
+            .px_2()
+            .rounded_full()
+            .bg(appearance.smooth.well)
             .children((0..WAVEFORM_WEIGHTS.len()).map(|idx| {
                 let bar_h = compute_bar_height_px(
                     idx,
@@ -89,12 +95,21 @@ impl Render for VoicePillWindowView {
                 let bar_color = if is_error {
                     p.danger
                 } else if effective_speech_active || is_listening {
-                    p.accent
+                    appearance.smooth.accent_fill
                 } else {
-                    p.text_muted
+                    appearance.smooth.dim
                 };
 
-                div().w(px(3.5)).h(px(bar_h)).rounded_full().bg(bar_color)
+                div()
+                    .w(px(3.5))
+                    .h(px(bar_h))
+                    .rounded_full()
+                    .bg(bar_color)
+                    .with_spring(
+                        ("voice-wave-bar", idx),
+                        SpringAnimation::new(follow_cfg).to(bar_h),
+                        |el, h| el.h(px(h.clamp(4.0, 20.0))),
+                    )
             }));
 
         let mut right_controls = div().flex().items_center().flex_shrink_0().gap_1p5().child(
@@ -312,16 +327,21 @@ impl Render for VoicePillWindowView {
             .size_full()
             .px_3()
             .py_2()
-            .rounded(px(appearance.radius_md_px()))
+            .rounded(px(appearance.radius_capsule_px()))
             .border(px(border_w))
-            .border_color(if !appearance.no_transparency_mode {
-                appearance.glass_border
+            .border_color(
+                appearance
+                    .smooth
+                    .edge
+                    .unwrap_or_else(|| appearance.smooth.rim_top.alpha(0.38)),
+            )
+            .bg(if appearance.smooth.edge.is_some() {
+                p.popup
             } else {
-                p.border
+                appearance.smooth.solid.alpha(0.92)
             })
-            .bg(p.popup)
-            .text_color(p.text_primary)
-            .font_family(appearance.font_ui)
+            .text_color(appearance.smooth.text)
+            .font_family(ui_font_family(&appearance))
             .child(top_row)
             .child(bottom_row);
 

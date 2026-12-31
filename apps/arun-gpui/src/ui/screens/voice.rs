@@ -1,6 +1,6 @@
 //! Voice Typing Studio screen: live controls, STT providers, microphones, VAD timing, and Cloud BYOK.
 
-use arun_core::{TypingLanguage, VoiceState, WindowKind};
+use arun_core::{TypingLanguage, VoiceState};
 use arun_runtime::voice_runtime::{
     get_whisper_inventory, list_voice_microphones, list_voice_providers, list_web_speech_browsers,
 };
@@ -13,10 +13,11 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_switch_row, badge, bangla_font, section_header, ArunTextInput,
-    BadgeTone, ButtonVariant,
+    arun_button, arun_card, arun_switch_row, badge, bangla_font, section_header, tabular_numerals,
+    ArunTextInput, BadgeTone, ButtonVariant,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
 const SPOKEN_COMMANDS: [(&str, &str); 4] = [
     ("দাঁড়ি", "।"),
@@ -57,11 +58,7 @@ impl VoiceScreen {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let (appearance, voice_cfg, providers, microphones, browsers, whisper_inventory) = {
             let snap = store.read(cx);
-            let appearance = resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            );
+            let appearance = main_window_appearance(snap);
             let providers = list_voice_providers(&snap.state);
             let microphones = list_voice_microphones().unwrap_or_default();
             let browsers = list_web_speech_browsers();
@@ -109,11 +106,7 @@ impl VoiceScreen {
         let subscription = cx.observe(&store, |this, store, cx| {
             let (appearance, voice_cfg, providers, whisper_inventory) = {
                 let snap = store.read(cx);
-                let appearance = resolve_window_appearance(
-                    &snap.config.appearance,
-                    WindowKind::Main,
-                    snap.system_is_dark,
-                );
+                let appearance = main_window_appearance(snap);
                 let providers = list_voice_providers(&snap.state);
                 let whisper_inventory = get_whisper_inventory(&snap.state);
                 (
@@ -430,10 +423,8 @@ impl VoiceScreen {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
+                    .rounded(px(12.0))
+                    .bg(appearance.smooth.well)
                     .px_4()
                     .py_3()
                     .child(
@@ -445,13 +436,14 @@ impl VoiceScreen {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text_primary)
+                                    .text_color(appearance.smooth.text)
                                     .child("Live Audio Meter"),
                             )
                             .child(
                                 div()
                                     .font_family(appearance.font_mono)
-                                    .text_color(p.text_muted)
+                                    .font_features(tabular_numerals())
+                                    .text_color(appearance.smooth.dim)
                                     .child(SharedString::from(if voice_speech_active {
                                         format!("Speech Active · {meter_percent}%")
                                     } else {
@@ -462,15 +454,15 @@ impl VoiceScreen {
                     .child(
                         div()
                             .w_full()
-                            .h(px(10.0))
+                            .h(px(14.0))
                             .rounded_full()
-                            .bg(p.solid)
+                            .bg(appearance.smooth.track)
                             .overflow_hidden()
                             .child(div().h_full().w(relative(visual_level)).rounded_full().bg(
                                 if voice_speech_active {
-                                    p.accent
+                                    appearance.smooth.accent_fill
                                 } else {
-                                    p.accent_secondary
+                                    appearance.smooth.accent
                                 },
                             )),
                     ),
@@ -480,24 +472,22 @@ impl VoiceScreen {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
+                    .rounded(px(12.0))
+                    .bg(appearance.smooth.well)
                     .px_4()
                     .py_3()
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
+                            .text_color(appearance.smooth.text)
                             .child("Transcript Preview"),
                     )
                     .child(
                         div()
                             .font(bangla_font(appearance, FontWeight::SEMIBOLD))
                             .text_sm()
-                            .text_color(p.text_primary)
+                            .text_color(appearance.smooth.text)
                             .child(SharedString::from(transcript_text)),
                     ),
             );
@@ -977,7 +967,7 @@ impl VoiceScreen {
                     .justify_between()
                     .gap_2()
                     .child(div().flex_1().min_w(px(220.0)).child(section_header(
-                        "Browser Web Speech API — Select Browser",
+                        "Browser Web Speech API (Select Browser)",
                         "Opens a compact bridge window that hides once listening starts and auto-closes when Voice Typing stops",
                         None,
                         appearance,
@@ -1109,7 +1099,7 @@ impl VoiceScreen {
                 .justify_between()
                 .gap_2()
                 .child(div().flex_1().min_w(px(220.0)).child(section_header(
-                    "Local Whisper — Download Model & Runtime",
+                    "Local Whisper Models & Runtime",
                     SharedString::from(format!(
                         "Models folder: {} · For Bangla + English, download Small Q5 (~181 MB) or Large-v3 Turbo Q5 (~547 MB) rather than Tiny/Base.",
                         inv.models_dir
@@ -1132,7 +1122,7 @@ impl VoiceScreen {
                     let mb_tot = tot as f64 / (1024.0 * 1024.0);
                     let pct = (ratio * 100.0).round() as u32;
                     format!(
-                        "{}: {} — {:.1} / {:.1} MB ({pct}%)",
+                        "{}: {} · {:.1} / {:.1} MB ({pct}%)",
                         download.phase, download.label, mb_done, mb_tot
                     )
                 }
@@ -1983,7 +1973,7 @@ impl VoiceScreen {
                         div()
                             .text_size(px(11.0))
                             .text_color(p.text_muted)
-                            .child("Held strictly in RAM — never written to config.json or logs"),
+                            .child("Held strictly in RAM; never written to config.json or logs"),
                     ),
             )
             .child(key_actions);
@@ -2051,19 +2041,12 @@ impl VoiceScreen {
 
 impl Render for VoiceScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = {
-            let snap = self.store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
+        let appearance = main_window_appearance(self.store.read(cx));
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .w_full()
             .child(self.render_studio_card(&appearance, cx))
             .child(self.render_providers_card(&appearance, cx))

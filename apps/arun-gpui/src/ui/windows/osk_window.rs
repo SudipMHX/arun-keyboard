@@ -4,15 +4,19 @@ use arun_core::{InputMethodMode, TypingLanguage, WindowKind};
 use arun_layouts::{KeyCode, LayoutDefinition};
 use arun_runtime::services::{get_layout_definition, list_layouts, LayoutSummary};
 use gpui::{
-    div, prelude::*, px, Context, Entity, FontWeight, Hsla, Render, Role, SharedString, Window,
+    div, prelude::*, px, AnimationExt, Context, Entity, FontWeight, Hsla, Render, Role,
+    SharedString, Window,
 };
 
 use crate::app_bridge::ArunStore;
+use crate::platform::extract_hwnd;
 use crate::ui::components::{
-    arun_keycap_button, badge, bangla_font, glass_specular_sheen, layered_glass_shadow, BadgeTone,
-    GlassElevation, KeycapState,
+    arun_keycap_button, badge, bangla_font, glass_specular_sheen, layered_glass_shadow,
+    overlay_backdrop_layer, overlay_backdrop_mode_switcher, overlay_surface_border_color,
+    ui_font_family, BadgeTone, GlassElevation, KeycapState,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::themes::{resolve_window_appearance_with_look, BackdropMode, ResolvedAppearance};
+use crate::ui::windows::should_osk_use_acrylic;
 
 /// Physical keycap specification matching `apps/arun-desktop/src/lib/keyboardLayout.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,9 +198,10 @@ impl OskWindowView {
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let s = &appearance.smooth;
         let p = &appearance.palette;
-        let hover_bg = p.hover;
-        let border_strong = p.border_strong;
+        let hover_bg = s.card_hover;
+        let border_strong = s.line;
         let danger_bg = p.danger_bg;
         let danger_fg = p.danger;
 
@@ -212,8 +217,8 @@ impl OskWindowView {
                     .px_2()
                     .py_0p5()
                     .rounded(px(appearance.radius_sm_px()))
-                    .bg(p.accent)
-                    .text_color(p.pill_text)
+                    .bg(s.accent_fill)
+                    .text_color(s.on_accent)
                     .font(bangla_font(appearance, FontWeight::BOLD))
                     .text_xs()
                     .child("অরুণ"),
@@ -222,13 +227,25 @@ impl OskWindowView {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_primary)
+                    .text_color(s.text)
                     .child("Avro Mouse"),
             );
 
         if is_phonetic {
             left = left.child(badge("Phonetic Map", BadgeTone::Accent, appearance));
         }
+
+        let store_for_backdrop = self.store.clone();
+        let backdrop_switcher = overlay_backdrop_mode_switcher(
+            "osk-backdrop",
+            appearance.backdrop_mode,
+            appearance,
+            move |mode, _window, cx| {
+                store_for_backdrop.update(cx, |s, cx| {
+                    s.set_window_backdrop_mode(WindowKind::OnScreenKeyboard, mode, cx);
+                });
+            },
+        );
 
         let lang_btn = div()
             .id("osk-language-toggle")
@@ -248,14 +265,10 @@ impl OskWindowView {
             .border_color(if is_bangla {
                 Hsla::transparent_black()
             } else {
-                p.border
+                s.line
             })
-            .bg(if is_bangla { p.accent } else { p.elevated })
-            .text_color(if is_bangla {
-                p.pill_text
-            } else {
-                p.text_primary
-            })
+            .bg(if is_bangla { s.accent_fill } else { s.well })
+            .text_color(if is_bangla { s.on_accent } else { s.text })
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
@@ -286,13 +299,13 @@ impl OskWindowView {
             .py_0p5()
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_primary)
+            .border_color(s.line)
+            .bg(s.well)
+            .text_color(s.text)
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+            .hover(move |st| st.bg(hover_bg).border_color(border_strong))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.cached_layouts = list_layouts(&this.store.read(cx).state);
                 this.layout_menu_open = !this.layout_menu_open;
@@ -310,13 +323,13 @@ impl OskWindowView {
             .size(px(24.0))
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_muted)
+            .border_color(s.line)
+            .bg(s.well)
+            .text_color(s.dim)
             .text_xs()
             .font_weight(FontWeight::BOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
+            .hover(move |st| st.bg(danger_bg).text_color(danger_fg))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.layout_menu_open = false;
                 this.store.update(cx, |s, cx| {
@@ -332,13 +345,14 @@ impl OskWindowView {
             .gap_2()
             .pb_1p5()
             .border_b_1()
-            .border_color(p.border)
+            .border_color(s.line)
             .child(left)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1p5()
+                    .child(backdrop_switcher)
                     .child(lang_btn)
                     .child(layout_btn)
                     .child(close_btn),
@@ -350,9 +364,17 @@ impl OskWindowView {
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
-        let border_strong = p.border_strong;
+        let s = &appearance.smooth;
+        let hover_bg = s.card_hover;
+        let border_strong = s.line;
+        let chip_bg = if appearance.backdrop_mode == BackdropMode::Solid
+            || appearance.low_performance_mode
+            || appearance.no_transparency_mode
+        {
+            s.solid
+        } else {
+            s.card
+        };
 
         let kars = BANGLA_KARS.iter().enumerate().map(|(idx, (glyph, label))| {
             let text = *glyph;
@@ -369,13 +391,13 @@ impl OskWindowView {
                 .px_1()
                 .rounded(px(appearance.radius_sm_px().min(6.0)))
                 .border_1()
-                .border_color(p.border)
-                .bg(p.solid)
+                .border_color(s.line)
+                .bg(chip_bg)
                 .font(bangla_font(appearance, FontWeight::SEMIBOLD))
                 .text_sm()
-                .text_color(p.accent)
+                .text_color(s.accent)
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+                .hover(move |st| st.bg(hover_bg).border_color(border_strong))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.inject_text(text, cx);
                 }))
@@ -400,13 +422,13 @@ impl OskWindowView {
                     .px_1()
                     .rounded(px(appearance.radius_sm_px().min(6.0)))
                     .border_1()
-                    .border_color(p.border)
-                    .bg(p.solid)
+                    .border_color(s.line)
+                    .bg(chip_bg)
                     .font(bangla_font(appearance, FontWeight::SEMIBOLD))
                     .text_sm()
-                    .text_color(p.text_primary)
+                    .text_color(s.text)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+                    .hover(move |st| st.bg(hover_bg).border_color(border_strong))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.inject_text(text, cx);
                     }))
@@ -423,15 +445,15 @@ impl OskWindowView {
             .py_1()
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
+            .border_color(s.line)
+            .bg(s.well)
             .overflow_x_scroll()
             .child(
                 div()
                     .flex_shrink_0()
                     .font(bangla_font(appearance, FontWeight::BOLD))
                     .text_size(px(10.0))
-                    .text_color(p.text_muted)
+                    .text_color(s.faint)
                     .child("কার"),
             )
             .children(kars)
@@ -441,14 +463,14 @@ impl OskWindowView {
                     .w(px(1.0))
                     .h(px(16.0))
                     .mx_0p5()
-                    .bg(p.border),
+                    .bg(s.line),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .font(bangla_font(appearance, FontWeight::BOLD))
                     .text_size(px(10.0))
-                    .text_color(p.text_muted)
+                    .text_color(s.faint)
                     .child("ফলা"),
             )
             .children(falas)
@@ -515,9 +537,25 @@ impl OskWindowView {
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
-        let border_strong = p.border_strong;
+        let s = &appearance.smooth;
+        let hover_bg = s.card_hover;
+        let border_strong = s.line;
+        let mod_bg = if appearance.backdrop_mode == BackdropMode::Solid
+            || appearance.low_performance_mode
+            || appearance.no_transparency_mode
+        {
+            s.well
+        } else {
+            s.raised
+        };
+        let key_bg = if appearance.backdrop_mode == BackdropMode::Solid
+            || appearance.low_performance_mode
+            || appearance.no_transparency_mode
+        {
+            s.solid
+        } else {
+            s.card
+        };
 
         let shift_btn = div()
             .id("osk-shift-toggle")
@@ -533,17 +571,17 @@ impl OskWindowView {
             .border_color(if self.shift_active {
                 Hsla::transparent_black()
             } else {
-                p.border
+                s.line
             })
             .bg(if self.shift_active {
-                p.accent
+                s.accent_fill
             } else {
-                p.elevated
+                mod_bg
             })
             .text_color(if self.shift_active {
-                p.pill_text
+                s.on_accent
             } else {
-                p.text_primary
+                s.text
             })
             .text_xs()
             .font_weight(FontWeight::BOLD)
@@ -568,17 +606,17 @@ impl OskWindowView {
             .border_color(if self.altgr_active {
                 Hsla::transparent_black()
             } else {
-                p.border
+                s.line
             })
             .bg(if self.altgr_active {
-                p.accent
+                s.accent_fill
             } else {
-                p.elevated
+                mod_bg
             })
             .text_color(if self.altgr_active {
-                p.pill_text
+                s.on_accent
             } else {
-                p.text_primary
+                s.text
             })
             .text_xs()
             .font_weight(FontWeight::BOLD)
@@ -600,13 +638,13 @@ impl OskWindowView {
             .px_2p5()
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_secondary)
+            .border_color(s.line)
+            .bg(mod_bg)
+            .text_color(s.dim)
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+            .hover(move |st| st.bg(hover_bg).border_color(border_strong))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.send_key("tab", cx);
             }))
@@ -623,13 +661,13 @@ impl OskWindowView {
             .h(px(32.0))
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(p.border)
-            .bg(p.solid)
-            .text_color(p.text_secondary)
+            .border_color(s.line)
+            .bg(key_bg)
+            .text_color(s.dim)
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+            .hover(move |st| st.bg(hover_bg).border_color(border_strong))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.send_key("space", cx);
             }))
@@ -646,19 +684,19 @@ impl OskWindowView {
             .px_3()
             .rounded(px(appearance.radius_sm_px()))
             .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .text_color(p.text_primary)
+            .border_color(s.line)
+            .bg(mod_bg)
+            .text_color(s.text)
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).border_color(border_strong))
+            .hover(move |st| st.bg(hover_bg).border_color(border_strong))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.send_key("backspace", cx);
             }))
             .child("⌫ Backspace");
 
-        let accent_hover = p.accent.alpha(0.90);
+        let accent_hover = s.accent_fill.alpha(0.90);
         let enter_btn = div()
             .id("osk-key-enter")
             .role(Role::Button)
@@ -669,12 +707,12 @@ impl OskWindowView {
             .h(px(32.0))
             .px_3()
             .rounded(px(appearance.radius_sm_px()))
-            .bg(p.accent)
-            .text_color(p.pill_text)
+            .bg(s.accent_fill)
+            .text_color(s.on_accent)
             .text_xs()
             .font_weight(FontWeight::BOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(accent_hover))
+            .hover(move |st| st.bg(accent_hover))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.send_key("enter", cx);
             }))
@@ -712,9 +750,17 @@ impl OskWindowView {
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = &appearance.palette;
-        let hover_bg = p.hover;
+        let s = &appearance.smooth;
+        let hover_bg = s.card_hover;
         let border_w = f32::from(appearance.border_width_px.max(1));
+        let menu_bg = if appearance.backdrop_mode == BackdropMode::Solid
+            || appearance.low_performance_mode
+            || appearance.no_transparency_mode
+        {
+            s.solid
+        } else {
+            s.tint_bottom.alpha(0.94)
+        };
 
         let mut menu = div()
             .id("osk-layout-menu")
@@ -731,8 +777,8 @@ impl OskWindowView {
             .p_1()
             .rounded(px(appearance.radius_md_px()))
             .border(px(border_w))
-            .border_color(p.border_strong)
-            .bg(p.solid)
+            .border_color(overlay_surface_border_color(appearance))
+            .bg(menu_bg)
             .children(self.cached_layouts.iter().enumerate().map(|(idx, layout)| {
                 let selected = layout.id.eq_ignore_ascii_case(active_layout_id);
                 let layout_id = layout.id.clone();
@@ -744,15 +790,11 @@ impl OskWindowView {
                     .py_1()
                     .rounded(px(appearance.radius_sm_px()))
                     .bg(if selected {
-                        p.accent
+                        s.accent_fill
                     } else {
                         Hsla::transparent_black()
                     })
-                    .text_color(if selected {
-                        p.pill_text
-                    } else {
-                        p.text_primary
-                    })
+                    .text_color(if selected { s.on_accent } else { s.text })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
@@ -767,7 +809,7 @@ impl OskWindowView {
                     .child(SharedString::from(layout.name.clone()));
 
                 if !selected {
-                    item = item.hover(move |s| s.bg(hover_bg));
+                    item = item.hover(move |st| st.bg(hover_bg));
                 }
                 item
             }));
@@ -800,17 +842,26 @@ impl OskWindowView {
 }
 
 impl Render for OskWindowView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (appearance, typing_status) = {
-            let s = self.store.read(cx);
-            let appearance = resolve_window_appearance(
-                &s.config.appearance,
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (appearance, typing_status, wallpaper, live_acrylic) = {
+            let st = self.store.read(cx);
+            let appearance = resolve_window_appearance_with_look(
+                &st.config.appearance,
                 WindowKind::OnScreenKeyboard,
-                s.system_is_dark,
+                &st.system_look,
+                st.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
             );
-            (appearance, s.typing_status.clone())
+            let live_acrylic = should_osk_use_acrylic(st, &appearance);
+            (
+                appearance,
+                st.typing_status.clone(),
+                st.wallpaper.clone(),
+                live_acrylic,
+            )
         };
 
+        let hwnd = extract_hwnd(window);
+        let dpi_scale = window.scale_factor();
         let is_bangla = typing_status.language == TypingLanguage::Bangla;
         let active_id = active_layout_key(&typing_status.input_mode);
         let is_phonetic = active_id.eq_ignore_ascii_case("avrophonetic");
@@ -832,6 +883,12 @@ impl Render for OskWindowView {
 
         let p = &appearance.palette;
         let border_w = f32::from(appearance.border_width_px.max(1));
+        let outer_pad = if live_acrylic { 0.0 } else { 4.0 };
+        let surface_radius = if live_acrylic {
+            px(8.0)
+        } else {
+            px(appearance.radius_capsule_px())
+        };
 
         let mut surface = div()
             .relative()
@@ -841,16 +898,20 @@ impl Render for OskWindowView {
             .gap_1p5()
             .size_full()
             .p_2()
-            .rounded(px(appearance.radius_md_px()))
+            .rounded(surface_radius)
             .border(px(border_w))
-            .border_color(if !appearance.no_transparency_mode {
-                appearance.glass_border
-            } else {
-                p.border
-            })
-            .bg(p.popup)
-            .text_color(p.text_primary)
-            .font_family(appearance.font_ui)
+            .border_color(overlay_surface_border_color(&appearance))
+            .text_color(appearance.smooth.text)
+            .font_family(ui_font_family(&appearance))
+            .child(overlay_backdrop_layer(
+                &appearance,
+                surface_radius,
+                wallpaper.as_ref(),
+                hwnd,
+                dpi_scale,
+                (outer_pad, outer_pad),
+                0.86,
+            ))
             .child(self.render_header(is_bangla, is_phonetic, active_layout_name, &appearance, cx));
 
         if let Some(err) = &self.local_error {
@@ -889,22 +950,31 @@ impl Render for OskWindowView {
             .child(self.render_action_row(&appearance, cx));
 
         if self.layout_menu_open {
-            surface = surface.child(self.render_layout_dropdown(active_id, &appearance, cx));
+            surface = surface.child(
+                self.render_layout_dropdown(active_id, &appearance, cx)
+                    .with_animation(
+                        "osk-layout-menu-pop",
+                        appearance.motion.popover_animation(),
+                        |el, t| el.opacity(0.25 + 0.75 * t).pt(px((1.0 - t) * 4.0)),
+                    ),
+            );
         }
 
         if let Some(sheen) = glass_specular_sheen(&appearance) {
             surface = surface.child(sheen);
         }
 
-        let shadows = layered_glass_shadow(&appearance, GlassElevation::Overlay);
-        if !shadows.is_empty() {
-            surface = surface.shadow(shadows);
+        if !live_acrylic {
+            let shadows = layered_glass_shadow(&appearance, GlassElevation::Overlay);
+            if !shadows.is_empty() {
+                surface = surface.shadow(shadows);
+            }
         }
 
         div()
             .id("on-screen-keyboard")
             .size_full()
-            .p(px(4.0))
+            .p(px(outer_pad))
             .child(surface)
     }
 }

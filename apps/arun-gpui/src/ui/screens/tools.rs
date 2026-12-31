@@ -1,6 +1,5 @@
 //! Unicode <-> Bijoy 2000 Converter & Offline Bangla Spell Checker screen.
 
-use arun_core::WindowKind;
 use arun_runtime::services::{
     add_personal_word, check_spelling, convert_bijoy_to_unicode, convert_unicode_to_bijoy,
 };
@@ -12,10 +11,11 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, badge, bangla_font, section_header, ArunTextInput, BadgeTone,
-    ButtonVariant,
+    arun_button, badge, bangla_font, feedback_banner, section_label, smooth_row, ui_font_family,
+    ArunTextInput, BadgeTone, ButtonVariant,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConversionDirection {
@@ -40,10 +40,7 @@ pub struct ToolsScreen {
 impl ToolsScreen {
     /// Creates a new [`ToolsScreen`] subscribed to `store`.
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
-        let resolved = {
-            let s = store.read(cx);
-            resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark)
-        };
+        let resolved = main_window_appearance(store.read(cx));
 
         let weak_for_conv = cx.weak_entity();
         let converter_input = cx.new(|cx| {
@@ -92,15 +89,11 @@ impl ToolsScreen {
     }
 
     fn resolved_appearance(&self, cx: &Context<Self>) -> ResolvedAppearance {
-        let s = self.store.read(cx);
-        resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark)
+        main_window_appearance(self.store.read(cx))
     }
 
     fn sync_appearance(&mut self, store: &Entity<ArunStore>, cx: &mut Context<Self>) {
-        let resolved = {
-            let s = store.read(cx);
-            resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark)
-        };
+        let resolved = main_window_appearance(store.read(cx));
         self.converter_input
             .update(cx, |i, cx| i.set_appearance(resolved.clone(), cx));
         self.spell_input
@@ -225,74 +218,78 @@ impl ToolsScreen {
         cx.notify();
     }
 
-    fn render_converter_card(
+    fn render_converter_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> Div {
+        let smooth = &appearance.smooth;
         let is_uni_to_bijoy = self.direction == ConversionDirection::UnicodeToBijoy;
         let dir_label = if is_uni_to_bijoy {
-            "Unicode → Bijoy ANSI"
+            "Unicode -> Bijoy ANSI"
         } else {
-            "Bijoy ANSI → Unicode"
+            "Bijoy ANSI -> Unicode"
         };
         let input_label = if is_uni_to_bijoy {
-            "Unicode Bangla Input"
+            "Unicode Bangla input"
         } else {
-            "Bijoy ANSI Input"
+            "Bijoy ANSI input"
         };
         let output_label = if is_uni_to_bijoy {
-            "Bijoy ANSI Output"
+            "Bijoy ANSI output"
         } else {
-            "Unicode Bangla Output"
+            "Unicode Bangla output"
         };
 
-        let header_row = div()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .justify_between()
-            .gap_3()
-            .child(section_header(
-                "Unicode ↔ Bijoy 2000 Converter",
-                "Convert between modern Unicode Bangla and legacy Bijoy ANSI encoding",
-                None,
-                appearance,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(badge(dir_label, BadgeTone::Accent, appearance))
-                    .child(arun_button(
-                        "converter-swap",
-                        "Swap",
-                        ButtonVariant::Secondary,
-                        false,
-                        appearance,
-                        cx.listener(|this, _, _window, cx| this.handle_swap_direction(cx)),
-                    )),
-            );
+        let mode_row = smooth_row(
+            "Conversion direction",
+            "Convert cleanly between modern Unicode Bangla and legacy Bijoy ANSI",
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(badge(dir_label, BadgeTone::Accent, appearance))
+                .child(arun_button(
+                    "converter-swap",
+                    "Swap",
+                    ButtonVariant::Secondary,
+                    false,
+                    appearance,
+                    cx.listener(|this, _, _window, cx| this.handle_swap_direction(cx)),
+                ))
+                .child(arun_button(
+                    "converter-run",
+                    "Convert Now",
+                    ButtonVariant::Primary,
+                    false,
+                    appearance,
+                    cx.listener(|this, _, _window, cx| this.handle_convert_now(cx)),
+                )),
+            appearance,
+        );
 
         let output_display = if self.converter_output.is_empty() {
             div()
                 .text_xs()
-                .text_color(appearance.palette.text_muted)
+                .text_color(smooth.dim)
                 .child("Converted output will appear here…")
         } else {
             div()
                 .font(bangla_font(appearance, FontWeight::NORMAL))
                 .text_sm()
-                .text_color(appearance.palette.text_primary)
+                .text_color(smooth.text)
                 .child(SharedString::from(self.converter_output.clone()))
         };
 
-        let io_grid = div()
+        let mut io_capsule = div()
             .grid()
             .grid_cols(2)
             .gap_3()
             .w_full()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .font_family(ui_font_family(appearance))
+            .p_3p5()
             .child(
                 div()
                     .flex()
@@ -302,8 +299,8 @@ impl ToolsScreen {
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_secondary)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(smooth.dim)
                             .child(input_label),
                     )
                     .child(self.converter_input.clone()),
@@ -323,8 +320,8 @@ impl ToolsScreen {
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(appearance.palette.text_secondary)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(smooth.dim)
                                     .child(output_label),
                             )
                             .child(arun_button(
@@ -343,87 +340,86 @@ impl ToolsScreen {
                             .max_h(px(220.0))
                             .overflow_y_scroll()
                             .p_3()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(appearance.palette.border)
-                            .bg(appearance.palette.elevated)
+                            .rounded(px(10.0))
+                            .bg(smooth.well)
                             .child(output_display),
                     ),
             );
 
-        let footer = div().flex().justify_end().child(arun_button(
-            "converter-run",
-            "Convert Now",
-            ButtonVariant::Primary,
-            false,
-            appearance,
-            cx.listener(|this, _, _window, cx| this.handle_convert_now(cx)),
-        ));
+        if let Some(edge) = smooth.edge {
+            io_capsule = io_capsule
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
 
-        arun_card(appearance)
-            .gap_3p5()
-            .child(header_row)
-            .child(io_grid)
-            .child(footer)
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Unicode <-> Bijoy 2000 Converter", appearance))
+            .child(mode_row)
+            .child(io_capsule)
     }
 
-    fn render_spell_checker_card(
+    fn render_spell_checker_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> Div {
-        let header_row = div()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .justify_between()
-            .gap_3()
-            .child(section_header(
-                "Bangla Spell Checker",
-                "Detect misspelled Bangla words with ranked correction suggestions",
-                None,
-                appearance,
-            ))
-            .child(arun_button(
+        let smooth = &appearance.smooth;
+
+        let header_row = smooth_row(
+            "Offline Bangla spell checker",
+            "Inspect spelling and replace or add words directly to your personal list",
+            arun_button(
                 "spell-check-run",
                 "Check Spelling",
                 ButtonVariant::Primary,
                 false,
                 appearance,
                 cx.listener(|this, _, _window, cx| this.handle_check_spelling(cx)),
-            ));
+            ),
+            appearance,
+        );
 
-        let mut card = arun_card(appearance)
-            .gap_3()
-            .child(header_row)
+        let mut input_capsule = div()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .p_3()
             .child(self.spell_input.clone());
 
+        if let Some(edge) = smooth.edge {
+            input_capsule = input_capsule
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
+
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Bangla Spell Checker", appearance))
+            .child(header_row)
+            .child(input_capsule);
+
         if let Some(err) = &self.spell_error {
-            card = card.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .bg(appearance.palette.danger_bg)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.danger)
-                    .child(SharedString::from(err.clone())),
-            );
+            sec = sec.child(feedback_banner(true, err, appearance, cx.listener(
+                |this, _, _window, cx| {
+                    this.spell_error = None;
+                    cx.notify();
+                },
+            )));
         }
 
         if let Some(note) = &self.spell_status_note {
-            card = card.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .bg(appearance.palette.success_bg)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.success)
-                    .child(SharedString::from(note.clone())),
-            );
+            sec = sec.child(feedback_banner(false, note, appearance, cx.listener(
+                |this, _, _window, cx| {
+                    this.spell_status_note = None;
+                    cx.notify();
+                },
+            )));
         }
 
         if let Some(report) = &self.spell_report {
@@ -440,12 +436,10 @@ impl ToolsScreen {
             let mut report_box = div()
                 .flex()
                 .flex_col()
-                .gap_2p5()
+                .gap_2()
                 .p_3p5()
-                .rounded(px(appearance.radius_md_px()))
-                .border_1()
-                .border_color(appearance.palette.border)
-                .bg(appearance.palette.elevated)
+                .rounded(px(appearance.radius_capsule_px()))
+                .bg(smooth.card)
                 .child(
                     div()
                         .flex()
@@ -455,8 +449,8 @@ impl ToolsScreen {
                         .child(
                             div()
                                 .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(appearance.palette.text_secondary)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(smooth.dim)
                                 .child(format!("Checked {} Bangla words", report.total_tokens)),
                         )
                         .child(status_badge),
@@ -469,10 +463,8 @@ impl ToolsScreen {
                     .flex_col()
                     .gap_2()
                     .p_3()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.solid)
+                    .rounded(px(10.0))
+                    .bg(smooth.well)
                     .child(
                         div()
                             .flex()
@@ -482,9 +474,9 @@ impl ToolsScreen {
                             .gap_2()
                             .child(
                                 div()
-                                    .px_2()
+                                    .px_2p5()
                                     .py_0p5()
-                                    .rounded(px(appearance.radius_sm_px()))
+                                    .rounded(px(8.0))
                                     .bg(appearance.palette.danger_bg)
                                     .font(bangla_font(appearance, FontWeight::BOLD))
                                     .text_sm()
@@ -508,7 +500,7 @@ impl ToolsScreen {
                         div()
                             .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(appearance.palette.text_muted)
+                            .text_color(smooth.dim)
                             .child("Suggestions:"),
                     );
 
@@ -540,10 +532,10 @@ impl ToolsScreen {
                 report_box = report_box.child(token_card);
             }
 
-            card = card.child(report_box);
+            sec = sec.child(report_box);
         }
 
-        card
+        sec
     }
 }
 
@@ -554,9 +546,9 @@ impl Render for ToolsScreen {
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .w_full()
-            .child(self.render_converter_card(&appearance, cx))
-            .child(self.render_spell_checker_card(&appearance, cx))
+            .child(self.render_converter_section(&appearance, cx))
+            .child(self.render_spell_checker_section(&appearance, cx))
     }
 }

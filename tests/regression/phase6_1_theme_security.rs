@@ -80,6 +80,7 @@ fn export_and_import_theme_preset_roundtrip_all_13_themes_and_5_windows_persists
                     blur_enabled: Some(w_idx == 0),
                     border_radius: Some((w_idx as u8 * 4).min(32)),
                     shadow_intensity: Some((w_idx as u8 * 20).min(100)),
+                    backdrop_mode: Some("wallpaper".into()),
                 },
             );
         }
@@ -218,6 +219,15 @@ fn import_theme_preset_rejects_css_injection_bounds_schema_and_oversized_without
         },
     );
 
+    let mut bad_win_backdrop = base_appearance();
+    bad_win_backdrop.window_overrides.insert(
+        WindowKind::TopBar,
+        WindowAppearanceOverride {
+            backdrop_mode: Some("frosted".into()),
+            ..Default::default()
+        },
+    );
+
     for (label, bad_app) in [
         ("custom_background url()", bad_bg_url),
         ("custom_background http://", bad_bg_http),
@@ -238,6 +248,7 @@ fn import_theme_preset_rejects_css_injection_bounds_schema_and_oversized_without
         ("window_overrides bad theme_id", bad_win_theme),
         ("window_overrides bad border_radius", bad_win_radius),
         ("window_overrides bad shadow_intensity", bad_win_shadow),
+        ("window_overrides bad backdrop_mode", bad_win_backdrop),
     ] {
         let pkg = ThemePresetPackage {
             schema_version: 1,

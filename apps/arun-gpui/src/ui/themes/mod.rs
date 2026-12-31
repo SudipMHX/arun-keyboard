@@ -1,21 +1,30 @@
 //! 13-Theme Engine and per-window appearance resolver for ARUN GPUI.
 
 pub mod color;
+pub mod motion;
 pub mod palette;
 pub mod registry;
 pub mod resolver;
 
 pub use color::{
-    hex_rgb_to_hsla, is_safe_font_name, is_valid_hex_color, is_valid_theme_slug,
-    parse_color_to_hsla, parse_css_rgba, parse_hex_hsla, parse_hex_rgba, rgba_to_hsla,
+    accent_readable, accent_vivid, contrast_ratio, hex_rgb_to_hsla, hsla_hsl, hsla_hsla,
+    hsla_mix, hsla_over, is_safe_font_name, is_valid_accent_value, is_valid_hex_color,
+    is_valid_theme_slug, parse_color_to_hsla, parse_css_rgba, parse_hex_hsla, parse_hex_rgba,
+    pick_on_accent, relative_luminance, rgb_u32_to_hsla, rgba_to_hsla,
 };
-pub use palette::{ColorMode, ThemeCategory, ThemePalette};
+pub use motion::{MotionProfile, MotionSpeed, MotionStyle, SpringSpec};
+pub use palette::{
+    AccentSource, BackdropMode, BorderStyle, ColorMode, SmoothPalette, ThemeCategory, ThemePalette,
+};
 pub use registry::{
     all_themes, find_theme, theme_display_name, themes_by_category, AccentSwatch,
     SafeBackgroundOption, ThemeDefinition, BANGLA_FONT_OPTIONS, DEFAULT_BANGLA_FONT_FALLBACKS,
-    SAFE_BACKGROUND_OPTIONS, SUNRISE_ACCENT_SWATCHES,
+    SAFE_BACKGROUND_OPTIONS, SMOOTH_ACCENT_SWATCHES, SUNRISE_ACCENT_SWATCHES,
 };
-pub use resolver::{resolve_window_appearance, CustomBackground, ResolvedAppearance};
+pub use resolver::{
+    resolve_window_appearance, resolve_window_appearance_with_look, CustomBackground,
+    ResolvedAppearance,
+};
 
 #[cfg(test)]
 mod tests {
@@ -183,6 +192,7 @@ mod tests {
                 blur_enabled: Some(true),
                 border_radius: Some(4),
                 shadow_intensity: Some(85),
+                ..Default::default()
             },
         );
         cfg.window_overrides.insert(
@@ -326,5 +336,146 @@ mod tests {
         );
         assert_eq!(resolved_solid.palette.canvas, expected);
         assert_eq!(resolved_solid.bangla_font, "Noto Sans Bengali");
+    }
+
+    #[test]
+    fn smooth_palette_achieves_wcag_aa_and_respects_auto_and_windows_accents() {
+        for dark in [false, true] {
+            for swatch in SMOOTH_ACCENT_SWATCHES {
+                let raw = parse_hex_hsla(swatch.hex).unwrap();
+                let sp = SmoothPalette::new(dark, raw, 0.72, BorderStyle::Normal);
+                assert!(
+                    contrast_ratio(sp.text, sp.solid) >= 10.0,
+                    "primary text contrast too low for {}",
+                    swatch.hex
+                );
+                assert!(
+                    contrast_ratio(sp.accent, sp.solid) >= 4.5,
+                    "readable accent contrast < 4.5 for {}",
+                    swatch.hex
+                );
+                assert!(
+                    contrast_ratio(sp.on_accent, sp.accent_fill) >= 4.5,
+                    "on_accent contrast < 4.5 for {}",
+                    swatch.hex
+                );
+            }
+        }
+
+        let cfg_auto = AppearanceConfig {
+            accent_color: "auto".into(),
+            backdrop_mode: "wallpaper".into(),
+            border_style: "clear".into(),
+            motion_style: "calm".into(),
+            motion_speed: "snappy".into(),
+            ..Default::default()
+        };
+        let look = crate::platform::SystemLook {
+            dark: true,
+            transparency: true,
+            animations: true,
+            accent_rgb: Some(0x2563EB),
+            contrast: None,
+        };
+        let res_auto = resolve_window_appearance_with_look(
+            &cfg_auto,
+            WindowKind::Main,
+            &look,
+            Some(0xFFC72C),
+        );
+        assert_eq!(res_auto.accent_source, AccentSource::Auto);
+        assert_eq!(res_auto.accent_hex, "#FFC72C");
+        assert_eq!(res_auto.backdrop_mode, BackdropMode::Wallpaper);
+        assert_eq!(res_auto.border_style, BorderStyle::Clear);
+        assert_eq!(res_auto.motion.style, MotionStyle::Calm);
+        assert_eq!(res_auto.motion.speed, MotionSpeed::Snappy);
+        assert!(!res_auto.is_glass_backdrop);
+
+        let cfg_win = AppearanceConfig {
+            accent_color: "windows".into(),
+            ..Default::default()
+        };
+        let res_win =
+            resolve_window_appearance_with_look(&cfg_win, WindowKind::Main, &look, Some(0xFFC72C));
+        assert_eq!(res_win.accent_source, AccentSource::Windows);
+        assert_eq!(res_win.accent_hex, "#2563EB");
+
+        let hc_look = crate::platform::SystemLook {
+            dark: true,
+            transparency: true,
+            animations: false,
+            accent_rgb: None,
+            contrast: Some(crate::platform::ContrastColors {
+                background: 0x000000,
+                text: 0xFFFFFF,
+                accent: 0xFFFF00,
+                on_accent: 0x000000,
+                disabled: 0x00FF00,
+            }),
+        };
+        let res_hc = resolve_window_appearance_with_look(
+            &AppearanceConfig::default(),
+            WindowKind::Main,
+            &hc_look,
+            None,
+        );
+        assert!(res_hc.high_contrast);
+        assert_eq!(res_hc.backdrop_mode, BackdropMode::Solid);
+        assert!(res_hc.smooth.edge.is_some());
+        assert!(res_hc.reduced_motion);
+
+        // Selecting a theme in Solid mode adopts the theme's signature solid palette;
+        // switching to Live or Wallpaper uses Smooth glass regardless of previous sharp theme;
+        // per-window backdrop_mode overrides control overlays independently.
+        let mut solid_cyber = AppearanceConfig {
+            active_theme: "cyberpunk".into(),
+            backdrop_mode: "solid".into(),
+            ..Default::default()
+        };
+        solid_cyber.window_overrides.insert(
+            WindowKind::TopBar,
+            WindowAppearanceOverride {
+                backdrop_mode: Some("wallpaper".into()),
+                ..Default::default()
+            },
+        );
+        solid_cyber.window_overrides.insert(
+            WindowKind::OnScreenKeyboard,
+            WindowAppearanceOverride {
+                backdrop_mode: Some("live".into()),
+                ..Default::default()
+            },
+        );
+        let res_solid =
+            resolve_window_appearance_with_look(&solid_cyber, WindowKind::Main, &look, None);
+        assert_eq!(res_solid.backdrop_mode, BackdropMode::Solid);
+        assert!(!res_solid.is_glass_backdrop);
+        assert_eq!(
+            res_solid.smooth.solid,
+            find_theme("cyberpunk").dark.solid
+        );
+
+        let res_bar =
+            resolve_window_appearance_with_look(&solid_cyber, WindowKind::TopBar, &look, None);
+        assert_eq!(res_bar.backdrop_mode, BackdropMode::Wallpaper);
+
+        let res_osk = resolve_window_appearance_with_look(
+            &solid_cyber,
+            WindowKind::OnScreenKeyboard,
+            &look,
+            None,
+        );
+        assert_eq!(res_osk.backdrop_mode, BackdropMode::Live);
+
+        let swiss_live = AppearanceConfig {
+            active_theme: "minimalist-swiss".into(),
+            backdrop_mode: "live".into(),
+            blur_enabled: true,
+            ..Default::default()
+        };
+        let res_live =
+            resolve_window_appearance_with_look(&swiss_live, WindowKind::Main, &look, None);
+        assert_eq!(res_live.backdrop_mode, BackdropMode::Live);
+        assert!(res_live.is_glass_backdrop);
     }
 }

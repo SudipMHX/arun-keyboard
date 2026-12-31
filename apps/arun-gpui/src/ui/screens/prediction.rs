@@ -1,6 +1,5 @@
-//! Next-Word Prediction & Local Learning screen with SQLite stats and excluded apps editor.
+//! Next-Word Prediction & Local Learning screen with SQLite stats, trainer, and excluded apps.
 
-use arun_core::WindowKind;
 use arun_runtime::PredictionDbOverview;
 use gpui::{
     div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, PathPromptOptions, Role,
@@ -9,16 +8,16 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_segmented_control, arun_switch_row, badge, bangla_font,
-    section_header, ArunTextInput, BadgeTone, ButtonVariant,
+    arun_button, arun_switch_row, badge, bangla_font, section_label, smooth_row,
+    smooth_segment_row, tabular_numerals, ui_font_family, ArunTextInput, BadgeTone, ButtonVariant,
 };
-use crate::ui::screens::{format_count, format_memory_bytes};
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::{format_count, format_memory_bytes, main_window_appearance};
+use crate::ui::themes::ResolvedAppearance;
 
 const COMMON_EXCLUDED_APPS: [&str; 3] = ["keepassxc.exe", "1password.exe", "bitwarden.exe"];
 const DB_PREVIEW_LIMIT: usize = 16;
 
-/// Next-word prediction metrics, DB builder/explorer, privacy controls, and excluded-apps manager screen.
+/// Next-word prediction metrics, DB builder/explorer, privacy controls, and excluded-apps screen.
 pub struct PredictionScreen {
     store: Entity<ArunStore>,
     _subscription: Subscription,
@@ -35,11 +34,7 @@ impl PredictionScreen {
         let (appearance, db_overview) = {
             let snap = store.read(cx);
             (
-                resolve_window_appearance(
-                    &snap.config.appearance,
-                    WindowKind::Main,
-                    snap.system_is_dark,
-                ),
+                main_window_appearance(snap),
                 snap.list_prediction_db_entries(DB_PREVIEW_LIMIT)
                     .unwrap_or_default(),
             )
@@ -66,11 +61,7 @@ impl PredictionScreen {
             let (appearance, overview) = {
                 let snap = store.read(cx);
                 (
-                    resolve_window_appearance(
-                        &snap.config.appearance,
-                        WindowKind::Main,
-                        snap.system_is_dark,
-                    ),
+                    main_window_appearance(snap),
                     snap.list_prediction_db_entries(DB_PREVIEW_LIMIT)
                         .unwrap_or_default(),
                 )
@@ -184,7 +175,7 @@ impl PredictionScreen {
         });
     }
 
-    fn render_stats_card(
+    fn render_stats_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
@@ -196,7 +187,7 @@ impl PredictionScreen {
                 snap.state.get_prediction_stats().unwrap_or_default(),
             )
         };
-        let p = &appearance.palette;
+        let smooth = &appearance.smooth;
 
         let (status_label, status_tone) = if !pred_cfg.enabled {
             ("Disabled", BadgeTone::Warning)
@@ -207,157 +198,125 @@ impl PredictionScreen {
         };
 
         let store_seed = self.store.clone();
-        let seed_btn = arun_button(
-            "pred-seed-starter",
-            "Seed Bangla Starter DB",
-            ButtonVariant::Primary,
-            false,
-            appearance,
-            move |_, _, cx| {
-                store_seed.update(cx, |s, cx| {
-                    let _ = s.seed_starter_prediction_db(cx);
-                });
-            },
-        );
-
-        let import_btn = arun_button(
-            "pred-import-file",
-            "Import .txt File",
-            ButtonVariant::Secondary,
-            false,
-            appearance,
-            cx.listener(|this, _, _, cx| {
-                this.handle_import_corpus_file(cx);
-            }),
-        );
-
         let store_open_dir = self.store.clone();
-        let open_dir_btn = arun_button(
-            "pred-open-db-folder",
-            "Open DB Folder",
-            ButtonVariant::Secondary,
-            false,
-            appearance,
-            move |_, _, cx| {
-                let err_opt = store_open_dir.read(cx).open_prediction_db_folder().err();
-                if let Some(err) = err_opt {
-                    store_open_dir.update(cx, |s, cx| s.set_feedback(false, err, cx));
-                }
-            },
-        );
-
         let store_clear = self.store.clone();
-        let clear_btn = arun_button(
-            "pred-clear-history",
-            "Clear Learned History",
-            ButtonVariant::Danger,
-            false,
+
+        let status_row = smooth_row(
+            "Local SQLite N-gram engine",
+            "Offline next-word suggestions learned strictly on your device",
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(badge(status_label, status_tone, appearance))
+                .child(arun_button(
+                    "pred-seed-starter",
+                    "Seed Starter",
+                    ButtonVariant::Primary,
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        store_seed.update(cx, |s, cx| {
+                            let _ = s.seed_starter_prediction_db(cx);
+                        });
+                    },
+                ))
+                .child(arun_button(
+                    "pred-import-file",
+                    "Import .txt",
+                    ButtonVariant::Secondary,
+                    false,
+                    appearance,
+                    cx.listener(|this, _, _, cx| {
+                        this.handle_import_corpus_file(cx);
+                    }),
+                ))
+                .child(arun_button(
+                    "pred-open-db-folder",
+                    "DB Folder",
+                    ButtonVariant::Secondary,
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        let err_opt = store_open_dir.read(cx).open_prediction_db_folder().err();
+                        if let Some(err) = err_opt {
+                            store_open_dir.update(cx, |s, cx| s.set_feedback(false, err, cx));
+                        }
+                    },
+                ))
+                .child(arun_button(
+                    "pred-clear-history",
+                    "Clear",
+                    ButtonVariant::Danger,
+                    false,
+                    appearance,
+                    move |_, _, cx| {
+                        store_clear.update(cx, |s, cx| {
+                            let _ = s.clear_learned_history(cx);
+                        });
+                    },
+                )),
             appearance,
-            move |_, _, cx| {
-                store_clear.update(cx, |s, cx| {
-                    let _ = s.clear_learned_history(cx);
-                });
-            },
         );
 
         let metrics = [
-            ("Learned Words", format_count(stats.word_count), false),
+            ("Words", format_count(stats.word_count), false),
             ("Bigrams", format_count(stats.bigram_count), false),
             ("Trigrams", format_count(stats.trigram_count), false),
-            (
-                "Memory Footprint",
-                format_memory_bytes(stats.memory_bytes),
-                true,
-            ),
+            ("Memory", format_memory_bytes(stats.memory_bytes), true),
         ];
 
-        let mut metrics_grid = div().grid().grid_cols(4).gap_3();
+        let mut metrics_grid = div().grid().grid_cols(4).gap_2p5().w_full();
         for (label, value, accent_val) in metrics {
-            metrics_grid = metrics_grid.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
-                    .px_3p5()
-                    .py_2p5()
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_muted)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .font_family(appearance.font_mono)
-                            .text_base()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if accent_val { p.accent } else { p.text_primary })
-                            .child(SharedString::from(value)),
-                    ),
-            );
+            let mut tile = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded(px(appearance.radius_capsule_px()))
+                .bg(smooth.card)
+                .font_family(ui_font_family(appearance))
+                .font_features(tabular_numerals())
+                .px_3p5()
+                .py_2p5()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(smooth.dim)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if accent_val { smooth.accent } else { smooth.text })
+                        .child(SharedString::from(value)),
+                );
+            if let Some(edge) = smooth.edge {
+                tile = tile
+                    .border(px(f32::from(appearance.border_width_px.max(1))))
+                    .border_color(edge);
+            }
+            metrics_grid = metrics_grid.child(tile);
         }
 
-        arun_card(appearance)
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w(px(220.0))
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(p.text_primary)
-                                            .child("Next-Word Prediction & Local Learning"),
-                                    )
-                                    .child(badge(status_label, status_tone, appearance)),
-                            )
-                            .child(div().text_xs().text_color(p.text_muted).child(
-                                "100% offline N-gram engine stored locally in OS profile SQLite",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(seed_btn)
-                            .child(import_btn)
-                            .child(open_dir_btn)
-                            .child(clear_btn),
-                    ),
-            )
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Prediction Memory", appearance))
+            .child(status_row)
             .child(metrics_grid)
     }
 
-    fn render_db_builder_card(
+    fn render_db_builder_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = &appearance.palette;
+        let smooth = &appearance.smooth;
         let db_path_label = self
             .db_overview
             .db_path
@@ -366,7 +325,7 @@ impl PredictionScreen {
 
         let add_rule_btn = arun_button(
             "pred-add-rule-btn",
-            "+ Add Next-Word Rule",
+            "+ Add Rule",
             ButtonVariant::Primary,
             false,
             appearance,
@@ -389,7 +348,7 @@ impl PredictionScreen {
 
         let train_btn = arun_button(
             "pred-train-text-btn",
-            "Train DB from Text",
+            "Train from Text",
             ButtonVariant::Secondary,
             false,
             appearance,
@@ -407,29 +366,36 @@ impl PredictionScreen {
             }),
         );
 
-        let mut card = arun_card(appearance)
-            .gap_3p5()
-            .child(section_header(
-                "Build & Train Next-Word Suggestion DB",
-                SharedString::from(format!("SQLite file: {db_path_label}")),
-                None,
-                appearance,
-            ))
+        let mut builder = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .font_family(ui_font_family(appearance))
+            .p_4()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(smooth.faint)
+                    .child(SharedString::from(format!("SQLite file: {db_path_label}"))),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w(px(180.0)).child(self.rule_ctx_input.clone()))
+                    .child(div().flex_1().min_w(px(170.0)).child(self.rule_ctx_input.clone()))
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(p.accent)
-                            .child("→"),
+                            .text_color(smooth.accent)
+                            .child("->"),
                     )
-                    .child(div().flex_1().min_w(px(160.0)).child(self.rule_next_input.clone()))
+                    .child(div().flex_1().min_w(px(150.0)).child(self.rule_next_input.clone()))
                     .child(add_rule_btn),
             )
             .child(
@@ -447,33 +413,37 @@ impl PredictionScreen {
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(p.text_muted)
-                                    .child("Paste Bangla sentences or import a UTF-8 .txt file to build bigrams & trigrams."),
+                                    .text_color(smooth.faint)
+                                    .child("Paste Bangla text or import a UTF-8 file to grow bigrams and trigrams."),
                             )
                             .child(train_btn),
                     ),
             );
+
+        if let Some(edge) = smooth.edge {
+            builder = builder
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
 
         let entries = &self.db_overview.entries;
         if entries.top_bigrams.is_empty()
             && entries.top_trigrams.is_empty()
             && entries.top_words.is_empty()
         {
-            card = card.child(
+            builder = builder.child(
                 div()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
+                    .rounded(px(10.0))
+                    .bg(smooth.well)
                     .px_3p5()
                     .py_2p5()
                     .text_xs()
-                    .text_color(p.text_muted)
-                    .child("Your local Next-Word SQLite DB is currently empty. Click \"Seed Bangla Starter DB\" above or add/train sentences here."),
+                    .text_color(smooth.dim)
+                    .child("Local Next-Word DB is empty. Click \"Seed Starter\" or add rules above."),
             );
         } else {
-            let hover_bg = p.danger_bg;
-            let danger_fg = p.danger;
+            let hover_bg = appearance.palette.danger_bg;
+            let danger_fg = appearance.palette.danger;
 
             if !entries.top_bigrams.is_empty() {
                 let mut chips = div().flex().flex_wrap().gap_1p5();
@@ -485,19 +455,17 @@ impl PredictionScreen {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.elevated)
-                            .px_2p5()
+                            .rounded_full()
+                            .bg(smooth.well)
+                            .px_3()
                             .py_1()
                             .child(
                                 div()
                                     .font(bangla_font(appearance, FontWeight::MEDIUM))
                                     .text_xs()
-                                    .text_color(p.text_primary)
+                                    .text_color(smooth.text)
                                     .child(SharedString::from(format!(
-                                        "{} → {} ({})",
+                                        "{} -> {} ({})",
                                         bg.prev_word, bg.next_word, bg.frequency
                                     ))),
                             )
@@ -510,7 +478,7 @@ impl PredictionScreen {
                                     .px_1()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(p.text_muted)
+                                    .text_color(smooth.dim)
                                     .hover(move |s| s.bg(hover_bg).text_color(danger_fg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let ok = this
@@ -529,7 +497,7 @@ impl PredictionScreen {
                             ),
                     );
                 }
-                card = card.child(
+                builder = builder.child(
                     div()
                         .flex()
                         .flex_col()
@@ -538,8 +506,8 @@ impl PredictionScreen {
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_muted)
-                                .child("Top Bigram Suggestions (Previous Word → Next Word)"),
+                                .text_color(smooth.dim)
+                                .child("Top Bigram Suggestions"),
                         )
                         .child(chips),
                 );
@@ -556,19 +524,17 @@ impl PredictionScreen {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .rounded(px(appearance.radius_sm_px()))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.elevated)
-                            .px_2p5()
+                            .rounded_full()
+                            .bg(smooth.well)
+                            .px_3()
                             .py_1()
                             .child(
                                 div()
                                     .font(bangla_font(appearance, FontWeight::MEDIUM))
                                     .text_xs()
-                                    .text_color(p.text_primary)
+                                    .text_color(smooth.text)
                                     .child(SharedString::from(format!(
-                                        "{} {} → {} ({})",
+                                        "{} {} -> {} ({})",
                                         tg.w1, tg.w2, tg.next_word, tg.frequency
                                     ))),
                             )
@@ -581,7 +547,7 @@ impl PredictionScreen {
                                     .px_1()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(p.text_muted)
+                                    .text_color(smooth.dim)
                                     .hover(move |s| s.bg(hover_bg).text_color(danger_fg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let ok = this
@@ -600,7 +566,7 @@ impl PredictionScreen {
                             ),
                     );
                 }
-                card = card.child(
+                builder = builder.child(
                     div()
                         .flex()
                         .flex_col()
@@ -609,30 +575,36 @@ impl PredictionScreen {
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_muted)
-                                .child("Top Trigram Suggestions (Two Words → Next Word)"),
+                                .text_color(smooth.dim)
+                                .child("Top Trigram Suggestions"),
                         )
                         .child(chips),
                 );
             }
         }
 
-        card
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Train Next-Word Database", appearance))
+            .child(builder)
     }
 
-    fn render_controls_card(
+    fn render_controls_and_privacy_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let config = self.store.read(cx).config.clone();
-        let p = &appearance.palette;
+        let smooth = &appearance.smooth;
 
         let store_enabled = self.store.clone();
         let cfg_enabled = config.clone();
         let enabled_row = arun_switch_row(
             "pred-enabled",
-            "Enable Next-Word Prediction",
+            "Enable next-word prediction",
             "Show up to 5 Bangla word predictions after committing a word",
             config.prediction.enabled,
             false,
@@ -660,7 +632,7 @@ impl PredictionScreen {
         let cfg_learn = config.clone();
         let learn_row = arun_switch_row(
             "pred-learn-locally",
-            "Learn from My Typing Locally",
+            "Learn from my typing locally",
             "Improve future rankings using your on-device SQLite n-grams",
             config.prediction.learn_locally,
             false,
@@ -687,8 +659,8 @@ impl PredictionScreen {
         let store_pause = self.store.clone();
         let pause_row = arun_switch_row(
             "pred-pause-learning",
-            "Pause Local Learning",
-            "Temporarily freeze recording without losing existing learned words",
+            "Pause local learning",
+            "Temporarily freeze recording without clearing existing learned words",
             config.prediction.learning_paused,
             false,
             appearance,
@@ -712,89 +684,32 @@ impl PredictionScreen {
         let store_max = self.store.clone();
         let cfg_max = config.clone();
         let current_max = config.prediction.max_suggestions.clamp(1, 5).to_string();
-        let max_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
-                            .child("Max Suggestions"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child("Maximum next-word options shown (1–5)"),
-                    ),
-            )
-            .child(arun_segmented_control(
-                "pred-max-suggestions",
-                &[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5")],
-                &current_max,
-                false,
-                appearance,
-                move |val, _, cx| {
-                    if let Ok(count) = val.parse::<usize>() {
-                        let mut next = cfg_max.clone();
-                        next.prediction.max_suggestions = count;
-                        store_max.update(cx, |s, cx| {
-                            if s.update_config(next, cx).is_ok() {
-                                s.set_feedback(
-                                    true,
-                                    format!("Max predictions set to {count}."),
-                                    cx,
-                                );
-                            }
-                        });
-                    }
-                },
-            ));
+        let max_row = smooth_segment_row(
+            "pred-max-suggestions",
+            "Max suggestions",
+            "Maximum next-word options shown (1 to 5)",
+            &[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5")],
+            &current_max,
+            false,
+            appearance,
+            move |val, _, cx| {
+                if let Ok(count) = val.parse::<usize>() {
+                    let mut next = cfg_max.clone();
+                    next.prediction.max_suggestions = count;
+                    store_max.update(cx, |s, cx| {
+                        if s.update_config(next, cx).is_ok() {
+                            s.set_feedback(
+                                true,
+                                format!("Max predictions set to {count}."),
+                                cx,
+                            );
+                        }
+                    });
+                }
+            },
+        );
 
-        arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "Prediction & Learning Controls",
-                "Tune suggestion count and local learning privacy rules",
-                None,
-                appearance,
-            ))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_3()
-                    .child(enabled_row)
-                    .child(learn_row)
-                    .child(pause_row)
-                    .child(max_row),
-            )
-    }
-
-    fn render_excluded_apps_card(
-        &self,
-        appearance: &ResolvedAppearance,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let excluded_apps = self.store.read(cx).config.prediction.excluded_apps.clone();
-        let p = &appearance.palette;
-
+        let excluded_apps = config.prediction.excluded_apps;
         let remaining_presets: Vec<&'static str> = COMMON_EXCLUDED_APPS
             .iter()
             .copied()
@@ -817,14 +732,20 @@ impl PredictionScreen {
             }),
         );
 
-        let mut card = arun_card(appearance)
-            .gap_3p5()
-            .child(section_header(
-                "Excluded Sensitive Apps",
-                "Password fields are always skipped automatically. Add process names to never record or predict inside them.",
-                None,
-                appearance,
-            ))
+        let mut excluded_box = div()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .w_full()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .p_4()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(smooth.faint)
+                    .child("Password fields are skipped automatically. Add process names to exclude from learning or predictions."),
+            )
             .child(
                 div()
                     .flex()
@@ -834,12 +755,18 @@ impl PredictionScreen {
                     .child(add_btn),
             );
 
+        if let Some(edge) = smooth.edge {
+            excluded_box = excluded_box
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
+
         if !remaining_presets.is_empty() {
             let mut presets_row = div().flex().flex_wrap().items_center().gap_1p5().child(
                 div()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_muted)
+                    .text_color(smooth.dim)
                     .child("Quick add:"),
             );
             for preset in remaining_presets {
@@ -854,45 +781,41 @@ impl PredictionScreen {
                     }),
                 ));
             }
-            card = card.child(presets_row);
+            excluded_box = excluded_box.child(presets_row);
         }
 
         if excluded_apps.is_empty() {
-            card.child(
+            excluded_box = excluded_box.child(
                 div()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.elevated)
-                    .px_4()
-                    .py_3()
+                    .rounded(px(10.0))
+                    .bg(smooth.well)
+                    .px_3p5()
+                    .py_2p5()
                     .text_xs()
-                    .text_color(p.text_muted)
+                    .text_color(smooth.dim)
                     .child("No custom applications excluded yet."),
-            )
+            );
         } else {
             let mut chips = div().flex().flex_wrap().gap_2();
+            let hover_bg = appearance.palette.danger_bg;
+            let danger_fg = appearance.palette.danger;
             for (idx, app_name) in excluded_apps.into_iter().enumerate() {
                 let app_for_remove = app_name.clone();
-                let hover_bg = p.danger_bg;
-                let danger_fg = p.danger;
                 chips = chips.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .rounded(px(appearance.radius_sm_px()))
-                        .border_1()
-                        .border_color(p.border)
-                        .bg(p.elevated)
+                        .rounded_full()
+                        .bg(smooth.well)
                         .px_3()
-                        .py_1p5()
+                        .py_1()
                         .child(
                             div()
                                 .font_family(appearance.font_mono)
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_primary)
+                                .text_color(smooth.text)
                                 .child(SharedString::from(app_name.clone())),
                         )
                         .child(
@@ -907,7 +830,7 @@ impl PredictionScreen {
                                 .px_1()
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(p.text_muted)
+                                .text_color(smooth.dim)
                                 .hover(move |s| s.bg(hover_bg).text_color(danger_fg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_excluded_app(&app_for_remove, cx);
@@ -916,30 +839,35 @@ impl PredictionScreen {
                         ),
                 );
             }
-            card.child(chips)
+            excluded_box = excluded_box.child(chips);
         }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Prediction & Privacy", appearance))
+            .child(enabled_row)
+            .child(learn_row)
+            .child(pause_row)
+            .child(max_row)
+            .child(section_label("Excluded Sensitive Apps", appearance))
+            .child(excluded_box)
     }
 }
 
 impl Render for PredictionScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = {
-            let snap = self.store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
+        let appearance = main_window_appearance(self.store.read(cx));
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2p5()
             .w_full()
-            .child(self.render_stats_card(&appearance, cx))
-            .child(self.render_db_builder_card(&appearance, cx))
-            .child(self.render_controls_card(&appearance, cx))
-            .child(self.render_excluded_apps_card(&appearance, cx))
+            .child(self.render_stats_section(&appearance, cx))
+            .child(self.render_db_builder_section(&appearance, cx))
+            .child(self.render_controls_and_privacy_section(&appearance, cx))
     }
 }

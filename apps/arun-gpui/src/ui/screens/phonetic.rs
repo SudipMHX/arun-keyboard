@@ -1,35 +1,21 @@
-//! Avro Phonetic Engine screen: ranking mode, 7 behavior switches, and live phonetic tester.
+//! Avro Phonetic configuration and live transliteration tester screen.
 
-use arun_core::{CandidateItem, CandidateSource, PhoneticConfig, WindowKind};
+use arun_core::{CandidateItem, CandidateSource, PhoneticConfig};
 use arun_runtime::services::preview_phonetic;
-use gpui::{
-    div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, Role, SharedString,
-    Subscription, Window,
-};
+use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Subscription, Window};
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_switch_row, badge, bangla_font, section_header, ArunTextInput,
-    BadgeTone, ButtonVariant,
+    arun_button, arun_switch_row, badge, bangla_font, section_label, smooth_segment_row,
+    ui_font_family, ArunTextInput, BadgeTone, ButtonVariant,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
-const PHONETIC_MODES: [(&str, &str, &str); 3] = [
-    (
-        "char-and-dict",
-        "Char + Dictionary",
-        "Hybrid transliteration with Bangla dictionary & AutoCorrect ranking",
-    ),
-    (
-        "dictionary",
-        "Dictionary Focus",
-        "Prioritize matched Bangla dictionary & AutoCorrect entries",
-    ),
-    (
-        "only-char",
-        "Only Phonetic",
-        "Strict rule-based character transliteration without dictionary hints",
-    ),
+const PHONETIC_MODE_OPTIONS: [(&str, &str); 3] = [
+    ("char-and-dict", "Char + Dictionary"),
+    ("dictionary", "Dictionary Focus"),
+    ("only-char", "Only Phonetic"),
 ];
 
 const TESTER_EXAMPLES: [&str; 4] = ["ami", "arun", "bangla", "bangladesh"];
@@ -48,13 +34,10 @@ impl PhoneticScreen {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let (appearance, initial_candidates) = {
             let snap = store.read(cx);
-            let appearance = resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            );
-            let candidates = preview_phonetic(&snap.state, "ami");
-            (appearance, candidates)
+            (
+                main_window_appearance(snap),
+                preview_phonetic(&snap.state, "ami"),
+            )
         };
 
         let weak_self = cx.weak_entity();
@@ -77,13 +60,10 @@ impl PhoneticScreen {
         let subscription = cx.observe(&store, |this, store, cx| {
             let (appearance, candidates) = {
                 let snap = store.read(cx);
-                let appearance = resolve_window_appearance(
-                    &snap.config.appearance,
-                    WindowKind::Main,
-                    snap.system_is_dark,
-                );
-                let candidates = preview_phonetic(&snap.state, &this.tester_text);
-                (appearance, candidates)
+                (
+                    main_window_appearance(snap),
+                    preview_phonetic(&snap.state, &this.tester_text),
+                )
             };
             this.candidates = candidates;
             this.tester_input.update(cx, |input, cx| {
@@ -123,99 +103,48 @@ impl PhoneticScreen {
         });
     }
 
-    fn render_engine_card(
+    fn render_engine_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let phonetic = self.store.read(cx).config.phonetic.clone();
-        let p = &appearance.palette;
 
-        let mut mode_cards = div().grid().grid_cols(3).gap_2p5();
-        for (value, label, description) in PHONETIC_MODES {
-            let selected = phonetic.mode == value;
-            let store = self.store.clone();
-            let hover_bg = p.hover;
-            let focus_ring = p.accent;
-
-            let mut card = div()
-                .id(SharedString::from(format!("phonetic-mode-{value}")))
-                .role(Role::RadioButton)
-                .aria_selected(selected)
-                .aria_label(label)
-                .focusable()
-                .tab_stop(true)
-                .cursor(CursorStyle::PointingHand)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .rounded(px(appearance.radius_sm_px()))
-                .border_1()
-                .border_color(if selected { p.border_strong } else { p.border })
-                .bg(if selected { p.accent_soft } else { p.solid })
-                .p_3()
-                .focus_visible(move |s| s.border_2().border_color(focus_ring))
-                .on_click(move |_, _, cx| {
-                    Self::update_phonetic(&store, cx, "Phonetic ranking mode updated.", |cfg| {
-                        cfg.mode = value.to_string();
-                    });
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.text_primary)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(p.text_muted)
-                        .child(description),
-                );
-
-            if !selected {
-                card = card.hover(move |s| s.bg(hover_bg));
-            }
-            mode_cards = mode_cards.child(card);
-        }
-
-        let mode_panel = div()
-            .flex()
-            .flex_col()
-            .gap_2p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.elevated)
-            .p_4()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_primary)
-                    .child("Phonetic Ranking Mode"),
-            )
-            .child(mode_cards);
+        let store_mode = self.store.clone();
+        let mode_row = smooth_segment_row(
+            "phonetic-mode",
+            "Transliteration mode",
+            "Balance dictionary ranking with strict phonetic rule conversion",
+            &PHONETIC_MODE_OPTIONS,
+            phonetic.mode.as_str(),
+            false,
+            appearance,
+            move |value, _, cx| {
+                let owned = value.to_string();
+                Self::update_phonetic(&store_mode, cx, "Phonetic ranking mode updated.", |cfg| {
+                    cfg.mode = owned;
+                });
+            },
+        );
 
         let switches: [(&str, &str, &str, bool, &str); 7] = [
             (
                 "phonetic-show-preview",
-                "Show Candidate Preview Window",
+                "Show candidate preview window",
                 "Display floating candidate popup near caret while composing",
                 phonetic.show_preview_window,
                 "Phonetic preview window preference updated.",
             ),
             (
                 "phonetic-tab-browsing",
-                "Tab Candidate Browsing",
+                "Tab candidate browsing",
                 "Cycle phonetic candidates using the Tab key",
                 phonetic.tab_browsing,
                 "Tab candidate browsing updated.",
             ),
             (
                 "phonetic-save-candidates",
-                "Remember Selected Candidates",
+                "Remember selected candidates",
                 "Prioritize your previously chosen Bangla spellings",
                 phonetic.save_candidates,
                 "Candidate memory preference updated.",
@@ -229,7 +158,7 @@ impl PhoneticScreen {
             ),
             (
                 "phonetic-jo-nukta",
-                "Enable Jo + Nukta (য়) Mapping",
+                "Enable Jo + Nukta (য়) mapping",
                 "Map phonetic y/Y to য় when enabled",
                 phonetic.enable_jo_nukta,
                 "Jo + Nukta rule updated.",
@@ -243,17 +172,25 @@ impl PhoneticScreen {
             ),
             (
                 "phonetic-smart-quotes",
-                "Smart Typographic Quotes",
+                "Smart typographic quotes",
                 "Convert straight quotes into directional quotation marks",
                 phonetic.smart_quotes,
                 "Smart quotes preference updated.",
             ),
         ];
 
-        let mut switch_grid = div().grid().grid_cols(2).gap_3();
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Avro Phonetic Engine", appearance))
+            .child(mode_row)
+            .child(section_label("Composition & Punctuation", appearance));
+
         for (idx, (id, label, desc, checked, feedback_msg)) in switches.into_iter().enumerate() {
             let store = self.store.clone();
-            switch_grid = switch_grid.child(arun_switch_row(
+            col = col.child(arun_switch_row(
                 id,
                 label,
                 desc,
@@ -274,31 +211,15 @@ impl PhoneticScreen {
             ));
         }
 
-        arun_card(appearance)
-            .gap_4()
-            .child(section_header(
-                "Avro Phonetic Engine",
-                "Fine-tune English-to-Bangla transliteration, candidate window, and punctuation rules",
-                None,
-                appearance,
-            ))
-            .child(mode_panel)
-            .child(switch_grid)
+        col
     }
 }
 
 impl Render for PhoneticScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = {
-            let snap = self.store.read(cx);
-            resolve_window_appearance(
-                &snap.config.appearance,
-                WindowKind::Main,
-                snap.system_is_dark,
-            )
-        };
+        let appearance = main_window_appearance(self.store.read(cx));
+        let smooth = &appearance.smooth;
 
-        let p = &appearance.palette;
         let mut chips_row = div().flex().flex_wrap().items_center().gap_1p5();
         for sample in TESTER_EXAMPLES {
             let is_current = self.tester_text.trim() == sample;
@@ -325,13 +246,11 @@ impl Render for PhoneticScreen {
             div()
                 .flex()
                 .items_center()
-                .rounded(px(appearance.radius_md_px()))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.elevated)
+                .rounded(px(appearance.radius_capsule_px()))
+                .bg(smooth.well)
                 .p_3()
                 .text_xs()
-                .text_color(p.text_muted)
+                .text_color(smooth.dim)
                 .child("Enter Romanized text above to preview candidates.")
         } else {
             let mut row = div()
@@ -339,10 +258,8 @@ impl Render for PhoneticScreen {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .rounded(px(appearance.radius_md_px()))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.elevated)
+                .rounded(px(appearance.radius_capsule_px()))
+                .bg(smooth.well)
                 .p_3();
 
             for (idx, item) in self.candidates.iter().enumerate() {
@@ -354,71 +271,76 @@ impl Render for PhoneticScreen {
                     CandidateSource::Prediction => "Prediction",
                     CandidateSource::Raw => "Raw",
                 };
-                row = row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .rounded(px(appearance.radius_sm_px()))
-                        .border_1()
-                        .border_color(if is_top { p.border_strong } else { p.border })
-                        .bg(if is_top { p.accent_soft } else { p.solid })
-                        .px_3()
-                        .py_1p5()
-                        .child(
-                            div()
-                                .font(bangla_font(&appearance, FontWeight::BOLD))
-                                .text_base()
-                                .text_color(p.text_primary)
-                                .child(SharedString::from(item.text.clone())),
-                        )
-                        .child(badge(source_label, BadgeTone::Neutral, &appearance)),
-                );
+                let mut chip = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(px(10.0))
+                    .bg(if is_top {
+                        smooth.accent_glow
+                    } else {
+                        smooth.card
+                    })
+                    .px_3()
+                    .py_1p5()
+                    .child(
+                        div()
+                            .font(bangla_font(&appearance, FontWeight::BOLD))
+                            .text_base()
+                            .text_color(smooth.text)
+                            .child(SharedString::from(item.text.clone())),
+                    )
+                    .child(badge(source_label, BadgeTone::Neutral, &appearance));
+
+                if is_top {
+                    chip = chip.border_1().border_color(smooth.accent);
+                }
+                row = row.child(chip);
             }
             row
         };
 
-        let tester_card = arun_card(&appearance)
-            .gap_3p5()
+        let mut tester_capsule = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .font_family(ui_font_family(&appearance))
+            .p_4()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_start()
+                    .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap_2()
                     .child(
-                        div().flex_1().min_w(px(220.0)).child(section_header(
-                            "Live Phonetic Tester",
-                            "Test transliteration & dictionary candidates directly against the Rust engine",
-                            None,
-                            &appearance,
-                        )),
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(smooth.text)
+                            .child("Try transliteration"),
                     )
                     .child(chips_row),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_secondary)
-                            .child("Romanized Bangla Input"),
-                    )
-                    .child(self.tester_input.clone()),
-            )
+            .child(self.tester_input.clone())
             .child(results_box);
+
+        if let Some(edge) = smooth.edge {
+            tester_capsule = tester_capsule
+                .border(px(f32::from(appearance.border_width_px.max(1))))
+                .border_color(edge);
+        }
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2()
             .w_full()
-            .child(self.render_engine_card(&appearance, cx))
-            .child(tester_card)
+            .child(self.render_engine_section(&appearance, cx))
+            .child(section_label("Live Phonetic Tester", &appearance))
+            .child(tester_capsule)
     }
 }

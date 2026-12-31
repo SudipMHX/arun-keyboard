@@ -1,4 +1,5 @@
-//! Appearance Studio screen (`13-Theme Engine`, surfaces, typography, presets & per-window overrides).
+//! Appearance Studio screen: Smooth Glass & Motion controls, 13-Theme Engine, presets,
+//! typography, accessibility guards, and per-window customization.
 
 use std::fs;
 use std::path::PathBuf;
@@ -6,37 +7,38 @@ use std::path::PathBuf;
 use arun_core::{AppearanceConfig, WindowAppearanceOverride, WindowKind};
 use arun_runtime::services::{export_theme_preset, import_theme_preset, write_text_atomic};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, ClipboardItem, Context, Div, Entity,
-    FontWeight, PathPromptOptions, Render, SharedString, Stateful, Subscription, Window,
+    div, prelude::*, px, ClipboardItem, Context, CursorStyle, Div, Entity, FontWeight,
+    PathPromptOptions, Render, Role, Stateful, Subscription, Window,
 };
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, arun_segmented_control, arun_slider_row, arun_switch_row, badge,
-    bangla_font, card_box_shadow, glass_button, glass_panel, section_header, ArunTextInput,
-    BadgeTone, ButtonVariant,
+    arun_button, arun_card, arun_segmented_control, arun_slider_row, arun_switch_row,
+    bangla_font, feedback_banner, section_label, smooth_accent_row, smooth_row,
+    smooth_segment_row, smooth_select_row, smooth_slider_row, ArunTextInput, ButtonVariant,
 };
+use crate::ui::screens::main_window_appearance;
 use crate::ui::themes::{
-    all_themes, find_theme, is_valid_hex_color, resolve_window_appearance, themes_by_category,
-    ColorMode, ResolvedAppearance, ThemeCategory, ThemeDefinition, BANGLA_FONT_OPTIONS,
-    SAFE_BACKGROUND_OPTIONS, SUNRISE_ACCENT_SWATCHES,
+    all_themes, find_theme, is_safe_font_name, is_valid_hex_color, rgb_u32_to_hsla,
+    themes_by_category, BackdropMode, ColorMode, ResolvedAppearance, ThemeCategory,
+    ThemeDefinition, BANGLA_FONT_OPTIONS, SAFE_BACKGROUND_OPTIONS,
 };
 
 const WINDOW_TABS: [(WindowKind, &str, &str); 5] = [
     (
         WindowKind::Main,
         "Main Studio",
-        "Settings & configuration studio window",
+        "Settings and configuration studio window",
     ),
     (
         WindowKind::TopBar,
         "Floating Top Bar",
-        "Always-on-top compact mode & layout bar",
+        "Always-on-top compact language and layout pill",
     ),
     (
         WindowKind::Candidate,
         "Candidate Popup",
-        "Fast phonetic & prediction suggestion list",
+        "Fast phonetic and prediction suggestion popup",
     ),
     (
         WindowKind::Voice,
@@ -46,12 +48,36 @@ const WINDOW_TABS: [(WindowKind, &str, &str); 5] = [
     (
         WindowKind::OnScreenKeyboard,
         "On-Screen Keyboard",
-        "Interactive visual Bangla keyboard overlay",
+        "Visual Bangla keyboard overlay",
     ),
 ];
 
-const COLOR_MODE_OPTIONS: [(&str, &str); 3] =
-    [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+const THEME_POLARITY_OPTIONS: [(&str, &str); 3] = [
+    ("dark", "Dark"),
+    ("light", "Light"),
+    ("system", "Like Windows"),
+];
+
+const BACKDROP_OPTIONS: [(&str, &str); 3] = [
+    ("live", "Live"),
+    ("wallpaper", "Wallpaper"),
+    ("solid", "Solid"),
+];
+
+const BORDER_OPTIONS: [(&str, &str); 3] = [
+    ("normal", "Normal"),
+    ("clear", "Clear"),
+    ("off", "Off"),
+];
+
+const MOTION_STYLE_OPTIONS: [(&str, &str); 2] =
+    [("springy", "Springy"), ("calm", "Calm")];
+
+const MOTION_SPEED_OPTIONS: [(&str, &str); 3] = [
+    ("relaxed", "Relaxed"),
+    ("normal", "Normal"),
+    ("snappy", "Snappy"),
+];
 
 const OVERRIDE_MODE_OPTIONS: [(&str, &str); 4] = [
     ("", "Inherit"),
@@ -62,6 +88,13 @@ const OVERRIDE_MODE_OPTIONS: [(&str, &str); 4] = [
 
 const OVERRIDE_BLUR_OPTIONS: [(&str, &str); 3] =
     [("", "Inherit"), ("true", "Blur On"), ("false", "Blur Off")];
+
+const OVERRIDE_BACKDROP_OPTIONS: [(&str, &str); 4] = [
+    ("", "Inherit"),
+    ("live", "Live"),
+    ("wallpaper", "Wallpaper"),
+    ("solid", "Solid"),
+];
 
 fn window_kind_key(kind: WindowKind) -> &'static str {
     match kind {
@@ -84,23 +117,29 @@ fn has_window_override(ov: Option<&WindowAppearanceOverride>) -> bool {
         || o.blur_enabled.is_some()
         || o.border_radius.is_some()
         || o.shadow_intensity.is_some()
+        || o.backdrop_mode.is_some()
 }
 
-/// Appearance Studio screen managing the 13-theme engine, presets, sliders, typography,
-/// accessibility toggles, and independent per-window overrides.
+/// Appearance Studio screen managing Smooth Glass, Motion, 13 themes, presets, and overrides.
 pub struct AppearanceScreen {
     store: Entity<ArunStore>,
     selected_category: Option<ThemeCategory>,
     selected_window: WindowKind,
+    show_bangla_fonts: bool,
+    show_gallery: bool,
+    show_geometry: bool,
+    show_overrides: bool,
     exported_json: Option<String>,
     export_notice: Option<String>,
     import_open: bool,
     import_error: Option<String>,
     custom_bg_error: Option<String>,
+    ui_font_input: Entity<ArunTextInput>,
     accent_hex_input: Entity<ArunTextInput>,
     custom_bg_hex_input: Entity<ArunTextInput>,
     import_json_input: Entity<ArunTextInput>,
     window_accent_input: Entity<ArunTextInput>,
+    last_synced_ui_font: String,
     last_synced_accent: String,
     last_synced_bg: String,
     _store_subscription: Subscription,
@@ -111,12 +150,10 @@ impl AppearanceScreen {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let (appearance_cfg, resolved) = {
             let s = store.read(cx);
-            (
-                s.config.appearance.clone(),
-                resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark),
-            )
+            (s.config.appearance.clone(), main_window_appearance(s))
         };
 
+        let initial_ui_font = appearance_cfg.ui_font.clone();
         let initial_accent = appearance_cfg.accent_color.clone();
         let initial_bg = if is_valid_hex_color(&appearance_cfg.custom_background) {
             appearance_cfg.custom_background.clone()
@@ -129,6 +166,29 @@ impl AppearanceScreen {
             .get(&selected_window)
             .and_then(|o| o.accent_color.clone())
             .unwrap_or_default();
+
+        let weak_for_ui_font = cx.weak_entity();
+        let ui_font_input = cx.new(|cx| {
+            ArunTextInput::new("Segoe UI", resolved.clone(), cx)
+                .with_text(initial_ui_font.clone())
+                .with_on_change(move |val, _window, cx| {
+                    let trimmed = val.trim().to_string();
+                    if trimmed.is_empty() || is_safe_font_name(&trimmed) {
+                        let _ = weak_for_ui_font.update(cx, |this, cx| {
+                            this.last_synced_ui_font = trimmed.clone();
+                            this.update_appearance(
+                                cx,
+                                |a| a.ui_font = trimmed.clone(),
+                                if trimmed.is_empty() {
+                                    "Typeface reset to system default.".to_string()
+                                } else {
+                                    format!("Typeface set to {trimmed}.")
+                                },
+                            );
+                        });
+                    }
+                })
+        });
 
         let weak_for_accent = cx.weak_entity();
         let accent_hex_input = cx.new(|cx| {
@@ -217,35 +277,35 @@ impl AppearanceScreen {
             store,
             selected_category: None,
             selected_window,
+            show_bangla_fonts: false,
+            show_gallery: true,
+            show_geometry: false,
+            show_overrides: false,
             exported_json: None,
             export_notice: None,
             import_open: false,
             import_error: None,
             custom_bg_error: None,
+            ui_font_input,
             accent_hex_input,
             custom_bg_hex_input,
             import_json_input,
             window_accent_input,
+            last_synced_ui_font: initial_ui_font,
             last_synced_accent: initial_accent,
-            last_synced_bg: appearance_cfg.custom_background,
+            last_synced_bg: initial_bg,
             _store_subscription: subscription,
         }
-    }
-
-    fn resolved_appearance(&self, cx: &Context<Self>) -> ResolvedAppearance {
-        let s = self.store.read(cx);
-        resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark)
     }
 
     fn sync_from_store(&mut self, store: &Entity<ArunStore>, cx: &mut Context<Self>) {
         let (cfg, resolved) = {
             let s = store.read(cx);
-            (
-                s.config.appearance.clone(),
-                resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark),
-            )
+            (s.config.appearance.clone(), main_window_appearance(s))
         };
 
+        self.ui_font_input
+            .update(cx, |i, cx| i.set_appearance(resolved.clone(), cx));
         self.accent_hex_input
             .update(cx, |i, cx| i.set_appearance(resolved.clone(), cx));
         self.custom_bg_hex_input
@@ -256,6 +316,13 @@ impl AppearanceScreen {
             i.set_appearance(resolved.clone(), cx);
             i.set_placeholder(format!("Inherit ({})", cfg.accent_color), cx);
         });
+
+        if cfg.ui_font != self.last_synced_ui_font {
+            self.last_synced_ui_font = cfg.ui_font.clone();
+            let font_val = cfg.ui_font.clone();
+            self.ui_font_input
+                .update(cx, |i, cx| i.set_text(font_val, cx));
+        }
 
         if cfg.accent_color != self.last_synced_accent {
             self.last_synced_accent = cfg.accent_color.clone();
@@ -363,7 +430,7 @@ impl AppearanceScreen {
                 cx.write_to_clipboard(ClipboardItem::new_string(json.clone()));
                 self.exported_json = Some(json);
                 self.export_notice = Some(format!(
-                    "Exported \"{}\" preset JSON and copied it to your clipboard.",
+                    "Exported \"{}\" preset JSON and copied it to clipboard.",
                     active_theme.name
                 ));
                 self.store.update(cx, |s, cx| {
@@ -504,6 +571,296 @@ impl AppearanceScreen {
         );
     }
 
+    fn render_glass_section(
+        &self,
+        cfg: &AppearanceConfig,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let snap = self.store.read(cx);
+        let windows_accent = snap.system_look.accent_rgb.map(rgb_u32_to_hsla);
+
+        let v_mode = cx.entity();
+        let theme_row = smooth_segment_row(
+            "appearance-color-mode",
+            "Theme",
+            "",
+            &THEME_POLARITY_OPTIONS,
+            ColorMode::from_str_lossy(&cfg.color_mode).as_str(),
+            false,
+            appearance,
+            move |mode, _window, cx| {
+                let mode_owned = mode.to_string();
+                v_mode.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| a.color_mode = mode_owned.clone(),
+                        format!("Color polarity set to {mode_owned}."),
+                    );
+                });
+            },
+        );
+
+        let v_backdrop = cx.entity();
+        let backdrop_row = smooth_segment_row(
+            "appearance-backdrop-mode",
+            "Background",
+            "Live blurs what is behind; wallpaper costs less",
+            &BACKDROP_OPTIONS,
+            appearance.backdrop_mode.as_str(),
+            false,
+            appearance,
+            move |mode, _window, cx| {
+                let mode_owned = mode.to_string();
+                let feedback = match mode_owned.as_str() {
+                    "live" => "Live glass enabled, design language themes deselected.",
+                    "wallpaper" => "Wallpaper glass enabled, design language themes deselected.",
+                    _ => "Solid theme background enabled.",
+                };
+                v_backdrop.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| {
+                            a.backdrop_mode = mode_owned.clone();
+                            if mode_owned != "solid" {
+                                a.blur_enabled = true;
+                                a.no_transparency_mode = false;
+                            }
+                        },
+                        feedback,
+                    );
+                });
+            },
+        );
+
+        let v_tint = cx.entity();
+        let tint_row = smooth_slider_row(
+            "appearance-tint",
+            "Tint",
+            "How strongly the glass is coloured",
+            i32::from(cfg.transparency),
+            120,
+            255,
+            false,
+            appearance,
+            move |val, _window, cx| {
+                v_tint.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| a.transparency = val.clamp(120, 255) as u8,
+                        format!("Glass tint set to {val}."),
+                    );
+                });
+            },
+        );
+
+        let v_accent = cx.entity();
+        let accent_row = smooth_accent_row(
+            "appearance-accent",
+            &cfg.accent_color,
+            appearance.accent_source,
+            appearance.smooth.accent_fill,
+            windows_accent,
+            false,
+            appearance,
+            move |val, _window, cx| {
+                let val_owned = val.to_string();
+                v_accent.update(cx, |this, cx| {
+                    this.last_synced_accent = val_owned.clone();
+                    this.accent_hex_input
+                        .update(cx, |i, cx| i.set_text(val_owned.clone(), cx));
+                    this.update_appearance(
+                        cx,
+                        |a| a.accent_color = val_owned.clone(),
+                        format!("Accent updated to {val_owned}."),
+                    );
+                });
+            },
+        );
+
+        let v_borders = cx.entity();
+        let borders_row = smooth_segment_row(
+            "appearance-border-style",
+            "Borders",
+            "Specular rim highlight clarity around glass edges",
+            &BORDER_OPTIONS,
+            appearance.border_style.as_str(),
+            false,
+            appearance,
+            move |style, _window, cx| {
+                let owned = style.to_string();
+                v_borders.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| a.border_style = owned.clone(),
+                        format!("Border clarity set to {owned}."),
+                    );
+                });
+            },
+        );
+
+        let typeface_row = smooth_row(
+            "Typeface",
+            "Name of an installed font; empty for the system one",
+            div().w(px(210.0)).child(self.ui_font_input.clone()),
+            appearance,
+        );
+
+        let bangla_font_cycle = smooth_select_row(
+            "appearance-bangla-font-cycle",
+            "Bangla typeface",
+            "Font used for Bangla candidate suggestions and previews",
+            cfg.bangla_font.clone(),
+            false,
+            appearance,
+            cx.listener(|this, _, _window, cx| {
+                this.show_bangla_fonts = !this.show_bangla_fonts;
+                cx.notify();
+            }),
+        );
+
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Glass", appearance))
+            .child(theme_row)
+            .child(backdrop_row)
+            .child(tint_row)
+            .child(accent_row)
+            .child(borders_row)
+            .child(typeface_row)
+            .child(bangla_font_cycle);
+
+        if self.show_bangla_fonts {
+            let mut chips = div().flex().flex_wrap().gap_1p5();
+            for (idx, font_name) in BANGLA_FONT_OPTIONS.iter().enumerate() {
+                let selected = cfg.bangla_font.eq_ignore_ascii_case(font_name);
+                let fname = *font_name;
+                chips = chips.child(arun_button(
+                    ("appearance-bangla-font", idx),
+                    fname,
+                    if selected {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    false,
+                    appearance,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.bangla_font = fname.to_string(),
+                            format!("Bangla font changed to {fname}."),
+                        );
+                    }),
+                ));
+            }
+            let sample_box = div()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .w_full()
+                .rounded(px(appearance.radius_capsule_px()))
+                .bg(appearance.smooth.card)
+                .p_3p5()
+                .child(chips)
+                .child(
+                    div()
+                        .rounded(px(10.0))
+                        .bg(appearance.smooth.well)
+                        .px_3()
+                        .py_2()
+                        .font(bangla_font(appearance, FontWeight::NORMAL))
+                        .text_sm()
+                        .text_color(appearance.smooth.text)
+                        .child("আমার সোনার বাংলা, আমি তোমায় ভালোবাসি।"),
+                );
+            sec = sec.child(sample_box);
+        }
+
+        sec
+    }
+
+    fn render_motion_section(
+        &self,
+        cfg: &AppearanceConfig,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let v_style = cx.entity();
+        let style_row = smooth_segment_row(
+            "appearance-motion-style",
+            "Character",
+            "Springy adds subtle overshoot; Calm settles without bounce",
+            &MOTION_STYLE_OPTIONS,
+            appearance.motion.style.as_str(),
+            false,
+            appearance,
+            move |val, _window, cx| {
+                let owned = val.to_string();
+                v_style.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| a.motion_style = owned.clone(),
+                        format!("Motion character set to {owned}."),
+                    );
+                });
+            },
+        );
+
+        let v_speed = cx.entity();
+        let speed_row = smooth_segment_row(
+            "appearance-motion-speed",
+            "Speed",
+            "Overall tempo of panel glides and switch springs",
+            &MOTION_SPEED_OPTIONS,
+            appearance.motion.speed.as_str(),
+            false,
+            appearance,
+            move |val, _window, cx| {
+                let owned = val.to_string();
+                v_speed.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| a.motion_speed = owned.clone(),
+                        format!("Motion speed set to {owned}."),
+                    );
+                });
+            },
+        );
+
+        let v_red = cx.entity();
+        let reduced_row = arun_switch_row(
+            "appearance-reduced-motion",
+            "Reduce motion",
+            "Disable non-essential spring motion across all ARUN windows",
+            cfg.reduced_motion,
+            false,
+            appearance,
+            move |checked, _window, cx| {
+                v_red.update(cx, |this, cx| {
+                    this.update_appearance(
+                        cx,
+                        |a| a.reduced_motion = checked,
+                        "Reduced motion preference updated.",
+                    );
+                });
+            },
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Motion", appearance))
+            .child(style_row)
+            .child(speed_row)
+            .child(reduced_row)
+    }
+
     fn render_theme_card(
         &self,
         theme: &'static ThemeDefinition,
@@ -513,30 +870,29 @@ impl AppearanceScreen {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let preview_palette = theme.palette(theme.is_dark_default);
-        let preview_radius = f32::from(theme.default_radius_px.min(14));
-        let card_radius = f32::from(theme.default_radius_px.min(10));
-        let border_w = f32::from(theme.default_border_width_px.max(1));
+        let preview_radius = f32::from(theme.default_radius_px.min(12));
         let theme_id = theme.id;
         let theme_name = theme.name;
         let default_accent = theme.default_accent_hex;
         let default_radius = theme.default_radius_px;
         let default_blur = theme.default_blur_px;
         let default_shadow = theme.default_shadow_intensity;
+        let focus_ring = appearance.smooth.accent;
+        let hover_bg = appearance.smooth.card_hover;
 
-        let mut mini_preview = div()
+        let mini_preview = div()
             .flex()
             .flex_col()
             .justify_between()
             .w_full()
-            .h(px(96.0))
+            .h(px(74.0))
             .p_2p5()
             .overflow_hidden()
             .bg(preview_palette.canvas)
             .rounded(px(preview_radius))
-            .border(px(border_w))
+            .border_1()
             .border_color(preview_palette.border)
             .text_color(preview_palette.text_primary)
-            .font_family(theme.font_ui)
             .child(
                 div()
                     .flex()
@@ -558,250 +914,171 @@ impl AppearanceScreen {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(preview_radius.min(6.0)))
-                            .border_1()
-                            .border_color(preview_palette.border)
+                            .rounded(px(4.0))
                             .bg(preview_palette.elevated)
-                            .text_color(preview_palette.text_muted)
                             .text_size(px(9.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(preview_palette.text_muted)
                             .child(theme.badge_label),
                     ),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(card_radius))
-                    .border(px(border_w))
-                    .border_color(preview_palette.border)
+                    .w_full()
+                    .h(px(14.0))
+                    .rounded(px(preview_radius.min(8.0)))
                     .bg(preview_palette.surface)
-                    .child(
-                        div()
-                            .font(bangla_font(appearance, FontWeight::SEMIBOLD))
-                            .text_xs()
-                            .text_color(preview_palette.text_primary)
-                            .child("১. আমি বাংলা"),
-                    )
-                    .child(
-                        div()
-                            .h(px(8.0))
-                            .w(px(28.0))
-                            .rounded(px(preview_radius.min(99.0)))
-                            .bg(linear_gradient(
-                                90.0,
-                                linear_color_stop(preview_palette.accent, 0.0),
-                                linear_color_stop(preview_palette.accent_secondary, 1.0),
-                            )),
-                    ),
+                    .border_1()
+                    .border_color(preview_palette.border),
             );
 
-        if theme.default_shadow_intensity > 0 {
-            if let Some(shadow) = card_box_shadow(appearance) {
-                mini_preview = mini_preview.shadow(vec![shadow]);
-            }
-        }
-
-        let border_color = if is_selected {
-            appearance.palette.accent
-        } else {
-            appearance.palette.border
-        };
-        let hover_border = appearance.palette.border_strong;
-        let card_border_w = if is_selected { 2.0 } else { 1.0 };
-
-        let mut footer = div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_2()
-            .mt_2p5()
-            .px_0p5()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child(theme.name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(appearance.palette.text_muted)
-                            .child(theme.description),
-                    ),
-            );
-
-        if is_selected {
-            footer = footer.child(badge("Active", BadgeTone::Accent, appearance));
-        }
-
-        div()
-            .id(("theme-card", idx))
+        let mut card = div()
+            .id(("theme-gallery-card", idx))
+            .role(Role::RadioButton)
+            .aria_selected(is_selected)
+            .aria_label(theme_name)
+            .focusable()
+            .tab_stop(true)
+            .cursor(CursorStyle::PointingHand)
             .flex()
             .flex_col()
-            .min_w_0()
+            .gap_2()
             .p_2p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border(px(card_border_w))
-            .border_color(border_color)
-            .bg(appearance.palette.elevated)
-            .cursor_pointer()
-            .hover(move |s| s.border_color(hover_border))
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(if is_selected {
+                appearance.smooth.card_hover
+            } else {
+                appearance.smooth.card
+            })
+            .border(px(if is_selected { 1.5 } else { 1.0 }))
+            .border_color(if is_selected {
+                appearance.smooth.accent
+            } else {
+                appearance.smooth.edge.unwrap_or(appearance.smooth.line)
+            })
+            .hover(move |s| s.bg(hover_bg))
+            .focus_visible(move |s| s.border_2().border_color(focus_ring))
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.last_synced_accent = default_accent.to_string();
-                let accent_str = default_accent.to_string();
                 this.accent_hex_input
-                    .update(cx, |i, cx| i.set_text(accent_str, cx));
+                    .update(cx, |i, cx| i.set_text(default_accent.to_string(), cx));
                 this.update_appearance(
                     cx,
                     |a| {
+                        a.backdrop_mode = "solid".into();
+                        a.no_transparency_mode = false;
+                        a.custom_background.clear();
                         a.active_theme = theme_id.to_string();
                         a.accent_color = default_accent.to_string();
                         a.border_radius = default_radius;
                         a.blur_intensity = default_blur;
                         a.shadow_intensity = default_shadow;
                     },
-                    format!("Theme switched to {theme_name}."),
+                    format!("Activated theme \"{theme_name}\" (Solid background)."),
                 );
             }))
             .child(mini_preview)
-            .child(footer)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(appearance.smooth.text)
+                            .child(theme_name),
+                    )
+                    .child(if is_selected {
+                        div()
+                            .size(px(7.0))
+                            .rounded_full()
+                            .bg(appearance.smooth.accent_fill)
+                    } else {
+                        div()
+                    }),
+            );
+
+        if is_selected && appearance.shadow_intensity > 0 {
+            card = card.shadow_xs();
+        }
+        card
     }
 
-    fn render_gallery_card(
+    fn render_gallery_section(
         &self,
         cfg: &AppearanceConfig,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> Div {
-        let all = all_themes();
         let active_theme = find_theme(&cfg.active_theme);
+        let theme_active = appearance.backdrop_mode == BackdropMode::Solid;
+        let gallery_subtitle = match appearance.backdrop_mode {
+            BackdropMode::Solid => format!(
+                "Active: {} (Solid, {} themes available)",
+                active_theme.name,
+                all_themes().len()
+            ),
+            BackdropMode::Live => format!(
+                "Live glass active, themes deselected ({} themes available)",
+                all_themes().len()
+            ),
+            BackdropMode::Wallpaper => format!(
+                "Wallpaper glass active, themes deselected ({} themes available)",
+                all_themes().len()
+            ),
+        };
+        let toggle_row = smooth_select_row(
+            "appearance-toggle-gallery",
+            "Design language themes",
+            gallery_subtitle,
+            if self.show_gallery { "Hide" } else { "Show" },
+            false,
+            appearance,
+            cx.listener(|this, _, _window, cx| {
+                this.show_gallery = !this.show_gallery;
+                cx.notify();
+            }),
+        );
+
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Design Language & Presets", appearance))
+            .child(toggle_row);
+
+        if !self.show_gallery {
+            return sec;
+        }
+
+        let all = all_themes();
         let filtered: Vec<&'static ThemeDefinition> = match self.selected_category {
             None => all.iter().collect(),
             Some(cat) => themes_by_category(cat),
         };
 
-        let header_actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(arun_button(
-                "appearance-export-preset",
-                "Export Preset JSON",
-                ButtonVariant::Secondary,
-                false,
-                appearance,
-                cx.listener(|this, _, _window, cx| this.handle_export_preset(cx)),
-            ))
-            .child(arun_button(
-                "appearance-toggle-import",
-                if self.import_open {
-                    "Close Import"
-                } else {
-                    "Import Preset JSON"
-                },
-                ButtonVariant::Secondary,
-                false,
-                appearance,
-                cx.listener(|this, _, _window, cx| {
-                    this.import_open = !this.import_open;
-                    this.import_error = None;
-                    cx.notify();
-                }),
-            ))
-            .child(arun_button(
-                "appearance-restore-defaults",
-                "Restore Defaults",
-                ButtonVariant::Secondary,
-                false,
-                appearance,
-                cx.listener(|this, _, _window, cx| {
-                    this.store.update(cx, |s, cx| {
-                        let _ = s.reset_config(cx);
-                    });
-                }),
-            ));
-
-        let active_summary = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_3p5()
-            .py_2()
-            .rounded(px(appearance.radius_sm_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(appearance.palette.text_secondary)
-                    .child(format!(
-                        "Active Theme: {} ({} — {})",
-                        active_theme.name,
-                        active_theme.category.label(),
-                        active_theme.description
-                    )),
-            )
-            .child(badge(
-                format!("{} themes registered", all.len()),
-                BadgeTone::Neutral,
-                appearance,
-            ));
-
-        let mut category_pills = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(appearance.palette.text_secondary)
-                    .child(format!("Design Language Gallery ({})", filtered.len())),
-            );
-
-        let mut pills_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .child(arun_button(
-                "cat-filter-all",
-                "All",
-                if self.selected_category.is_none() {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                false,
-                appearance,
-                cx.listener(|this, _, _window, cx| {
-                    this.selected_category = None;
-                    cx.notify();
-                }),
-            ));
+        let mut cat_strip = div().flex().flex_wrap().items_center().gap_1p5().child(arun_button(
+            "cat-filter-all",
+            "All",
+            if self.selected_category.is_none() {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            false,
+            appearance,
+            cx.listener(|this, _, _window, cx| {
+                this.selected_category = None;
+                cx.notify();
+            }),
+        ));
 
         for (idx, cat) in ThemeCategory::ALL.into_iter().enumerate() {
             let active = self.selected_category == Some(cat);
-            pills_row = pills_row.child(arun_button(
+            cat_strip = cat_strip.child(arun_button(
                 ("cat-filter", idx),
                 cat.label(),
                 if active {
@@ -817,834 +1094,447 @@ impl AppearanceScreen {
                 }),
             ));
         }
-        category_pills = category_pills.child(pills_row);
 
-        let is_dark_glass = cfg.active_theme == "glassmorphism" && cfg.color_mode == "dark";
-        let is_light_glass = cfg.active_theme == "glassmorphism" && cfg.color_mode == "light";
-        let is_sunrise_glass = cfg.active_theme == "liquid-glass";
-        let is_windows_mica = cfg.active_theme == "windows-fluent";
+        let mut grid = div().grid().grid_cols(3).gap_2p5().w_full();
+        for (idx, theme) in filtered.into_iter().enumerate() {
+            let selected = theme_active && cfg.active_theme.eq_ignore_ascii_case(theme.id);
+            grid = grid.child(self.render_theme_card(theme, idx, selected, appearance, cx));
+        }
 
-        let quick_glass_panel = glass_panel(appearance)
-            .p_3()
+        let preset_actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Liquid Glass & Native Backdrop Modes"),
-                    )
-                    .child(badge(
-                        if appearance.is_glass_backdrop {
-                            "DWM Blur Active"
-                        } else {
-                            "Flat Surface"
-                        },
-                        if appearance.is_glass_backdrop {
-                            BadgeTone::Success
-                        } else {
-                            BadgeTone::Neutral
-                        },
-                        appearance,
-                    )),
-            )
+            .child(cat_strip)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_2()
-                    .child(glass_button(
-                        "quick-dark-glass",
-                        "Dark Glass",
-                        if is_dark_glass {
-                            ButtonVariant::Primary
+                    .gap_1p5()
+                    .child(arun_button(
+                        "appearance-export-preset",
+                        "Export JSON",
+                        ButtonVariant::Secondary,
+                        false,
+                        appearance,
+                        cx.listener(|this, _, _window, cx| this.handle_export_preset(cx)),
+                    ))
+                    .child(arun_button(
+                        "appearance-toggle-import",
+                        if self.import_open {
+                            "Close Import"
                         } else {
-                            ButtonVariant::Secondary
+                            "Import JSON"
                         },
+                        ButtonVariant::Secondary,
                         false,
                         appearance,
                         cx.listener(|this, _, _window, cx| {
-                            this.update_appearance(
-                                cx,
-                                |a| {
-                                    a.active_theme = "glassmorphism".into();
-                                    a.color_mode = "dark".into();
-                                    a.blur_enabled = true;
-                                    a.no_transparency_mode = false;
-                                },
-                                "Switched to Dark Glass with Windows Acrylic blur.",
-                            );
+                            this.import_open = !this.import_open;
+                            this.import_error = None;
+                            cx.notify();
                         }),
                     ))
-                    .child(glass_button(
-                        "quick-light-glass",
-                        "Light Glass",
-                        if is_light_glass {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
+                    .child(arun_button(
+                        "appearance-restore-defaults",
+                        "Restore Defaults",
+                        ButtonVariant::Secondary,
                         false,
                         appearance,
                         cx.listener(|this, _, _window, cx| {
-                            this.update_appearance(
-                                cx,
-                                |a| {
-                                    a.active_theme = "glassmorphism".into();
-                                    a.color_mode = "light".into();
-                                    a.blur_enabled = true;
-                                    a.no_transparency_mode = false;
-                                },
-                                "Switched to Light Glass with Windows Acrylic blur.",
-                            );
-                        }),
-                    ))
-                    .child(glass_button(
-                        "quick-sunrise-glass",
-                        "ARUN Sunrise Glass",
-                        if is_sunrise_glass {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        false,
-                        appearance,
-                        cx.listener(|this, _, _window, cx| {
-                            this.update_appearance(
-                                cx,
-                                |a| {
-                                    a.active_theme = "liquid-glass".into();
-                                    a.blur_enabled = true;
-                                    a.no_transparency_mode = false;
-                                },
-                                "Switched to ARUN Sunrise Glass.",
-                            );
-                        }),
-                    ))
-                    .child(glass_button(
-                        "quick-windows-mica",
-                        "Windows Mica",
-                        if is_windows_mica {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        false,
-                        appearance,
-                        cx.listener(|this, _, _window, cx| {
-                            this.update_appearance(
-                                cx,
-                                |a| {
-                                    a.active_theme = "windows-fluent".into();
-                                    a.blur_enabled = true;
-                                    a.no_transparency_mode = false;
-                                },
-                                "Switched to Windows 11 Fluent Mica.",
-                            );
+                            this.store.update(cx, |s, cx| {
+                                let _ = s.reset_config(cx);
+                            });
                         }),
                     )),
             );
 
-        let mut card = arun_card(appearance)
-            .gap_3p5()
-            .child(section_header(
-                "Appearance Studio — 13-Theme Engine",
-                "Choose a design language, customize surfaces, per-window themes, and export presets",
-                Some((
-                    SharedString::from(active_theme.badge_label),
-                    BadgeTone::Accent,
-                )),
-                appearance,
-            ))
-            .child(header_actions)
-            .child(quick_glass_panel)
-            .child(active_summary);
+        sec = sec.child(preset_actions).child(grid);
 
-        if let Some(notice) = &self.export_notice {
-            let mut export_box = div()
-                .flex()
-                .flex_col()
+        if let Some(json) = &self.exported_json {
+            let notice = self
+                .export_notice
+                .clone()
+                .unwrap_or_else(|| "Preset JSON ready.".to_string());
+            let export_box = arun_card(appearance)
+                .p_3p5()
                 .gap_2()
-                .p_3()
-                .rounded(px(appearance.radius_sm_px()))
-                .border_1()
-                .border_color(appearance.palette.border_strong)
-                .bg(appearance.palette.elevated)
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap_2()
                         .child(
                             div()
                                 .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(appearance.palette.text_primary)
-                                .child(SharedString::from(notice.clone())),
+                                .text_color(appearance.smooth.dim)
+                                .child(notice),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .when(self.exported_json.is_some(), |d| {
-                                    d.child(arun_button(
-                                        "export-save-file",
-                                        "Save to File…",
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        appearance,
-                                        cx.listener(|this, _, _window, cx| {
-                                            this.handle_save_exported_file(cx)
-                                        }),
-                                    ))
-                                })
-                                .child(arun_button(
-                                    "export-close-notice",
-                                    "Close",
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    appearance,
-                                    cx.listener(|this, _, _window, cx| {
-                                        this.export_notice = None;
-                                        this.exported_json = None;
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
-                );
-
-            if let Some(json) = &self.exported_json {
-                export_box = export_box.child(
+                        .child(arun_button(
+                            "appearance-save-exported-file",
+                            "Save to File",
+                            ButtonVariant::Secondary,
+                            false,
+                            appearance,
+                            cx.listener(|this, _, _window, cx| this.handle_save_exported_file(cx)),
+                        )),
+                )
+                .child(
                     div()
-                        .id("exported-json-preview")
-                        .max_h(px(140.0))
-                        .overflow_y_scroll()
+                        .rounded(px(10.0))
+                        .bg(appearance.smooth.well)
                         .p_2p5()
-                        .rounded(px(appearance.radius_sm_px()))
-                        .border_1()
-                        .border_color(appearance.palette.border)
-                        .bg(appearance.palette.solid)
                         .font_family(appearance.font_mono)
                         .text_size(px(11.0))
-                        .text_color(appearance.palette.text_secondary)
-                        .child(SharedString::from(json.clone())),
+                        .text_color(appearance.smooth.dim)
+                        .max_h(px(120.0))
+                        .overflow_hidden()
+                        .child(json.clone()),
                 );
-            }
-
-            card = card.child(export_box);
+            sec = sec.child(export_box);
         }
 
         if self.import_open {
-            let mut import_panel = div()
-                .flex()
-                .flex_col()
-                .gap_2p5()
+            let mut import_box = arun_card(appearance)
                 .p_3p5()
-                .rounded(px(appearance.radius_sm_px()))
-                .border_1()
-                .border_color(appearance.palette.border_strong)
-                .bg(appearance.palette.elevated)
+                .gap_2p5()
+                .child(self.import_json_input.clone())
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_center()
-                        .justify_between()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(appearance.palette.text_primary)
-                                        .child("Import ARUN Theme Preset (.arun-theme.json)"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(appearance.palette.text_muted)
-                                        .child("Choose a JSON file or paste preset JSON below. All values are strictly validated."),
-                                ),
-                        )
                         .child(arun_button(
-                            "import-choose-file",
-                            "Choose File",
+                            "appearance-choose-import-file",
+                            "Load .json File",
                             ButtonVariant::Secondary,
                             false,
                             appearance,
-                            cx.listener(|this, _, _window, cx| {
-                                this.handle_choose_import_file(cx);
-                            }),
+                            cx.listener(|this, _, _window, cx| this.handle_choose_import_file(cx)),
+                        ))
+                        .child(arun_button(
+                            "appearance-apply-import",
+                            "Apply Imported Preset",
+                            ButtonVariant::Primary,
+                            false,
+                            appearance,
+                            cx.listener(|this, _, _window, cx| this.handle_apply_import_preset(cx)),
                         )),
-                )
-                .child(self.import_json_input.clone());
-
-            if let Some(err) = &self.import_error {
-                import_panel = import_panel.child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .rounded(px(appearance.radius_sm_px()))
-                        .bg(appearance.palette.danger_bg)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(appearance.palette.danger)
-                        .child(SharedString::from(err.clone())),
                 );
+            if let Some(err) = &self.import_error {
+                import_box = import_box.child(feedback_banner(true, err, appearance, cx.listener(
+                    |this, _, _window, cx| {
+                        this.import_error = None;
+                        cx.notify();
+                    },
+                )));
             }
-
-            import_panel = import_panel.child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(arun_button(
-                        "import-cancel",
-                        "Cancel",
-                        ButtonVariant::Secondary,
-                        false,
-                        appearance,
-                        cx.listener(|this, _, _window, cx| {
-                            this.import_open = false;
-                            this.import_error = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(arun_button(
-                        "import-apply",
-                        "Apply Preset",
-                        ButtonVariant::Primary,
-                        false,
-                        appearance,
-                        cx.listener(|this, _, _window, cx| {
-                            this.handle_apply_import_preset(cx);
-                        }),
-                    )),
-            );
-
-            card = card.child(import_panel);
+            sec = sec.child(import_box);
         }
 
-        let mut grid = div().grid().grid_cols(3).gap_3().w_full();
-        for (idx, theme) in filtered.into_iter().enumerate() {
-            let is_selected = cfg.active_theme.eq_ignore_ascii_case(theme.id);
-            grid = grid.child(self.render_theme_card(theme, idx, is_selected, appearance, cx));
-        }
-
-        card.child(category_pills).child(grid)
+        sec
     }
 
-    fn render_colors_and_background_card(
+    fn render_geometry_and_overrides_section(
         &self,
         cfg: &AppearanceConfig,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> Div {
-        let view_mode = cx.entity();
-        let mode_control = arun_segmented_control(
-            "appearance-color-mode",
-            &COLOR_MODE_OPTIONS,
-            ColorMode::from_str_lossy(&cfg.color_mode).as_str(),
+        let toggle_geom = smooth_select_row(
+            "appearance-toggle-geometry",
+            "Geometry, Custom Hex & Performance",
+            "Corner radius, shadow depth, custom #RRGGBB colors, and low-spec guards",
+            if self.show_geometry { "Hide" } else { "Show" },
             false,
             appearance,
-            move |mode, _window, cx| {
-                let mode_owned = mode.to_string();
-                view_mode.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.color_mode = mode_owned.clone(),
-                        format!("Color mode set to {mode_owned}."),
-                    );
-                });
-            },
+            cx.listener(|this, _, _window, cx| {
+                this.show_geometry = !this.show_geometry;
+                cx.notify();
+            }),
         );
 
-        let mut swatches_row = div().flex().flex_wrap().items_center().gap_2();
-        for (idx, swatch) in SUNRISE_ACCENT_SWATCHES.iter().enumerate() {
-            let active = cfg.accent_color.eq_ignore_ascii_case(swatch.hex);
-            let swatch_hex = swatch.hex;
-            let swatch_name = swatch.name;
-            let swatch_color =
-                crate::ui::themes::parse_hex_hsla(swatch.hex).unwrap_or(appearance.palette.accent);
-            let border_col = if active {
-                appearance.palette.text_primary
-            } else {
-                appearance.palette.border_strong
-            };
-            swatches_row = swatches_row.child(
-                div()
-                    .id(("accent-swatch", idx))
-                    .aria_label(SharedString::from(format!("Accent {swatch_name}")))
-                    .size(px(28.0))
-                    .rounded_full()
-                    .border(px(if active { 2.5 } else { 1.5 }))
-                    .border_color(border_col)
-                    .bg(swatch_color)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.last_synced_accent = swatch_hex.to_string();
-                        this.accent_hex_input
-                            .update(cx, |i, cx| i.set_text(swatch_hex.to_string(), cx));
-                        this.update_appearance(
-                            cx,
-                            |a| a.accent_color = swatch_hex.to_string(),
-                            format!("Accent color updated to {swatch_name}."),
-                        );
-                    })),
-            );
-        }
+        let customized_count = cfg.window_overrides.len();
+        let toggle_overrides = smooth_select_row(
+            "appearance-toggle-overrides",
+            "Per-Window Customization",
+            format!("{customized_count} window override(s) active"),
+            if self.show_overrides { "Hide" } else { "Show" },
+            false,
+            appearance,
+            cx.listener(|this, _, _window, cx| {
+                this.show_overrides = !this.show_overrides;
+                cx.notify();
+            }),
+        );
 
-        let accent_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(swatches_row)
-            .child(div().w(px(120.0)).child(self.accent_hex_input.clone()));
-
-        let mut bg_options_row = div().flex().flex_wrap().items_center().gap_1p5();
-        for (idx, opt) in SAFE_BACKGROUND_OPTIONS.iter().enumerate() {
-            let active = cfg.custom_background == opt.id;
-            let opt_id = opt.id;
-            let opt_label = opt.label;
-            bg_options_row = bg_options_row.child(arun_button(
-                ("bg-preset", idx),
-                opt_label,
-                if active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                false,
-                appearance,
-                cx.listener(move |this, _, _window, cx| {
-                    this.custom_bg_error = None;
-                    this.last_synced_bg = opt_id.to_string();
-                    this.update_appearance(
-                        cx,
-                        |a| a.custom_background = opt_id.to_string(),
-                        format!("Background canvas updated to {opt_label}."),
-                    );
-                }),
-            ));
-        }
-
-        let mut bg_box = div()
+        let mut sec = div()
             .flex()
             .flex_col()
-            .gap_2p5()
-            .p_4()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Custom Background Canvas"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(appearance.palette.text_muted)
-                            .child("Safe preset gradient/mesh or a custom solid #RRGGBB hex color (disabled in Low Performance Mode)"),
-                    ),
-            )
-            .child(bg_options_row)
-            .child(
+            .gap_2()
+            .w_full()
+            .child(section_label("Advanced", appearance))
+            .child(toggle_geom);
+
+        if self.show_geometry {
+            let v_hex = cx.entity();
+            let custom_hex_row = smooth_row(
+                "Custom accent hex",
+                "Override accent with any #RRGGBB value",
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(136.0)).child(self.custom_bg_hex_input.clone()))
+                    .child(div().w(px(120.0)).child(self.accent_hex_input.clone()))
                     .child(arun_button(
-                        "apply-custom-bg-hex",
-                        "Apply Hex",
+                        "appearance-accent-reset",
+                        "Auto",
+                        ButtonVariant::Secondary,
+                        false,
+                        appearance,
+                        move |_, _, cx| {
+                            v_hex.update(cx, |this, cx| {
+                                this.last_synced_accent = "auto".into();
+                                this.accent_hex_input
+                                    .update(cx, |i, cx| i.set_text("auto".into(), cx));
+                                this.update_appearance(
+                                    cx,
+                                    |a| a.accent_color = "auto".into(),
+                                    "Accent set to automatic wallpaper color.",
+                                );
+                            });
+                        },
+                    )),
+                appearance,
+            );
+
+            let mut bg_pills = div().flex().flex_wrap().gap_1p5();
+            for (idx, opt) in SAFE_BACKGROUND_OPTIONS.iter().enumerate() {
+                let active = cfg.custom_background == opt.id;
+                let bg_id = opt.id;
+                let label = opt.label;
+                bg_pills = bg_pills.child(arun_button(
+                    ("bg-preset", idx),
+                    label,
+                    if active {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    false,
+                    appearance,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.custom_bg_error = None;
+                        this.update_appearance(
+                            cx,
+                            |a| a.custom_background = bg_id.to_string(),
+                            format!("Background preset set to {label}."),
+                        );
+                    }),
+                ));
+            }
+            let bg_preset_row = smooth_row(
+                "Canvas preset or hex",
+                "Optional solid fill (#141824) or ambient shader backdrop",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(108.0)).child(self.custom_bg_hex_input.clone()))
+                    .child(arun_button(
+                        "appearance-apply-bg-hex",
+                        "Apply",
                         ButtonVariant::Secondary,
                         false,
                         appearance,
                         cx.listener(|this, _, _window, cx| this.handle_apply_custom_bg_hex(cx)),
                     )),
-            );
-
-        if let Some(err) = &self.custom_bg_error {
-            bg_box = bg_box.child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.danger)
-                    .child(SharedString::from(err.clone())),
-            );
-        }
-
-        let top_grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_3p5()
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_4()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.elevated)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Color Mode"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(appearance.palette.text_muted)
-                            .child("Follow Windows theme or lock Light / Dark palette"),
-                    )
-                    .child(mode_control),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_4()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.elevated)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Accent Color"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(appearance.palette.text_muted)
-                            .child("Select a curated swatch or enter a custom #RRGGBB hex accent"),
-                    )
-                    .child(accent_row),
-            );
-
-        arun_card(appearance)
-            .gap_3p5()
-            .child(section_header(
-                "Color Mode, Accent & Canvas",
-                "Customize palette polarity, primary brand accent, and studio canvas background",
-                None,
                 appearance,
-            ))
-            .child(top_grid)
-            .child(bg_box)
-    }
+            );
 
-    fn render_sliders_typography_accessibility_card(
-        &self,
-        cfg: &AppearanceConfig,
-        appearance: &ResolvedAppearance,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let v1 = cx.entity();
-        let opacity_slider = arun_slider_row(
-            "appearance-transparency",
-            format!(
-                "Surface Opacity ({}%)",
-                ((f32::from(cfg.transparency) / 255.0) * 100.0).round() as u32
-            ),
-            i32::from(cfg.transparency),
-            120,
-            255,
-            "",
-            false,
-            appearance,
-            move |val, _window, cx| {
-                v1.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.transparency = val.clamp(120, 255) as u8,
-                        "Surface transparency updated.",
-                    );
-                });
-            },
-        );
-
-        let v2 = cx.entity();
-        let blur_slider = arun_slider_row(
-            "appearance-blur-intensity",
-            "Blur Intensity",
-            i32::from(cfg.blur_intensity),
-            0,
-            32,
-            " px",
-            !cfg.blur_enabled,
-            appearance,
-            move |val, _window, cx| {
-                v2.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.blur_intensity = val.clamp(0, 32) as u8,
-                        "Backdrop blur intensity updated.",
-                    );
-                });
-            },
-        );
-
-        let v3 = cx.entity();
-        let radius_slider = arun_slider_row(
-            "appearance-border-radius",
-            "Corner Radius",
-            i32::from(cfg.border_radius),
-            0,
-            32,
-            " px",
-            false,
-            appearance,
-            move |val, _window, cx| {
-                v3.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.border_radius = val.clamp(0, 32) as u8,
-                        "Corner radius updated.",
-                    );
-                });
-            },
-        );
-
-        let v4 = cx.entity();
-        let shadow_slider = arun_slider_row(
-            "appearance-shadow-intensity",
-            "Shadow Intensity",
-            i32::from(cfg.shadow_intensity),
-            0,
-            100,
-            "%",
-            false,
-            appearance,
-            move |val, _window, cx| {
-                v4.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.shadow_intensity = val.clamp(0, 100) as u8,
-                        "Shadow intensity updated.",
-                    );
-                });
-            },
-        );
-
-        let v5 = cx.entity();
-        let anim_slider = arun_slider_row(
-            "appearance-animation-intensity",
-            "Animation Intensity",
-            i32::from(cfg.animation_intensity),
-            0,
-            100,
-            "%",
-            cfg.reduced_motion,
-            appearance,
-            move |val, _window, cx| {
-                v5.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.animation_intensity = val.clamp(0, 100) as u8,
-                        "Animation intensity updated.",
-                    );
-                });
-            },
-        );
-
-        let mut font_buttons = div().flex().flex_wrap().gap_1p5();
-        for (idx, font_name) in BANGLA_FONT_OPTIONS.iter().enumerate() {
-            let active = cfg.bangla_font == *font_name;
-            let font_owned = (*font_name).to_string();
-            font_buttons = font_buttons.child(arun_button(
-                ("bangla-font-opt", idx),
-                *font_name,
-                if active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
+            let v_radius = cx.entity();
+            let radius_slider = arun_slider_row(
+                "appearance-radius",
+                "Corner Radius",
+                i32::from(cfg.border_radius),
+                0,
+                32,
+                "px",
                 false,
                 appearance,
-                cx.listener(move |this, _, _window, cx| {
-                    let f = font_owned.clone();
-                    this.update_appearance(
-                        cx,
-                        |a| a.bangla_font = f.clone(),
-                        format!("Bangla font set to {f}."),
-                    );
-                }),
-            ));
-        }
-
-        let font_box = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.text_primary)
-                    .child("Bangla Display Font"),
-            )
-            .child(font_buttons)
-            .child(
-                div()
-                    .p_2()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.solid)
-                    .font(bangla_font(appearance, FontWeight::NORMAL))
-                    .text_sm()
-                    .text_color(appearance.palette.text_secondary)
-                    .child("আমার সোনার বাংলা, আমি তোমায় ভালোবাসি।"),
+                move |val, _window, cx| {
+                    v_radius.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.border_radius = val.clamp(0, 32) as u8,
+                            format!("Corner radius set to {val}px."),
+                        );
+                    });
+                },
             );
 
-        let sliders_grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
-            .w_full()
-            .child(opacity_slider)
-            .child(blur_slider)
-            .child(radius_slider)
-            .child(shadow_slider)
-            .child(anim_slider)
-            .child(font_box);
-
-        let sw1 = cx.entity();
-        let sw_blur = arun_switch_row(
-            "appearance-blur",
-            "Backdrop Glass Blur",
-            "Enable frosted glass blur on Studio cards (never applied to floating overlays)",
-            cfg.blur_enabled,
-            false,
-            appearance,
-            move |checked, _window, cx| {
-                sw1.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.blur_enabled = checked,
-                        "Backdrop blur preference updated.",
-                    );
-                });
-            },
-        );
-
-        let sw2 = cx.entity();
-        let sw_low_perf = arun_switch_row(
-            "appearance-low-perf",
-            "Low Performance Mode",
-            "Use solid crisp surfaces with zero blur or ambient glow",
-            cfg.low_performance_mode,
-            false,
-            appearance,
-            move |checked, _window, cx| {
-                sw2.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.low_performance_mode = checked,
-                        "Low performance mode updated.",
-                    );
-                });
-            },
-        );
-
-        let sw3 = cx.entity();
-        let sw_no_trans = arun_switch_row(
-            "appearance-no-transparency",
-            "No Transparency Mode",
-            "Force fully opaque surfaces for high contrast",
-            cfg.no_transparency_mode,
-            false,
-            appearance,
-            move |checked, _window, cx| {
-                sw3.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.no_transparency_mode = checked,
-                        "No transparency mode updated.",
-                    );
-                });
-            },
-        );
-
-        let sw4 = cx.entity();
-        let sw_reduced = arun_switch_row(
-            "appearance-reduced-motion",
-            "Reduced Motion",
-            "Disable transitions and animations across all ARUN windows",
-            cfg.reduced_motion,
-            false,
-            appearance,
-            move |checked, _window, cx| {
-                sw4.update(cx, |this, cx| {
-                    this.update_appearance(
-                        cx,
-                        |a| a.reduced_motion = checked,
-                        "Reduced motion preference updated.",
-                    );
-                });
-            },
-        );
-
-        let switches_grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
-            .w_full()
-            .child(sw_blur)
-            .child(sw_low_perf)
-            .child(sw_no_trans)
-            .child(sw_reduced);
-
-        arun_card(appearance)
-            .gap_3p5()
-            .child(section_header(
-                "Surface Geometry, Typography & Accessibility",
-                "Fine-tune opacity, blur, corners, shadows, Bangla display font, and contrast/motion guards",
-                None,
+            let v_blur = cx.entity();
+            let blur_slider = arun_slider_row(
+                "appearance-blur-px",
+                "Blur Strength",
+                i32::from(cfg.blur_intensity),
+                0,
+                32,
+                "px",
+                false,
                 appearance,
-            ))
-            .child(sliders_grid)
-            .child(switches_grid)
+                move |val, _window, cx| {
+                    v_blur.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.blur_intensity = val.clamp(0, 32) as u8,
+                            format!("Blur strength set to {val}px."),
+                        );
+                    });
+                },
+            );
+
+            let v_shadow = cx.entity();
+            let shadow_slider = arun_slider_row(
+                "appearance-shadow",
+                "Shadow Intensity",
+                i32::from(cfg.shadow_intensity),
+                0,
+                100,
+                "%",
+                false,
+                appearance,
+                move |val, _window, cx| {
+                    v_shadow.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.shadow_intensity = val.clamp(0, 100) as u8,
+                            format!("Shadow intensity set to {val}%."),
+                        );
+                    });
+                },
+            );
+
+            let v_anim = cx.entity();
+            let anim_slider = arun_slider_row(
+                "appearance-anim",
+                "Animation Intensity",
+                i32::from(cfg.animation_intensity),
+                0,
+                100,
+                "%",
+                false,
+                appearance,
+                move |val, _window, cx| {
+                    v_anim.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.animation_intensity = val.clamp(0, 100) as u8,
+                            format!("Animation intensity set to {val}%."),
+                        );
+                    });
+                },
+            );
+
+            let sw1 = cx.entity();
+            let sw_blur = arun_switch_row(
+                "appearance-blur",
+                "Backdrop glass blur",
+                "Enable Windows Acrylic or Mica blur on main Settings Studio",
+                cfg.blur_enabled,
+                false,
+                appearance,
+                move |checked, _window, cx| {
+                    sw1.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.blur_enabled = checked,
+                            "Backdrop blur preference updated.",
+                        );
+                    });
+                },
+            );
+
+            let sw2 = cx.entity();
+            let sw_low_perf = arun_switch_row(
+                "appearance-low-perf",
+                "Low-performance mode",
+                "Use solid crisp surfaces with zero blur or spring motion",
+                cfg.low_performance_mode,
+                false,
+                appearance,
+                move |checked, _window, cx| {
+                    sw2.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.low_performance_mode = checked,
+                            "Low performance mode updated.",
+                        );
+                    });
+                },
+            );
+
+            let sw3 = cx.entity();
+            let sw_no_trans = arun_switch_row(
+                "appearance-no-transparency",
+                "Opaque surfaces",
+                "Disable window translucency across all surfaces",
+                cfg.no_transparency_mode,
+                false,
+                appearance,
+                move |checked, _window, cx| {
+                    sw3.update(cx, |this, cx| {
+                        this.update_appearance(
+                            cx,
+                            |a| a.no_transparency_mode = checked,
+                            "No transparency mode updated.",
+                        );
+                    });
+                },
+            );
+
+            sec = sec
+                .child(custom_hex_row)
+                .child(
+                    div()
+                        .rounded(px(appearance.radius_capsule_px()))
+                        .bg(appearance.smooth.card)
+                        .p_3()
+                        .child(bg_pills),
+                )
+                .child(bg_preset_row)
+                .child(radius_slider)
+                .child(blur_slider)
+                .child(shadow_slider)
+                .child(anim_slider)
+                .child(sw_blur)
+                .child(sw_low_perf)
+                .child(sw_no_trans);
+
+            if let Some(err) = &self.custom_bg_error {
+                sec = sec.child(feedback_banner(true, err, appearance, cx.listener(
+                    |this, _, _window, cx| {
+                        this.custom_bg_error = None;
+                        cx.notify();
+                    },
+                )));
+            }
+        }
+
+        sec = sec.child(toggle_overrides);
+
+        if self.show_overrides {
+            sec = sec.child(self.render_per_window_overrides_box(cfg, appearance, cx));
+        }
+
+        sec
     }
 
-    fn render_per_window_overrides_card(
+    fn render_per_window_overrides_box(
         &self,
         cfg: &AppearanceConfig,
         appearance: &ResolvedAppearance,
@@ -1654,25 +1544,6 @@ impl AppearanceScreen {
         let current_override = cfg.window_overrides.get(&kind).cloned().unwrap_or_default();
         let is_customized = has_window_override(Some(&current_override));
         let active_global_theme = find_theme(&cfg.active_theme);
-
-        let mut header_row = section_header(
-            "Independent Per-Window Themes",
-            "Assign a distinct theme, color mode, accent, or surface tuning to any ARUN window",
-            None,
-            appearance,
-        );
-        if is_customized {
-            header_row = header_row.child(arun_button(
-                "clear-window-override",
-                "Clear Override",
-                ButtonVariant::Danger,
-                false,
-                appearance,
-                cx.listener(move |this, _, _window, cx| {
-                    this.clear_window_override(kind, cx);
-                }),
-            ));
-        }
 
         let mut tabs_row = div().flex().flex_wrap().gap_1p5();
         for (idx, (tab_kind, tab_label, _)) in WINDOW_TABS.iter().enumerate() {
@@ -1700,13 +1571,19 @@ impl AppearanceScreen {
             ));
         }
 
-        let short_desc = WINDOW_TABS
-            .iter()
-            .find(|(k, _, _)| *k == kind)
-            .map(|(_, _, d)| *d)
-            .unwrap_or("");
+        if is_customized {
+            tabs_row = tabs_row.child(arun_button(
+                "clear-window-override",
+                "Clear Override",
+                ButtonVariant::Danger,
+                false,
+                appearance,
+                cx.listener(move |this, _, _window, cx| {
+                    this.clear_window_override(kind, cx);
+                }),
+            ));
+        }
 
-        // Window Theme selector pills
         let mut theme_pills = div().flex().flex_wrap().gap_1p5().child(arun_button(
             "win-theme-inherit",
             format!("Inherit ({})", active_global_theme.name),
@@ -1747,31 +1624,16 @@ impl AppearanceScreen {
                 cx.listener(move |this, _, _window, cx| {
                     this.update_window_override(
                         kind,
-                        |o| o.theme_id = Some(tid.to_string()),
-                        format!("{kind:?} window theme set to {tname}."),
+                        |o| {
+                            o.theme_id = Some(tid.to_string());
+                            o.backdrop_mode = Some("solid".into());
+                        },
+                        format!("{kind:?} window theme set to {tname} (Solid)."),
                         cx,
                     );
                 }),
             ));
         }
-
-        let win_theme_box = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.text_primary)
-                    .child("Window Theme Override"),
-            )
-            .child(theme_pills);
 
         let view_mode = cx.entity();
         let mode_val = current_override.color_mode.as_deref().unwrap_or("");
@@ -1798,31 +1660,6 @@ impl AppearanceScreen {
             },
         );
 
-        let mut win_accent_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().child(self.window_accent_input.clone()));
-        if current_override.accent_color.is_some() {
-            win_accent_row = win_accent_row.child(arun_button(
-                "win-accent-inherit",
-                "Inherit",
-                ButtonVariant::Secondary,
-                false,
-                appearance,
-                cx.listener(move |this, _, _window, cx| {
-                    this.window_accent_input
-                        .update(cx, |i, cx| i.set_text(String::new(), cx));
-                    this.update_window_override(
-                        kind,
-                        |o| o.accent_color = None,
-                        format!("{kind:?} accent reset to Inherit."),
-                        cx,
-                    );
-                }),
-            ));
-        }
-
         let view_blur = cx.entity();
         let blur_val = match current_override.blur_enabled {
             None => "",
@@ -1845,24 +1682,42 @@ impl AppearanceScreen {
                     this.update_window_override(
                         kind,
                         |o| o.blur_enabled = next_blur,
-                        format!("{kind:?} blur override updated."),
+                        format!("{kind:?} blur setting updated."),
                         cx,
                     );
                 });
             },
         );
 
-        let view_opacity = cx.entity();
-        let win_opacity_label = match current_override.transparency {
-            Some(t) => format!(
-                "Window Opacity ({}%)",
-                ((f32::from(t) / 255.0) * 100.0).round() as u32
-            ),
-            None => "Window Opacity (Inherit)".to_string(),
-        };
-        let win_opacity_slider = arun_slider_row(
-            format!("win-opacity-{}", window_kind_key(kind)),
-            win_opacity_label,
+        let view_backdrop = cx.entity();
+        let backdrop_val = current_override.backdrop_mode.as_deref().unwrap_or("");
+        let win_backdrop_control = arun_segmented_control(
+            &format!("win-backdrop-{}", window_kind_key(kind)),
+            &OVERRIDE_BACKDROP_OPTIONS,
+            backdrop_val,
+            false,
+            appearance,
+            move |val, _window, cx| {
+                let next_backdrop = if val.is_empty() {
+                    None
+                } else {
+                    Some(val.to_string())
+                };
+                view_backdrop.update(cx, |this, cx| {
+                    this.update_window_override(
+                        kind,
+                        |o| o.backdrop_mode = next_backdrop.clone(),
+                        format!("{kind:?} background mode updated."),
+                        cx,
+                    );
+                });
+            },
+        );
+
+        let view_op = cx.entity();
+        let win_op_slider = arun_slider_row(
+            format!("win-op-{}", window_kind_key(kind)),
+            "Window Opacity",
             i32::from(current_override.transparency.unwrap_or(cfg.transparency)),
             120,
             255,
@@ -1870,7 +1725,7 @@ impl AppearanceScreen {
             false,
             appearance,
             move |val, _window, cx| {
-                view_opacity.update(cx, |this, cx| {
+                view_op.update(cx, |this, cx| {
                     this.update_window_override(
                         kind,
                         |o| o.transparency = Some(val.clamp(120, 255) as u8),
@@ -1881,40 +1736,32 @@ impl AppearanceScreen {
             },
         );
 
-        let view_radius = cx.entity();
-        let win_radius_label = match current_override.border_radius {
-            Some(_) => "Window Radius".to_string(),
-            None => "Window Radius (Inherit)".to_string(),
-        };
-        let win_radius_slider = arun_slider_row(
-            format!("win-radius-{}", window_kind_key(kind)),
-            win_radius_label,
+        let view_rad = cx.entity();
+        let win_rad_slider = arun_slider_row(
+            format!("win-rad-{}", window_kind_key(kind)),
+            "Window Radius",
             i32::from(current_override.border_radius.unwrap_or(cfg.border_radius)),
             0,
             32,
-            " px",
+            "px",
             false,
             appearance,
             move |val, _window, cx| {
-                view_radius.update(cx, |this, cx| {
+                view_rad.update(cx, |this, cx| {
                     this.update_window_override(
                         kind,
                         |o| o.border_radius = Some(val.clamp(0, 32) as u8),
-                        format!("{kind:?} corner radius updated."),
+                        format!("{kind:?} radius updated."),
                         cx,
                     );
                 });
             },
         );
 
-        let view_shadow = cx.entity();
-        let win_shadow_label = match current_override.shadow_intensity {
-            Some(_) => "Window Shadow".to_string(),
-            None => "Window Shadow (Inherit)".to_string(),
-        };
-        let win_shadow_slider = arun_slider_row(
+        let view_sh = cx.entity();
+        let win_sh_slider = arun_slider_row(
             format!("win-shadow-{}", window_kind_key(kind)),
-            win_shadow_label,
+            "Window Shadow",
             i32::from(
                 current_override
                     .shadow_intensity
@@ -1926,111 +1773,69 @@ impl AppearanceScreen {
             false,
             appearance,
             move |val, _window, cx| {
-                view_shadow.update(cx, |this, cx| {
+                view_sh.update(cx, |this, cx| {
                     this.update_window_override(
                         kind,
                         |o| o.shadow_intensity = Some(val.clamp(0, 100) as u8),
-                        format!("{kind:?} shadow intensity updated."),
+                        format!("{kind:?} shadow updated."),
                         cx,
                     );
                 });
             },
         );
 
-        let overrides_grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .w_full()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3p5()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.elevated)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Window Color Mode"),
-                    )
-                    .child(win_mode_control),
+                    .rounded(px(appearance.radius_capsule_px()))
+                    .bg(appearance.smooth.card)
+                    .p_3()
+                    .child(tabs_row),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3p5()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.elevated)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Window Accent Hex"),
-                    )
-                    .child(win_accent_row),
+                    .rounded(px(appearance.radius_capsule_px()))
+                    .bg(appearance.smooth.card)
+                    .p_3()
+                    .child(theme_pills),
             )
-            .child(win_opacity_slider)
-            .child(win_radius_slider)
-            .child(win_shadow_slider)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3p5()
-                    .rounded(px(appearance.radius_md_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.elevated)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(appearance.palette.text_primary)
-                            .child("Window Backdrop Blur"),
-                    )
-                    .child(win_blur_control),
-            );
-
-        arun_card(appearance)
-            .gap_3p5()
-            .child(header_row)
-            .child(tabs_row)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(appearance.palette.text_muted)
-                    .child(short_desc),
-            )
-            .child(win_theme_box)
-            .child(overrides_grid)
+            .child(smooth_row(
+                "Window background",
+                "Use Live glass, Wallpaper glass, or Solid theme per window",
+                win_backdrop_control,
+                appearance,
+            ))
+            .child(smooth_row("Window color mode", "", win_mode_control, appearance))
+            .child(smooth_row("Window blur", "", win_blur_control, appearance))
+            .child(smooth_row(
+                "Window accent hex",
+                "Optional #RRGGBB override (blank inherits global)",
+                div().w(px(140.0)).child(self.window_accent_input.clone()),
+                appearance,
+            ))
+            .child(win_op_slider)
+            .child(win_rad_slider)
+            .child(win_sh_slider)
     }
 }
 
 impl Render for AppearanceScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = self.resolved_appearance(cx);
+        let appearance = main_window_appearance(self.store.read(cx));
         let cfg = self.store.read(cx).config.appearance.clone();
 
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2p5()
             .w_full()
-            .child(self.render_gallery_card(&cfg, &appearance, cx))
-            .child(self.render_colors_and_background_card(&cfg, &appearance, cx))
-            .child(self.render_sliders_typography_accessibility_card(&cfg, &appearance, cx))
-            .child(self.render_per_window_overrides_card(&cfg, &appearance, cx))
+            .child(self.render_glass_section(&cfg, &appearance, cx))
+            .child(self.render_motion_section(&cfg, &appearance, cx))
+            .child(self.render_gallery_section(&cfg, &appearance, cx))
+            .child(self.render_geometry_and_overrides_section(&cfg, &appearance, cx))
     }
 }

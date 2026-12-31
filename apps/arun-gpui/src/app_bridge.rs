@@ -26,7 +26,10 @@ use arun_runtime::{
 use arun_voice::WhisperDownloadProgress;
 use gpui::{App, AsyncApp, Context, Entity};
 
-use crate::platform::{hide_window, show_and_focus_window, system_prefers_dark_mode};
+use crate::platform::{
+    hide_window, read_system_look, show_and_focus_window, system_prefers_dark_mode, SystemLook,
+    SystemWatchEvent, WallpaperSnapshot,
+};
 use crate::tray::{ArunTray, TrayAction};
 use crate::ui::windows::{
     ensure_main_window_and_focus, ensure_overlay_and_position, OverlayBounds,
@@ -122,6 +125,8 @@ pub enum BridgeMessage {
     Runtime(RuntimeEvent),
     Overlay(OverlayCommand),
     Tray(TrayAction),
+    SystemWatch(SystemWatchEvent),
+    WallpaperLoaded(Option<WallpaperSnapshot>),
 }
 
 /// Non-blocking [`RuntimeEventSink`] forwarding runtime events and overlay commands to GPUI.
@@ -169,6 +174,8 @@ pub struct ArunStore {
     pub topbar_visible: bool,
     pub osk_visible: bool,
     pub system_is_dark: bool,
+    pub system_look: SystemLook,
+    pub wallpaper: Option<WallpaperSnapshot>,
     pub active_tab: StudioTab,
     pub feedback: Option<(bool, String)>,
     tray: Option<Rc<ArunTray>>,
@@ -205,6 +212,11 @@ impl ArunStore {
             topbar_visible,
             osk_visible,
             system_is_dark,
+            system_look: SystemLook {
+                dark: system_is_dark,
+                ..SystemLook::default()
+            },
+            wallpaper: None,
             active_tab: StudioTab::Dashboard,
             feedback: None,
             tray: None,
@@ -244,11 +256,54 @@ impl ArunStore {
         }
     }
 
+    /// Returns `true` when motion/spring transitions should be skipped due to user or Windows settings.
+    pub fn effective_reduce_motion(&self) -> bool {
+        self.config.appearance.reduced_motion
+            || self.config.appearance.animation_intensity == 0
+            || self.config.appearance.low_performance_mode
+            || !self.system_look.animations
+    }
+
+    fn sync_gpui_reduce_motion(&self, cx: &mut Context<Self>) {
+        cx.set_reduce_motion(self.effective_reduce_motion());
+    }
+
+    /// Applies an initial or updated Windows personalization snapshot.
+    pub fn apply_system_look(&mut self, look: SystemLook, cx: &mut Context<Self>) {
+        let changed = self.system_look != look || self.system_is_dark != look.dark;
+        self.system_look = look;
+        self.system_is_dark = look.dark;
+        self.sync_gpui_reduce_motion(cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Re-reads all Windows personalization settings (dark mode, transparency, animations, accent, High Contrast).
+    pub fn refresh_system_look(&mut self, cx: &mut Context<Self>) {
+        let look = read_system_look();
+        self.apply_system_look(look, cx);
+    }
+
+    /// Updates cached desktop wallpaper backdrop and dominant accent color.
+    pub fn set_wallpaper(&mut self, snapshot: Option<WallpaperSnapshot>, cx: &mut Context<Self>) {
+        let same = match (&self.wallpaper, &snapshot) {
+            (Some(a), Some(b)) => a.signature == b.signature && a.dominant_rgb == b.dominant_rgb,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.wallpaper = snapshot;
+            cx.notify();
+        }
+    }
+
     /// Re-reads the Windows `AppsUseLightTheme` preference and updates `system_is_dark`.
     pub fn refresh_system_dark_mode(&mut self, cx: &mut Context<Self>) {
         let dark = system_prefers_dark_mode();
-        if self.system_is_dark != dark {
+        if self.system_is_dark != dark || self.system_look.dark != dark {
             self.system_is_dark = dark;
+            self.system_look.dark = dark;
             cx.notify();
         }
     }
@@ -264,6 +319,7 @@ impl ArunStore {
         self.voice_speech_active = self.voice_pill.speech_active;
         self.topbar_visible = self.state.is_topbar_visible();
         self.osk_visible = self.state.is_osk_visible();
+        self.sync_gpui_reduce_motion(cx);
         self.sync_tray();
         cx.notify();
     }
@@ -376,6 +432,7 @@ impl ArunStore {
                 self.voice_pill = self.state.voice_runtime.get_status();
                 self.voice_level = self.voice_pill.level;
                 self.voice_speech_active = self.voice_pill.speech_active;
+                self.sync_gpui_reduce_motion(cx);
                 self.sync_tray();
                 cx.notify();
                 Ok(saved)
@@ -385,6 +442,49 @@ impl ArunStore {
                 cx.notify();
                 Err(err)
             }
+        }
+    }
+
+    /// Updates per-window backdrop mode (`"live"`, `"wallpaper"`, or `"solid"`) and persists atomically.
+    pub fn set_window_backdrop_mode(
+        &mut self,
+        kind: ArunWindowKind,
+        mode: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(mode, "live" | "wallpaper" | "solid") {
+            return;
+        }
+        let mut next = self.config.clone();
+        let matches_global = next.appearance.backdrop_mode.eq_ignore_ascii_case(mode);
+        let mut entry = next
+            .appearance
+            .window_overrides
+            .get(&kind)
+            .cloned()
+            .unwrap_or_default();
+        entry.backdrop_mode = if matches_global {
+            None
+        } else {
+            Some(mode.to_string())
+        };
+        let is_empty = entry.theme_id.is_none()
+            && entry.color_mode.is_none()
+            && entry.accent_color.is_none()
+            && entry.transparency.is_none()
+            && entry.blur_enabled.is_none()
+            && entry.border_radius.is_none()
+            && entry.shadow_intensity.is_none()
+            && entry.backdrop_mode.is_none();
+        if is_empty {
+            next.appearance.window_overrides.remove(&kind);
+        } else {
+            next.appearance.window_overrides.insert(kind, entry);
+        }
+        if let Ok(saved) = self.state.update_config(next) {
+            self.config = saved;
+            self.sync_gpui_reduce_motion(cx);
+            cx.notify();
         }
     }
 
@@ -398,6 +498,7 @@ impl ArunStore {
                 self.voice_level = self.voice_pill.level;
                 self.voice_speech_active = self.voice_pill.speech_active;
                 self.feedback = Some((true, "Settings reset to defaults.".into()));
+                self.sync_gpui_reduce_motion(cx);
                 self.sync_tray();
                 cx.notify();
                 Ok(saved)
@@ -1121,17 +1222,33 @@ pub fn spawn_tray_forwarder(
     .detach();
 }
 
+/// Triggers an asynchronous off-thread load of the Windows desktop wallpaper.
+pub fn spawn_wallpaper_refresh(bridge_tx: async_channel::Sender<BridgeMessage>) {
+    let _ = std::thread::Builder::new()
+        .name("arun-wallpaper-load".into())
+        .spawn(move || {
+            let snap = crate::platform::load_blurred_wallpaper();
+            let _ = bridge_tx.send_blocking(BridgeMessage::WallpaperLoaded(snap));
+        });
+}
+
 /// Spawns the event-driven GPUI bridge loop consuming [`BridgeMessage`] without idle polling.
 pub fn start_bridge_loop(
     rx: async_channel::Receiver<BridgeMessage>,
+    bridge_tx: async_channel::Sender<BridgeMessage>,
     store: Entity<ArunStore>,
     tray: Option<Rc<ArunTray>>,
     cx: &mut App,
 ) {
     if let Some(tray_ref) = &tray {
         let tray_clone = Rc::clone(tray_ref);
-        store.update(cx, |s, _cx| {
+        store.update(cx, |s, cx| {
             s.set_tray(Some(tray_clone));
+            s.sync_gpui_reduce_motion(cx);
+        });
+    } else {
+        store.update(cx, |s, cx| {
+            s.sync_gpui_reduce_motion(cx);
         });
     }
 
@@ -1141,6 +1258,7 @@ pub fn start_bridge_loop(
             let handles_ref = Arc::clone(&handles);
             let tray_opt = tray.clone();
             let store_ref = store.clone();
+            let tx_ref = bridge_tx.clone();
             let (should_exit, pending_op) = cx.update(|cx| match msg {
                 BridgeMessage::Runtime(event) => {
                     let is_exit = matches!(event, RuntimeEvent::ExitRequested);
@@ -1156,6 +1274,21 @@ pub fn start_bridge_loop(
                 }
                 BridgeMessage::Tray(action) => {
                     apply_tray_action(action, &handles_ref, &store_ref, tray_opt.as_deref(), cx)
+                }
+                BridgeMessage::SystemWatch(event) => {
+                    match event {
+                        SystemWatchEvent::LookChanged => {
+                            store_ref.update(cx, |s, cx| s.refresh_system_look(cx));
+                        }
+                        SystemWatchEvent::WallpaperChanged => {
+                            spawn_wallpaper_refresh(tx_ref);
+                        }
+                    }
+                    (false, None)
+                }
+                BridgeMessage::WallpaperLoaded(snap) => {
+                    store_ref.update(cx, |s, cx| s.set_wallpaper(snap, cx));
+                    (false, None)
                 }
             });
             if let Some(op) = pending_op {

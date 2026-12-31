@@ -56,6 +56,11 @@ fn is_valid_hex_color(value: &str) -> bool {
     (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn is_valid_accent_color(value: &str) -> bool {
+    let trimmed = value.trim();
+    matches!(trimmed, "auto" | "windows") || is_valid_hex_color(trimmed)
+}
+
 fn is_safe_custom_background(value: &str) -> bool {
     let trimmed = value.trim();
     SAFE_BACKGROUND_PRESETS.contains(&trimmed) || is_valid_hex_color(trimmed)
@@ -68,6 +73,11 @@ fn is_safe_font_name(value: &str) -> bool {
         && !trimmed
             .chars()
             .any(|ch| ch.is_control() || matches!(ch, ';' | '{' | '}' | '<' | '>' | '"' | '\''))
+}
+
+fn is_safe_optional_font_name(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty() || is_safe_font_name(trimmed)
 }
 
 fn is_valid_cloud_endpoint(value: &str) -> bool {
@@ -416,6 +426,8 @@ pub struct WindowAppearanceOverride {
     pub border_radius: Option<u8>,
     /// Optional drop-shadow intensity override (`0..=100`).
     pub shadow_intensity: Option<u8>,
+    /// Optional per-window backdrop override (`"live"`, `"wallpaper"`, or `"solid"`).
+    pub backdrop_mode: Option<String>,
 }
 
 impl WindowAppearanceOverride {
@@ -438,9 +450,9 @@ impl WindowAppearanceOverride {
             }
         }
         if let Some(accent) = &self.accent_color {
-            if !is_valid_hex_color(accent) {
+            if !is_valid_accent_color(accent) {
                 return Err(ArunError::Validation(format!(
-                    "window_overrides.accent_color must be a valid hex color (got {:?})",
+                    "window_overrides.accent_color must be \"auto\", \"windows\", or a valid hex color (got {:?})",
                     accent
                 )));
             }
@@ -459,6 +471,14 @@ impl WindowAppearanceOverride {
                 )));
             }
         }
+        if let Some(mode) = &self.backdrop_mode {
+            if !matches!(mode.as_str(), "live" | "wallpaper" | "solid") {
+                return Err(ArunError::Validation(format!(
+                    "window_overrides.backdrop_mode must be \"live\", \"wallpaper\", or \"solid\" (got {:?})",
+                    mode
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -471,6 +491,22 @@ fn default_animation_intensity() -> u8 {
     70
 }
 
+fn default_backdrop_mode() -> String {
+    "live".into()
+}
+
+fn default_border_style() -> String {
+    "normal".into()
+}
+
+fn default_motion_style() -> String {
+    "springy".into()
+}
+
+fn default_motion_speed() -> String {
+    "normal".into()
+}
+
 /// Appearance, 13-theme engine, and accessibility configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -479,8 +515,20 @@ pub struct AppearanceConfig {
     pub active_theme: String,
     /// Color scheme preference: `"system"`, `"light"`, or `"dark"`.
     pub color_mode: String,
-    /// Primary brand accent hex color (default `"#FF6B35"`).
+    /// Primary brand accent hex color (default `"#FF6B35"`), or `"auto"` / `"windows"`.
     pub accent_color: String,
+    /// Glass backdrop mode: `"live"`, `"wallpaper"`, or `"solid"`.
+    #[serde(default = "default_backdrop_mode")]
+    pub backdrop_mode: String,
+    /// Edge/rim border clarity: `"normal"`, `"clear"`, or `"off"`.
+    #[serde(default = "default_border_style")]
+    pub border_style: String,
+    /// Spring motion character: `"springy"` or `"calm"`.
+    #[serde(default = "default_motion_style")]
+    pub motion_style: String,
+    /// Motion tempo: `"relaxed"`, `"normal"`, or `"snappy"`.
+    #[serde(default = "default_motion_speed")]
+    pub motion_speed: String,
     /// Safe background preset ID (`""`, `"none"`, `"sunrise-mesh"`, `"warm-paper"`,
     /// `"midnight-aurora"`, `"slate-grid"`) or `#RRGGBB`/`#RRGGBBAA` hex color.
     pub custom_background: String,
@@ -498,6 +546,9 @@ pub struct AppearanceConfig {
     /// Animation intensity (`0..=100`, 0 disables non-essential transitions).
     #[serde(default = "default_animation_intensity")]
     pub animation_intensity: u8,
+    /// Optional Latin/UI font override (empty uses system Segoe UI Variable / Segoe UI).
+    #[serde(default)]
+    pub ui_font: String,
     /// Preferred Bangla UI/candidate font family.
     pub bangla_font: String,
     /// Disable expensive shaders/blur for low-spec hardware.
@@ -516,6 +567,10 @@ impl Default for AppearanceConfig {
             active_theme: "liquid-glass".into(),
             color_mode: "system".into(),
             accent_color: "#FF6B35".into(),
+            backdrop_mode: default_backdrop_mode(),
+            border_style: default_border_style(),
+            motion_style: default_motion_style(),
+            motion_speed: default_motion_speed(),
             custom_background: String::new(),
             transparency: 220,
             blur_enabled: true,
@@ -523,6 +578,7 @@ impl Default for AppearanceConfig {
             border_radius: 12,
             shadow_intensity: 50,
             animation_intensity: default_animation_intensity(),
+            ui_font: String::new(),
             bangla_font: "Kalpurush".into(),
             low_performance_mode: false,
             no_transparency_mode: false,
@@ -549,10 +605,38 @@ impl AppearanceConfig {
             )));
         }
 
-        if !is_valid_hex_color(&self.accent_color) {
+        if !is_valid_accent_color(&self.accent_color) {
             return Err(ArunError::Validation(format!(
-                "appearance.accent_color must be a valid hex color (got {:?})",
+                "appearance.accent_color must be \"auto\", \"windows\", or a valid hex color (got {:?})",
                 self.accent_color
+            )));
+        }
+
+        if !matches!(self.backdrop_mode.as_str(), "live" | "wallpaper" | "solid") {
+            return Err(ArunError::Validation(format!(
+                "appearance.backdrop_mode must be \"live\", \"wallpaper\", or \"solid\" (got {:?})",
+                self.backdrop_mode
+            )));
+        }
+
+        if !matches!(self.border_style.as_str(), "normal" | "clear" | "off") {
+            return Err(ArunError::Validation(format!(
+                "appearance.border_style must be \"normal\", \"clear\", or \"off\" (got {:?})",
+                self.border_style
+            )));
+        }
+
+        if !matches!(self.motion_style.as_str(), "springy" | "calm") {
+            return Err(ArunError::Validation(format!(
+                "appearance.motion_style must be \"springy\" or \"calm\" (got {:?})",
+                self.motion_style
+            )));
+        }
+
+        if !matches!(self.motion_speed.as_str(), "relaxed" | "normal" | "snappy") {
+            return Err(ArunError::Validation(format!(
+                "appearance.motion_speed must be \"relaxed\", \"normal\", or \"snappy\" (got {:?})",
+                self.motion_speed
             )));
         }
 
@@ -588,6 +672,13 @@ impl AppearanceConfig {
             return Err(ArunError::Validation(format!(
                 "appearance.animation_intensity must be <= 100 (got {})",
                 self.animation_intensity
+            )));
+        }
+
+        if !is_safe_optional_font_name(&self.ui_font) {
+            return Err(ArunError::Validation(format!(
+                "appearance.ui_font contains unsafe font name ({:?})",
+                self.ui_font
             )));
         }
 
@@ -751,6 +842,7 @@ mod tests {
                 blur_enabled: Some(true),
                 border_radius: Some(16),
                 shadow_intensity: Some(75),
+                backdrop_mode: Some("solid".into()),
             },
         );
 
@@ -917,5 +1009,64 @@ mod tests {
                 "excluded app {bad_app:?} should fail"
             );
         }
+
+        // Smooth appearance & motion fields validation + backward compatibility
+        for accent in ["auto", "windows", "#FF6B35", "#2563EBCC"] {
+            let mut cfg = ArunConfig::default();
+            cfg.appearance.accent_color = accent.into();
+            assert!(cfg.validate().is_ok(), "accent {accent:?} should pass");
+        }
+        for backdrop in ["live", "wallpaper", "solid"] {
+            let mut cfg = ArunConfig::default();
+            cfg.appearance.backdrop_mode = backdrop.into();
+            assert!(cfg.validate().is_ok());
+        }
+        for border in ["normal", "clear", "off"] {
+            let mut cfg = ArunConfig::default();
+            cfg.appearance.border_style = border.into();
+            assert!(cfg.validate().is_ok());
+        }
+        for style in ["springy", "calm"] {
+            let mut cfg = ArunConfig::default();
+            cfg.appearance.motion_style = style.into();
+            assert!(cfg.validate().is_ok());
+        }
+        for speed in ["relaxed", "normal", "snappy"] {
+            let mut cfg = ArunConfig::default();
+            cfg.appearance.motion_speed = speed.into();
+            assert!(cfg.validate().is_ok());
+        }
+        for bad_appearance in [
+            ("backdrop_mode", "frosted"),
+            ("border_style", "thick"),
+            ("motion_style", "bouncy"),
+            ("motion_speed", "instant"),
+            ("ui_font", "Segoe UI; color: red"),
+        ] {
+            let mut cfg = ArunConfig::default();
+            match bad_appearance.0 {
+                "backdrop_mode" => cfg.appearance.backdrop_mode = bad_appearance.1.into(),
+                "border_style" => cfg.appearance.border_style = bad_appearance.1.into(),
+                "motion_style" => cfg.appearance.motion_style = bad_appearance.1.into(),
+                "motion_speed" => cfg.appearance.motion_speed = bad_appearance.1.into(),
+                "ui_font" => cfg.appearance.ui_font = bad_appearance.1.into(),
+                _ => unreachable!(),
+            }
+            assert!(matches!(cfg.validate(), Err(ArunError::Validation(_))));
+        }
+
+        let mut solid_theme_cfg = ArunConfig::default();
+        solid_theme_cfg.appearance.backdrop_mode = "solid".into();
+        solid_theme_cfg.appearance.custom_background.clear();
+        solid_theme_cfg.appearance.active_theme = "aurora-gradient".into();
+        assert!(solid_theme_cfg.validate().is_ok());
+
+        let legacy: AppearanceConfig =
+            serde_json::from_str(r#"{"active_theme":"liquid-glass"}"#).expect("legacy defaults");
+        assert_eq!(legacy.backdrop_mode, "live");
+        assert_eq!(legacy.border_style, "normal");
+        assert_eq!(legacy.motion_style, "springy");
+        assert_eq!(legacy.motion_speed, "normal");
+        assert_eq!(legacy.ui_font, "");
     }
 }

@@ -1,12 +1,31 @@
 //! Shared themed card, section header, and status badge widgets.
 
+use std::sync::{Arc, LazyLock};
+
 use gpui::{
-    div, point, prelude::*, px, BoxShadow, Div, Font, FontFallbacks, FontStyle, FontWeight, Hsla,
-    SharedString,
+    div, point, prelude::*, px, BoxShadow, Div, Font, FontFallbacks, FontFeatures, FontStyle,
+    FontWeight, Hsla, SharedString,
 };
 
 use crate::ui::components::glass::{glass_card, layered_glass_shadow, GlassElevation};
 use crate::ui::themes::{ResolvedAppearance, DEFAULT_BANGLA_FONT_FALLBACKS};
+
+static TABULAR_NUMERALS: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
+
+/// Returns shared OpenType `tnum` (tabular numerals) features for jitter-free numbers.
+pub fn tabular_numerals() -> FontFeatures {
+    TABULAR_NUMERALS.clone()
+}
+
+/// Resolves the active Latin UI font family (`appearance.ui_font` or theme default `"Segoe UI Variable"`).
+pub fn ui_font_family(appearance: &ResolvedAppearance) -> SharedString {
+    if !appearance.ui_font.is_empty() {
+        SharedString::from(appearance.ui_font.clone())
+    } else {
+        SharedString::from(appearance.font_ui)
+    }
+}
 
 /// Semantic visual tone for [`badge`] pills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,17 +44,15 @@ pub enum BadgeTone {
 
 /// Builds a [`Font`] configured with the resolved Bangla font family and fallbacks.
 pub fn bangla_font(appearance: &ResolvedAppearance, weight: FontWeight) -> Font {
-    let mut fallbacks: Vec<String> = Vec::with_capacity(DEFAULT_BANGLA_FONT_FALLBACKS.len() + 1);
+    let mut fallbacks: Vec<String> = Vec::with_capacity(DEFAULT_BANGLA_FONT_FALLBACKS.len() + 2);
     for fallback in DEFAULT_BANGLA_FONT_FALLBACKS {
         if !fallback.eq_ignore_ascii_case(&appearance.bangla_font) {
             fallbacks.push(fallback.to_string());
         }
     }
-    if !appearance
-        .font_ui
-        .eq_ignore_ascii_case(&appearance.bangla_font)
-    {
-        fallbacks.push(appearance.font_ui.to_string());
+    let ui_font = ui_font_family(appearance);
+    if !ui_font.eq_ignore_ascii_case(&appearance.bangla_font) {
+        fallbacks.push(ui_font.to_string());
     }
 
     Font {
@@ -80,11 +97,28 @@ pub fn badge_colors(tone: BadgeTone, appearance: &ResolvedAppearance) -> (Hsla, 
     }
 }
 
-/// Returns a themed surface card container respecting surface, border, radius, and shadow tokens.
-///
-/// Uses zero idle animations or timers. Callers may chain additional layout utilities
-/// (e.g. `.p_4()`, `.gap_3()`) directly on the returned [`Div`].
+/// Returns a themed surface card container respecting Smooth borderless glass capsules
+/// as well as high-contrast / sharp legacy themes.
 pub fn arun_card(appearance: &ResolvedAppearance) -> Div {
+    let ui_font = ui_font_family(appearance);
+    if let Some(edge) = appearance.smooth.edge {
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .p_5()
+            .bg(appearance.smooth.card)
+            .text_color(appearance.smooth.text)
+            .font_family(ui_font)
+            .rounded(px(appearance.radius_md_px()))
+            .border_color(edge);
+        if appearance.border_width_px == 0 {
+            card = card.border_0();
+        } else {
+            card = card.border(px(f32::from(appearance.border_width_px)));
+        }
+        return card;
+    }
+
     if appearance.is_glass_backdrop {
         return glass_card(appearance).into_element();
     }
@@ -93,17 +127,11 @@ pub fn arun_card(appearance: &ResolvedAppearance) -> Div {
         .flex()
         .flex_col()
         .p_5()
-        .bg(appearance.palette.surface)
-        .text_color(appearance.palette.text_primary)
-        .font_family(appearance.font_ui)
-        .rounded(px(appearance.radius_md_px()))
-        .border_color(appearance.palette.border);
-
-    if appearance.border_width_px == 0 {
-        card = card.border_0();
-    } else {
-        card = card.border(px(f32::from(appearance.border_width_px)));
-    }
+        .bg(appearance.smooth.card)
+        .text_color(appearance.smooth.text)
+        .font_family(ui_font)
+        .rounded(px(appearance.radius_capsule_px()))
+        .border_0();
 
     let shadows = layered_glass_shadow(appearance, GlassElevation::Card);
     if !shadows.is_empty() {
@@ -111,6 +139,20 @@ pub fn arun_card(appearance: &ResolvedAppearance) -> Div {
     }
 
     card
+}
+
+/// Renders a Smooth-style quiet section label (`12px` semibold `dim` above grouped capsule rows).
+pub fn section_label(title: impl Into<SharedString>, appearance: &ResolvedAppearance) -> Div {
+    div()
+        .w_full()
+        .pt_2()
+        .pb_0p5()
+        .px_0p5()
+        .font_family(ui_font_family(appearance))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(appearance.smooth.dim)
+        .child(title.into())
 }
 
 /// Renders a compact themed status pill badge for card headers and status indicators.

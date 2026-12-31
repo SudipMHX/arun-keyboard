@@ -11,6 +11,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::ui::components::card::ui_font_family;
+use crate::ui::components::icons::vector_icon;
 use crate::ui::themes::{ResolvedAppearance, DEFAULT_BANGLA_FONT_FALLBACKS};
 
 actions!(
@@ -172,6 +174,7 @@ pub struct ArunTextInput {
     masked: bool,
     multiline: bool,
     monospace: bool,
+    leading_icon: Option<&'static [u8]>,
     appearance: ResolvedAppearance,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -198,6 +201,7 @@ impl ArunTextInput {
             masked: false,
             multiline: false,
             monospace: false,
+            leading_icon: None,
             appearance,
             selected_range: 0..0,
             selection_reversed: false,
@@ -229,6 +233,12 @@ impl ArunTextInput {
     /// Configures monospace typography (recommended for XML payloads or API keys).
     pub fn with_monospace(mut self, monospace: bool) -> Self {
         self.monospace = monospace;
+        self
+    }
+
+    /// Configures an optional leading SVG icon (e.g. search magnifying glass).
+    pub fn with_leading_icon(mut self, svg_bytes: &'static [u8]) -> Self {
+        self.leading_icon = Some(svg_bytes);
         self
     }
 
@@ -325,8 +335,9 @@ impl ArunTextInput {
 
         let mut fallbacks: Vec<String> =
             Vec::with_capacity(DEFAULT_BANGLA_FONT_FALLBACKS.len() + 2);
-        if !self.appearance.font_ui.eq_ignore_ascii_case(&family) {
-            fallbacks.push(self.appearance.font_ui.to_string());
+        let ui_font = ui_font_family(&self.appearance);
+        if !ui_font.eq_ignore_ascii_case(&family) {
+            fallbacks.push(ui_font.to_string());
         }
         for fb in DEFAULT_BANGLA_FONT_FALLBACKS {
             if !fb.eq_ignore_ascii_case(&family) {
@@ -1215,7 +1226,14 @@ impl Render for ArunTextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_focused = self.focus_handle.is_focused(window);
         let p = &self.appearance.palette;
-        let border_color = if is_focused { p.accent } else { p.border };
+        let smooth = &self.appearance.smooth;
+        let radius = if self.appearance.border_radius_px == 0 {
+            0.0
+        } else if self.multiline {
+            self.appearance.radius_capsule_px()
+        } else {
+            10.0
+        };
         let border_w = f32::from(self.appearance.border_width_px.max(1));
         let key_ctx = if self.multiline {
             "ArunTextInput multiline"
@@ -1226,6 +1244,7 @@ impl Render for ArunTextInput {
         let mut container = div()
             .flex()
             .w_full()
+            .gap_2()
             .key_context(key_ctx)
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
@@ -1248,19 +1267,29 @@ impl Render for ArunTextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .rounded(px(self.appearance.radius_sm_px()))
-            .border(px(if is_focused {
-                border_w.max(1.5)
+            .rounded(px(radius))
+            .bg(if smooth.edge.is_some() {
+                p.solid
+            } else if is_focused {
+                smooth.card_hover
             } else {
-                border_w
-            }))
-            .border_color(border_color)
-            .bg(p.solid)
-            .text_color(p.text_primary)
+                smooth.well
+            })
+            .text_color(smooth.text)
             .text_xs()
             .line_height(px(20.0))
             .px_3()
             .py_1p5();
+
+        if is_focused {
+            container = container
+                .border(px(1.5))
+                .border_color(smooth.accent);
+        } else if let Some(edge) = smooth.edge {
+            container = container.border(px(border_w)).border_color(edge);
+        } else {
+            container = container.border(px(1.0)).border_color(smooth.line);
+        }
 
         if self.multiline {
             container = container
@@ -1273,7 +1302,16 @@ impl Render for ArunTextInput {
             container = container.items_center().min_h(px(34.0)).overflow_hidden();
         }
 
-        container.child(ArunTextElement { input: cx.entity() })
+        if let Some(icon) = self.leading_icon {
+            container = container.child(vector_icon(icon, 14.0, smooth.dim));
+        }
+
+        container.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(ArunTextElement { input: cx.entity() }),
+        )
     }
 }
 

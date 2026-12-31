@@ -2,17 +2,19 @@
 
 use std::collections::HashMap;
 
-use arun_core::{ShortcutsConfig, WindowKind};
+use arun_core::ShortcutsConfig;
 use arun_runtime::services::validate_hotkey;
 use gpui::{
-    div, prelude::*, px, Context, Entity, FontWeight, Render, SharedString, Subscription, Window,
+    div, prelude::*, px, Context, Entity, Render, Subscription, Window,
 };
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, badge, section_header, ArunTextInput, BadgeTone, ButtonVariant,
+    arun_button, badge, feedback_banner, section_label, smooth_row, ArunTextInput, BadgeTone,
+    ButtonVariant,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ShortcutField {
@@ -43,12 +45,10 @@ impl ShortcutField {
         match self {
             ShortcutField::ToggleLanguage => "Switch active keyboard language anywhere in Windows",
             ShortcutField::ToggleOutputEncoding => {
-                "Switch live output encoding between Unicode and Bijoy"
+                "Switch output between Unicode UTF-8 and legacy Bijoy ANSI"
             }
-            ShortcutField::VoiceTyping => "Start or stop the floating Voice Pill microphone",
-            ShortcutField::OnScreenKeyboard => {
-                "Show or hide Avro Mouse interactive Bangla keyboard"
-            }
+            ShortcutField::VoiceTyping => "Show or start the live voice typing overlay",
+            ShortcutField::OnScreenKeyboard => "Show or hide the interactive on-screen keyboard",
         }
     }
 
@@ -95,10 +95,7 @@ impl ShortcutsScreen {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let (shortcuts_cfg, resolved) = {
             let s = store.read(cx);
-            (
-                s.config.shortcuts.clone(),
-                resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark),
-            )
+            (s.config.shortcuts.clone(), main_window_appearance(s))
         };
 
         let inputs = ShortcutField::ALL.map(|field| {
@@ -140,17 +137,13 @@ impl ShortcutsScreen {
     }
 
     fn resolved_appearance(&self, cx: &Context<Self>) -> ResolvedAppearance {
-        let s = self.store.read(cx);
-        resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark)
+        main_window_appearance(self.store.read(cx))
     }
 
     fn sync_from_store(&mut self, store: &Entity<ArunStore>, cx: &mut Context<Self>) {
         let (shortcuts, resolved) = {
             let s = store.read(cx);
-            (
-                s.config.shortcuts.clone(),
-                resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark),
-            )
+            (s.config.shortcuts.clone(), main_window_appearance(s))
         };
 
         for input in &self.inputs {
@@ -253,120 +246,69 @@ impl Render for ShortcutsScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = self.resolved_appearance(cx);
 
-        let mut header_row = section_header(
-            "Global Keyboard Shortcuts",
-            "Use modifiers (Ctrl, Shift, Alt, Win) plus a key (e.g. F12, Shift+F12, Ctrl+Shift+V)",
-            None,
-            &appearance,
-        );
-        header_row = header_row.child(arun_button(
-            "shortcuts-restore-defaults",
-            "Restore Defaults",
-            ButtonVariant::Secondary,
-            false,
-            &appearance,
-            cx.listener(|this, _, _window, cx| this.handle_restore_defaults(cx)),
-        ));
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Global Keyboard Shortcuts", &appearance));
 
-        let mut fields_col = div().flex().flex_col().gap_3().w_full();
         for field in ShortcutField::ALL {
             let idx = field as usize;
-            let error = self.field_errors[idx].as_ref();
-
-            let mut row_card = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .w_full()
-                .p_3p5()
-                .rounded(px(appearance.radius_md_px()))
-                .border_1()
-                .border_color(if error.is_some() {
-                    appearance.palette.danger
-                } else {
-                    appearance.palette.border
-                })
-                .bg(appearance.palette.elevated)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(appearance.palette.text_primary)
-                                        .child(field.label()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(appearance.palette.text_muted)
-                                        .child(field.description()),
-                                ),
-                        )
-                        .child(div().w(px(210.0)).child(self.inputs[idx].clone())),
-                );
-
-            if let Some(err) = error {
-                row_card = row_card.child(
-                    div()
-                        .px_2p5()
-                        .py_1()
-                        .rounded(px(appearance.radius_sm_px()))
-                        .bg(appearance.palette.danger_bg)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(appearance.palette.danger)
-                        .child(SharedString::from(err.clone())),
-                );
+            let input_box = div().w(px(200.0)).child(self.inputs[idx].clone());
+            let mut row = smooth_row(field.label(), field.description(), input_box, &appearance);
+            if let Some(err) = &self.field_errors[idx] {
+                row = row
+                    .border_1()
+                    .border_color(appearance.palette.danger);
+                root = root.child(row).child(feedback_banner(
+                    true,
+                    err,
+                    &appearance,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.field_errors[idx] = None;
+                        cx.notify();
+                    }),
+                ));
+            } else {
+                root = root.child(row);
             }
-
-            fields_col = fields_col.child(row_card);
         }
 
-        let footer_left = if let Some(status) = &self.status_message {
-            badge(status.clone(), BadgeTone::Success, &appearance)
-        } else {
+        let actions_row = smooth_row(
+            "Validation & persistence",
+            self.status_message.clone().unwrap_or_else(|| {
+                "All shortcuts use Win32 modifiers (Ctrl, Shift, Alt, Win) plus a key."
+                    .to_string()
+            }),
             div()
-                .text_xs()
-                .text_color(appearance.palette.text_muted)
-                .child("All shortcuts are validated against Win32 hotkey bindings before saving.")
-        };
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(self.status_message.is_some(), |el| {
+                    el.child(badge("Saved", BadgeTone::Success, &appearance))
+                })
+                .child(arun_button(
+                    "shortcuts-restore-defaults",
+                    "Restore Defaults",
+                    ButtonVariant::Secondary,
+                    false,
+                    &appearance,
+                    cx.listener(|this, _, _window, cx| this.handle_restore_defaults(cx)),
+                ))
+                .child(arun_button(
+                    "shortcuts-save",
+                    "Save Shortcuts",
+                    ButtonVariant::Primary,
+                    false,
+                    &appearance,
+                    cx.listener(|this, _, _window, cx| this.handle_save(cx)),
+                )),
+            &appearance,
+        );
 
-        let footer_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .pt_1()
-            .child(footer_left)
-            .child(arun_button(
-                "shortcuts-save",
-                "Save Shortcuts",
-                ButtonVariant::Primary,
-                false,
-                &appearance,
-                cx.listener(|this, _, _window, cx| this.handle_save(cx)),
-            ));
-
-        div().flex().flex_col().gap_4().w_full().child(
-            arun_card(&appearance)
-                .gap_4()
-                .child(header_row)
-                .child(fields_col)
-                .child(footer_row),
-        )
+        root.child(section_label("Actions", &appearance))
+            .child(actions_row)
     }
 }

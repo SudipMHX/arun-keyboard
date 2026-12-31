@@ -9,29 +9,43 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE,
-    HWND, LPARAM, WPARAM,
+    HWND, LPARAM, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, GetSysColor, MonitorFromWindow, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
+    COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    SYS_COLOR_INDEX,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-    REG_DWORD, REG_VALUE_TYPE,
+    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_NOTIFY, KEY_QUERY_VALUE, REG_DWORD, REG_NOTIFY_CHANGE_LAST_SET,
+    REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-    INFINITE,
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    EVENT_MODIFY_STATE, INFINITE,
+};
+use windows::Win32::UI::Accessibility::{
+    HCF_HIGHCONTRASTON, HIGHCONTRASTW, HIGHCONTRASTW_FLAGS,
 };
 use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON,
+};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, FindWindowW, GetWindowLongPtrW, IsIconic, SendMessageW,
-    SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GCLP_HICON,
-    GCLP_HICONSM, GWL_STYLE, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WM_SETICON,
-    WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+    CreateIconFromResourceEx, FindWindowW, GetWindowLongPtrW, GetWindowRect, IsIconic,
+    SendMessageW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, GCLP_HICON, GCLP_HICONSM, GWL_STYLE, HICON, ICON_BIG,
+    ICON_SMALL, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 /// Named Win32 mutex used to enforce a single running desktop instance of অরুণ : ARUN.
@@ -45,6 +59,10 @@ pub const MAIN_WINDOW_TITLE: &str = "Arun — Bangla Keyboard";
 
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
+const ENABLE_TRANSPARENCY_VALUE: &str = "EnableTransparency";
+const DWM_SUBKEY: &str = r"Software\Microsoft\Windows\DWM";
+const DWM_ACCENT_COLOR_VALUE: &str = "AccentColor";
+const DESKTOP_SUBKEY: &str = r"Control Panel\Desktop";
 
 /// First Windows 11 build (`21H2`).
 const WIN11_BUILD: u32 = 22000;
@@ -581,8 +599,142 @@ pub fn apply_dwm_backdrop(hwnd: isize, is_dark: bool, mode: DwmBackdropMode) {
     }
 }
 
-/// Reads Windows' `AppsUseLightTheme` registry setting (`0` => dark mode, fallback `false`).
-pub fn system_prefers_dark_mode() -> bool {
+/// Applies or clears Acrylic blur for non-activating popup overlays without breaking `WS_EX_NOACTIVATE`.
+///
+/// When enabled, rounds the HWND corners with `DWMWCP_ROUND` so DWM Acrylic aligns cleanly with
+/// overlay surfaces; when disabled, restores `DWMWCP_DONOTROUND` and clears DWM margins.
+pub fn apply_overlay_dwm_backdrop(hwnd: isize, is_dark: bool, enable_acrylic: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    if enable_acrylic {
+        apply_dwm_backdrop(hwnd, is_dark, DwmBackdropMode::Acrylic);
+        return;
+    }
+    apply_dwm_backdrop(hwnd, is_dark, DwmBackdropMode::None);
+    let build = windows_build_number();
+    if build == 0 || build >= WIN11_BUILD {
+        let hwnd_win = HWND(hwnd as *mut c_void);
+        let corner = DWMWCP_DONOTROUND.0;
+        // SAFETY: `corner` is a stack-allocated `i32` matching `size_of::<i32>()`.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd_win,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const i32).cast::<c_void>(),
+                size_of::<i32>() as u32,
+            )
+        };
+    }
+}
+
+/// Returns physical screen coordinates `(left, top, right, bottom)` for `hwnd`.
+pub fn window_screen_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let hwnd_win = HWND(hwnd as *mut c_void);
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid stack-allocated `RECT`.
+    if unsafe { GetWindowRect(hwnd_win, &mut rect) }.is_ok() {
+        Some((rect.left, rect.top, rect.right, rect.bottom))
+    } else {
+        None
+    }
+}
+
+/// Returns full physical monitor bounds `(left, top, right, bottom)` hosting `hwnd`.
+pub fn monitor_full_rect_for_window(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let hwnd_win = HWND(hwnd as *mut c_void);
+    // SAFETY: `MonitorFromWindow` accepts any `HWND` safely and returns a monitor handle.
+    let monitor = unsafe { MonitorFromWindow(hwnd_win, MONITOR_DEFAULTTONEAREST) };
+    if monitor.0.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info.cbSize` is initialized and `monitor` is non-null.
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        Some((
+            info.rcMonitor.left,
+            info.rcMonitor.top,
+            info.rcMonitor.right,
+            info.rcMonitor.bottom,
+        ))
+    } else {
+        None
+    }
+}
+
+/// Captures pointer events to `hwnd` during overlay click-and-drag gestures.
+pub fn capture_window_mouse(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd_win = HWND(hwnd as *mut c_void);
+    // SAFETY: `hwnd_win` is non-null; Win32 ignores capture requests for invalid handles safely.
+    let _ = unsafe { SetCapture(hwnd_win) };
+}
+
+/// Releases active Win32 mouse capture after an overlay drag completes.
+pub fn release_window_mouse_capture() {
+    // SAFETY: Releasing thread mouse capture is valid unconditionally.
+    let _ = unsafe { ReleaseCapture() };
+}
+
+/// Returns whether the physical left mouse button is currently pressed.
+pub fn is_left_mouse_button_down() -> bool {
+    // SAFETY: `VK_LBUTTON` query has no preconditions.
+    let state = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16;
+    (state & 0x8000) != 0
+}
+
+/// Windows High Contrast theme colors (`0xRRGGBB`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContrastColors {
+    pub background: u32,
+    pub text: u32,
+    pub accent: u32,
+    pub on_accent: u32,
+    pub disabled: u32,
+}
+
+/// Snapshot of Windows personalization settings used by Smooth glass & motion resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemLook {
+    pub dark: bool,
+    pub transparency: bool,
+    pub animations: bool,
+    pub accent_rgb: Option<u32>,
+    pub contrast: Option<ContrastColors>,
+}
+
+impl Default for SystemLook {
+    fn default() -> Self {
+        Self {
+            dark: false,
+            transparency: true,
+            animations: true,
+            accent_rgb: None,
+            contrast: None,
+        }
+    }
+}
+
+/// Events emitted when Windows appearance settings or the desktop wallpaper change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemWatchEvent {
+    LookChanged,
+    WallpaperChanged,
+}
+
+/// Reads a single `REG_DWORD` value under `HKEY_CURRENT_USER`.
+fn read_hkcu_dword(subkey_path: &str, value_name: &str) -> Option<u32> {
     struct OwnedHkey(HKEY);
     impl Drop for OwnedHkey {
         fn drop(&mut self) {
@@ -593,8 +745,8 @@ pub fn system_prefers_dark_mode() -> bool {
         }
     }
 
-    let subkey = to_wide_null(PERSONALIZE_SUBKEY);
-    let value_name = to_wide_null(APPS_USE_LIGHT_THEME_VALUE);
+    let subkey = to_wide_null(subkey_path);
+    let value = to_wide_null(value_name);
 
     let mut raw_hkey = HKEY::default();
     // SAFETY: `subkey` is null-terminated UTF-16 and `raw_hkey` is a valid out-pointer.
@@ -608,19 +760,19 @@ pub fn system_prefers_dark_mode() -> bool {
         )
     };
     if open_status != ERROR_SUCCESS {
-        return false;
+        return None;
     }
     let _owned_key = OwnedHkey(raw_hkey);
 
     let mut reg_type = REG_VALUE_TYPE::default();
-    let mut data: u32 = 1;
+    let mut data: u32 = 0;
     let mut data_len = size_of::<u32>() as u32;
-    // SAFETY: `raw_hkey` is open with `KEY_QUERY_VALUE`, `value_name` is null-terminated UTF-16,
-    // and `data` has capacity `data_len` (`4` bytes).
+    // SAFETY: `raw_hkey` is open with `KEY_QUERY_VALUE`, `value` is null-terminated UTF-16,
+    // and `data` has capacity `4` bytes.
     let query_status = unsafe {
         RegQueryValueExW(
             raw_hkey,
-            PCWSTR::from_raw(value_name.as_ptr()),
+            PCWSTR::from_raw(value.as_ptr()),
             None,
             Some(&mut reg_type),
             Some((&mut data as *mut u32).cast::<u8>()),
@@ -630,10 +782,198 @@ pub fn system_prefers_dark_mode() -> bool {
 
     if query_status == ERROR_SUCCESS && reg_type == REG_DWORD && data_len == size_of::<u32>() as u32
     {
-        data == 0
+        Some(data)
     } else {
-        false
+        None
     }
+}
+
+/// Reads Windows' `AppsUseLightTheme` registry setting (`0` => dark mode, fallback `false`).
+pub fn system_prefers_dark_mode() -> bool {
+    read_hkcu_dword(PERSONALIZE_SUBKEY, APPS_USE_LIGHT_THEME_VALUE)
+        .map(|val| val == 0)
+        .unwrap_or(false)
+}
+
+/// Reads Windows' `EnableTransparency` registry setting (defaults to `true` on failure).
+pub fn system_transparency_enabled() -> bool {
+    read_hkcu_dword(PERSONALIZE_SUBKEY, ENABLE_TRANSPARENCY_VALUE)
+        .map(|val| val != 0)
+        .unwrap_or(true)
+}
+
+/// Reads Windows' DWM accent color (`0xRRGGBB`) from `HKCU\Software\Microsoft\Windows\DWM\AccentColor`.
+pub fn system_accent_color() -> Option<u32> {
+    // Registry stores `AccentColor` as ABGR (`0xAABBGGRR`).
+    let abgr = read_hkcu_dword(DWM_SUBKEY, DWM_ACCENT_COLOR_VALUE)?;
+    let r = abgr & 0xFF;
+    let g = (abgr >> 8) & 0xFF;
+    let b = (abgr >> 16) & 0xFF;
+    Some((r << 16) | (g << 8) | b)
+}
+
+/// Reads Windows' "Animation effects" preference via `SPI_GETCLIENTAREAANIMATION`.
+pub fn system_animations_enabled() -> bool {
+    let mut enabled = BOOL::from(true);
+    // SAFETY: `enabled` is a valid stack `BOOL` out-pointer for `SPI_GETCLIENTAREAANIMATION`.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut BOOL).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_ok() {
+        enabled.as_bool()
+    } else {
+        true
+    }
+}
+
+const fn colorref_to_rgb(colorref: u32) -> u32 {
+    let r = colorref & 0xFF;
+    let g = (colorref >> 8) & 0xFF;
+    let b = (colorref >> 16) & 0xFF;
+    (r << 16) | (g << 8) | b
+}
+
+fn read_sys_color_rgb(index: SYS_COLOR_INDEX) -> u32 {
+    // SAFETY: `GetSysColor` returns a Win32 `COLORREF` (`0x00BBGGRR`).
+    colorref_to_rgb(unsafe { GetSysColor(index) })
+}
+
+/// Returns active Windows High Contrast colors when system High Contrast mode is turned on.
+pub fn system_high_contrast() -> Option<ContrastColors> {
+    let mut hc = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `hc.cbSize` is initialized and `hc` has static/valid layout for `SPI_GETHIGHCONTRAST`.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some((&mut hc as *mut HIGHCONTRASTW).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_err() || (hc.dwFlags & HCF_HIGHCONTRASTON) == HIGHCONTRASTW_FLAGS(0) {
+        return None;
+    }
+
+    Some(ContrastColors {
+        background: read_sys_color_rgb(COLOR_WINDOW),
+        text: read_sys_color_rgb(COLOR_WINDOWTEXT),
+        accent: read_sys_color_rgb(COLOR_HIGHLIGHT),
+        on_accent: read_sys_color_rgb(COLOR_HIGHLIGHTTEXT),
+        disabled: read_sys_color_rgb(COLOR_GRAYTEXT),
+    })
+}
+
+/// Reads a full snapshot of Windows theme, accent, transparency, animations, and High Contrast.
+pub fn read_system_look() -> SystemLook {
+    SystemLook {
+        dark: system_prefers_dark_mode(),
+        transparency: system_transparency_enabled(),
+        animations: system_animations_enabled(),
+        accent_rgb: system_accent_color(),
+        contrast: system_high_contrast(),
+    }
+}
+
+/// Spawns a zero-CPU kernel-wait watcher thread for Windows theme, accent, and wallpaper updates.
+pub fn spawn_system_look_watcher(sender: async_channel::Sender<SystemWatchEvent>) {
+    let _ = std::thread::Builder::new()
+        .name("arun-system-look-watch".into())
+        .spawn(move || {
+            let open_notify_key = |subkey: &str| -> Option<HKEY> {
+                let wide = to_wide_null(subkey);
+                let mut hkey = HKEY::default();
+                let res = unsafe {
+                    RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR::from_raw(wide.as_ptr()),
+                        0,
+                        KEY_NOTIFY,
+                        &mut hkey,
+                    )
+                };
+                if res == ERROR_SUCCESS && !hkey.is_invalid() {
+                    Some(hkey)
+                } else {
+                    None
+                }
+            };
+
+            let personalize_key = open_notify_key(PERSONALIZE_SUBKEY);
+            let dwm_key = open_notify_key(DWM_SUBKEY);
+            let desktop_key = open_notify_key(DESKTOP_SUBKEY);
+
+            let make_event = || -> Option<HANDLE> {
+                unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+                    .ok()
+                    .filter(|h| !h.is_invalid())
+            };
+
+            let look_evt = make_event();
+            let wall_evt = make_event();
+
+            let arm_notify = |key: Option<HKEY>, evt: Option<HANDLE>| {
+                if let (Some(k), Some(e)) = (key, evt) {
+                    let _ = unsafe {
+                        RegNotifyChangeKeyValue(
+                            k,
+                            false,
+                            REG_NOTIFY_CHANGE_LAST_SET,
+                            e,
+                            true,
+                        )
+                    };
+                }
+            };
+
+            let mut handles = Vec::new();
+            let mut look_slot = None;
+            let mut wall_slot = None;
+            if let Some(e) = look_evt {
+                arm_notify(personalize_key, Some(e));
+                arm_notify(dwm_key, Some(e));
+                look_slot = Some(handles.len() as u32);
+                handles.push(e);
+            }
+            if let Some(e) = wall_evt {
+                arm_notify(desktop_key, Some(e));
+                wall_slot = Some(handles.len() as u32);
+                handles.push(e);
+            }
+
+            if handles.is_empty() {
+                return;
+            }
+
+            loop {
+                let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                let idx = wait.0;
+                if Some(idx) == look_slot {
+                    let _ = sender.send_blocking(SystemWatchEvent::LookChanged);
+                    arm_notify(personalize_key, look_evt);
+                    arm_notify(dwm_key, look_evt);
+                } else if Some(idx) == wall_slot {
+                    let _ = sender.send_blocking(SystemWatchEvent::WallpaperChanged);
+                    arm_notify(desktop_key, wall_evt);
+                } else {
+                    break;
+                }
+            }
+
+            for h in handles {
+                let _ = unsafe { CloseHandle(h) };
+            }
+            for k in [personalize_key, dwm_key, desktop_key].into_iter().flatten() {
+                let _ = unsafe { RegCloseKey(k) };
+            }
+        });
 }
 
 fn signal_named_event(event_name: &str) {
@@ -683,6 +1023,10 @@ mod tests {
         apply_dwm_backdrop(0, true, DwmBackdropMode::Mica);
         apply_dwm_backdrop(0, true, DwmBackdropMode::Acrylic);
         apply_dwm_backdrop(0, false, DwmBackdropMode::Tabbed);
+        apply_overlay_dwm_backdrop(0, true, true);
+        apply_overlay_dwm_backdrop(0, false, false);
+        assert_eq!(window_screen_rect(0), None);
+        assert_eq!(monitor_full_rect_for_window(0), None);
     }
 
     #[test]
@@ -734,5 +1078,10 @@ mod tests {
     #[test]
     fn system_prefers_dark_mode_returns_bool_without_panicking() {
         let _ = system_prefers_dark_mode();
+        let _ = system_transparency_enabled();
+        let _ = system_animations_enabled();
+        let _ = system_accent_color();
+        let _ = system_high_contrast();
+        let _ = read_system_look();
     }
 }

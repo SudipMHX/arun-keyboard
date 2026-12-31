@@ -1,6 +1,5 @@
 //! AutoCorrect & Personal Bangla Dictionary management screen.
 
-use arun_core::WindowKind;
 use arun_runtime::services::{
     add_personal_word, list_personal_words, remove_autocorrect_entry, remove_personal_word,
     search_autocorrect, upsert_autocorrect_entry,
@@ -13,10 +12,11 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_button, arun_card, badge, bangla_font, section_header, ArunTextInput, BadgeTone,
-    ButtonVariant,
+    arun_button, badge, bangla_font, feedback_banner, section_label, smooth_row, tabular_numerals,
+    ui_font_family, ArunTextInput, BadgeTone, ButtonVariant, ICON_SEARCH,
 };
-use crate::ui::themes::{resolve_window_appearance, ResolvedAppearance};
+use crate::ui::screens::main_window_appearance;
+use crate::ui::themes::ResolvedAppearance;
 
 /// Dictionary screen managing AutoCorrect mappings and the Personal Bangla Dictionary.
 pub struct DictionaryScreen {
@@ -37,10 +37,7 @@ impl DictionaryScreen {
     pub fn new(store: Entity<ArunStore>, cx: &mut Context<Self>) -> Self {
         let (state, resolved) = {
             let s = store.read(cx);
-            (
-                s.state.clone(),
-                resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark),
-            )
+            (s.state.clone(), main_window_appearance(s))
         };
 
         let initial_entries = search_autocorrect(&state, "", 50);
@@ -49,6 +46,7 @@ impl DictionaryScreen {
         let weak_self_search = cx.weak_entity();
         let query_input = cx.new(|cx| {
             ArunTextInput::new("Search key or Bangla replacement…", resolved.clone(), cx)
+                .with_leading_icon(ICON_SEARCH)
                 .with_on_change(move |query, _window, cx| {
                     let q = query.to_string();
                     let _ = weak_self_search.update(cx, |this, cx| {
@@ -116,17 +114,13 @@ impl DictionaryScreen {
     }
 
     fn resolved_appearance(&self, cx: &Context<Self>) -> ResolvedAppearance {
-        let s = self.store.read(cx);
-        resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark)
+        main_window_appearance(self.store.read(cx))
     }
 
     fn sync_from_store(&mut self, store: &Entity<ArunStore>, cx: &mut Context<Self>) {
         let (state, resolved) = {
             let s = store.read(cx);
-            (
-                s.state.clone(),
-                resolve_window_appearance(&s.config.appearance, WindowKind::Main, s.system_is_dark),
-            )
+            (s.state.clone(), main_window_appearance(s))
         };
 
         self.query_input
@@ -248,42 +242,39 @@ impl DictionaryScreen {
         cx.notify();
     }
 
-    fn render_autocorrect_card(
+    fn render_autocorrect_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> Div {
-        let count_badge = badge(
-            format!("{} shown", self.autocorrect_entries.len()),
-            BadgeTone::Neutral,
+        let smooth = &appearance.smooth;
+
+        let search_row = smooth_row(
+            "Filter AutoCorrect rules",
+            format!("{} entries matched", self.autocorrect_entries.len()),
+            div().w(px(250.0)).child(self.query_input.clone()),
             appearance,
         );
 
-        let form = div()
+        let form_capsule = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .p_2p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
+            .w_full()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .p_3()
+            .child(div().min_w(px(140.0)).flex_1().child(self.ac_key_input.clone()))
             .child(
                 div()
-                    .min_w(px(120.0))
-                    .flex_1()
-                    .child(self.ac_key_input.clone()),
-            )
-            .child(
-                div()
-                    .min_w(px(130.0))
+                    .min_w(px(150.0))
                     .flex_1()
                     .child(self.ac_replacement_input.clone()),
             )
             .child(arun_button(
                 "autocorrect-save",
-                "Save",
+                "Save Rule",
                 ButtonVariant::Primary,
                 false,
                 appearance,
@@ -295,20 +286,18 @@ impl DictionaryScreen {
             .flex()
             .flex_col()
             .gap_1p5()
-            .max_h(px(300.0))
+            .max_h(px(240.0))
             .overflow_y_scroll()
-            .pr_1();
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .p_2p5();
 
         if self.autocorrect_entries.is_empty() {
             list = list.child(
                 div()
-                    .p_4()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .border_1()
-                    .border_color(appearance.palette.border)
-                    .bg(appearance.palette.elevated)
+                    .p_3()
                     .text_xs()
-                    .text_color(appearance.palette.text_muted)
+                    .text_color(smooth.dim)
                     .child("No matching AutoCorrect entries."),
             );
         } else {
@@ -325,10 +314,8 @@ impl DictionaryScreen {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .rounded(px(appearance.radius_sm_px()))
-                        .border_1()
-                        .border_color(appearance.palette.border)
-                        .bg(appearance.palette.elevated)
+                        .rounded(px(10.0))
+                        .bg(smooth.well)
                         .child(
                             div()
                                 .flex()
@@ -341,20 +328,20 @@ impl DictionaryScreen {
                                         .font_family(appearance.font_mono)
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(appearance.palette.accent)
+                                        .text_color(smooth.accent)
                                         .child(SharedString::from(entry.key.clone())),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(appearance.palette.text_muted)
-                                        .child("→"),
+                                        .text_color(smooth.faint)
+                                        .child("->"),
                                 )
                                 .child(
                                     div()
                                         .font(bangla_font(appearance, FontWeight::SEMIBOLD))
                                         .text_sm()
-                                        .text_color(appearance.palette.text_primary)
+                                        .text_color(smooth.text)
                                         .child(SharedString::from(entry.replacement.clone())),
                                 ),
                         )
@@ -394,51 +381,50 @@ impl DictionaryScreen {
             }
         }
 
-        let mut card = arun_card(appearance)
-            .gap_3()
-            .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap_2()
-                    .child(section_header(
-                        "AutoCorrect Dictionary",
-                        "Map Romanized shortcuts to exact Bangla replacements",
-                        None,
-                        appearance,
-                    ))
-                    .child(count_badge),
-            )
-            .child(self.query_input.clone())
-            .child(form);
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("AutoCorrect Dictionary", appearance))
+            .child(search_row)
+            .child(form_capsule);
 
         if let Some(err) = &self.ac_error {
-            card = card.child(
-                div()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .bg(appearance.palette.danger_bg)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.danger)
-                    .child(SharedString::from(err.clone())),
-            );
+            sec = sec.child(feedback_banner(true, err, appearance, cx.listener(
+                |this, _, _window, cx| {
+                    this.ac_error = None;
+                    cx.notify();
+                },
+            )));
         }
 
-        card.child(list)
+        sec.child(list)
     }
 
-    fn render_personal_dict_card(
+    fn render_personal_dict_section(
         &self,
         appearance: &ResolvedAppearance,
         cx: &mut Context<Self>,
     ) -> Div {
-        let count_badge = badge(
-            format!("{} words", self.personal_words.len()),
-            BadgeTone::Accent,
+        let smooth = &appearance.smooth;
+
+        let add_row = smooth_row(
+            "Personal Bangla words",
+            "Shared across phonetic suggestions, prediction, and spelling",
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .font_features(tabular_numerals())
+                        .child(badge(
+                            format!("{} words", self.personal_words.len()),
+                            BadgeTone::Accent,
+                            appearance,
+                        )),
+                ),
             appearance,
         );
 
@@ -446,11 +432,9 @@ impl DictionaryScreen {
             .flex()
             .items_center()
             .gap_2()
-            .p_2p5()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated)
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .p_3()
             .child(div().flex_1().min_w_0().child(self.new_word_input.clone()))
             .child(arun_button(
                 "personal-add-word",
@@ -467,19 +451,18 @@ impl DictionaryScreen {
             .flex_wrap()
             .items_start()
             .gap_2()
-            .max_h(px(340.0))
+            .max_h(px(220.0))
             .overflow_y_scroll()
             .p_3()
-            .rounded(px(appearance.radius_md_px()))
-            .border_1()
-            .border_color(appearance.palette.border)
-            .bg(appearance.palette.elevated);
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.card)
+            .font_family(ui_font_family(appearance));
 
         if self.personal_words.is_empty() {
             chips = chips.child(
                 div()
                     .text_xs()
-                    .text_color(appearance.palette.text_muted)
+                    .text_color(smooth.dim)
                     .child("Your personal Bangla dictionary is empty."),
             );
         } else {
@@ -494,14 +477,12 @@ impl DictionaryScreen {
                         .pr_1p5()
                         .py_1()
                         .rounded_full()
-                        .border_1()
-                        .border_color(appearance.palette.border)
-                        .bg(appearance.palette.solid)
+                        .bg(smooth.well)
                         .child(
                             div()
                                 .font(bangla_font(appearance, FontWeight::SEMIBOLD))
                                 .text_sm()
-                                .text_color(appearance.palette.text_primary)
+                                .text_color(smooth.text)
                                 .child(SharedString::from(word.clone())),
                         )
                         .child(
@@ -522,40 +503,25 @@ impl DictionaryScreen {
             }
         }
 
-        let mut card = arun_card(appearance)
-            .gap_3()
-            .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap_2()
-                    .child(section_header(
-                        "Personal Bangla Dictionary",
-                        "Custom words shared across phonetic suggestions, prediction, and spell check",
-                        None,
-                        appearance,
-                    ))
-                    .child(count_badge),
-            )
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("Personal Bangla Dictionary", appearance))
+            .child(add_row)
             .child(add_form);
 
         if let Some(err) = &self.personal_error {
-            card = card.child(
-                div()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(appearance.radius_sm_px()))
-                    .bg(appearance.palette.danger_bg)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(appearance.palette.danger)
-                    .child(SharedString::from(err.clone())),
-            );
+            sec = sec.child(feedback_banner(true, err, appearance, cx.listener(
+                |this, _, _window, cx| {
+                    this.personal_error = None;
+                    cx.notify();
+                },
+            )));
         }
 
-        card.child(chips)
+        sec.child(chips)
     }
 }
 
@@ -564,11 +530,11 @@ impl Render for DictionaryScreen {
         let appearance = self.resolved_appearance(cx);
 
         div()
-            .grid()
-            .grid_cols(2)
-            .gap_4()
+            .flex()
+            .flex_col()
+            .gap_3()
             .w_full()
-            .child(self.render_autocorrect_card(&appearance, cx))
-            .child(self.render_personal_dict_card(&appearance, cx))
+            .child(self.render_autocorrect_section(&appearance, cx))
+            .child(self.render_personal_dict_section(&appearance, cx))
     }
 }
