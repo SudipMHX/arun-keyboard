@@ -407,8 +407,12 @@ impl VoiceScreen {
             },
         );
 
-        let clamped_level = voice_level.clamp(0.0, 1.0);
-        let meter_percent = (clamped_level * 100.0).round() as u32;
+        let visual_level = if voice_level > 0.0 {
+            (voice_level.clamp(0.0, 1.0) * 6.0).sqrt().clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let meter_percent = (visual_level * 100.0).round() as u32;
         let transcript_text = if !voice_pill.interim_text.trim().is_empty() {
             voice_pill.interim_text.clone()
         } else if !voice_pill.final_text.trim().is_empty() {
@@ -462,7 +466,7 @@ impl VoiceScreen {
                             .rounded_full()
                             .bg(p.solid)
                             .overflow_hidden()
-                            .child(div().h_full().w(relative(clamped_level)).rounded_full().bg(
+                            .child(div().h_full().w(relative(visual_level)).rounded_full().bg(
                                 if voice_speech_active {
                                     p.accent
                                 } else {

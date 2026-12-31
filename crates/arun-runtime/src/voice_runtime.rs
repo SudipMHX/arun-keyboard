@@ -278,6 +278,9 @@ impl VoiceRuntime {
             pill.visible = false;
             pill.speech_active = false;
             pill.level = 0.0;
+            pill.interim_text.clear();
+            pill.final_text.clear();
+            pill.error_message = None;
         }
     }
 
@@ -836,6 +839,7 @@ pub fn start_voice_typing(state: &Arc<AppState>) -> Result<VoicePillState, Strin
         pill.level = 0.0;
         pill.speech_active = false;
         pill.interim_text.clear();
+        pill.final_text.clear();
         pill.error_message = None;
         pill.clone()
     };
@@ -874,6 +878,7 @@ pub fn stop_voice_typing(state: &AppState) -> Result<VoicePillState, String> {
         pill.level = 0.0;
         pill.speech_active = false;
         pill.interim_text.clear();
+        pill.final_text.clear();
         pill.clone()
     };
 
@@ -946,7 +951,8 @@ pub fn submit_voice_transcript(
         sink.emit(RuntimeEvent::CandidatesUpdated(popup.clone()));
     }
 
-    if state.is_live() && (!outcome.delta.insert.is_empty() || outcome.delta.backspaces > 0) {
+    let is_live = state.is_live();
+    if is_live && (!outcome.delta.insert.is_empty() || outcome.delta.backspaces > 0) {
         #[cfg(windows)]
         if let Err(err) = arun_hook::injector::apply_text_delta(&outcome.delta) {
             tracing::warn!(error = %err, "voice SendInput text injection failed");
@@ -960,13 +966,22 @@ pub fn submit_voice_transcript(
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         pill.interim_text.clear();
-        pill.final_text = outcome.punctuated_unicode.clone();
+        if is_live {
+            pill.final_text.clear();
+        } else {
+            pill.final_text = outcome.punctuated_unicode.clone();
+        }
         pill.error_message = None;
         pill.clone()
     };
 
+    let emitted_final = if is_live {
+        String::new()
+    } else {
+        outcome.punctuated_unicode
+    };
     sink.emit(RuntimeEvent::VoiceEvent(VoiceEvent::TranscriptFinal {
-        text: outcome.punctuated_unicode,
+        text: emitted_final,
     }));
     sink.emit(RuntimeEvent::VoiceStatusChanged(pill.clone()));
 
@@ -1002,6 +1017,7 @@ pub fn dismiss_voice_error(state: &AppState) -> VoicePillState {
         pill.level = 0.0;
         pill.speech_active = false;
         pill.interim_text.clear();
+        pill.final_text.clear();
         pill.clone()
     };
     hide_voice_pill(state);
@@ -1233,6 +1249,8 @@ pub(crate) fn record_voice_error_state(state: &AppState, message: String) -> Str
         pill.visible = true;
         pill.level = 0.0;
         pill.speech_active = false;
+        pill.interim_text.clear();
+        pill.final_text.clear();
         pill.error_message = Some(message.clone());
         pill.clone()
     };

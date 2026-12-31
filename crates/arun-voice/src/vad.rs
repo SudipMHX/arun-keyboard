@@ -32,10 +32,10 @@ impl Default for VadConfig {
             sample_rate: TARGET_SAMPLE_RATE_HZ,
             silence_timeout_ms: 1_400,
             max_utterance_ms: 30_000,
-            min_speech_rms: 0.010,
-            speech_multiplier: 2.2,
-            noise_alpha: 0.05,
-            pre_roll_ms: 280,
+            min_speech_rms: 0.0035,
+            speech_multiplier: 2.4,
+            noise_alpha: 0.03,
+            pre_roll_ms: 360,
         }
     }
 }
@@ -100,7 +100,7 @@ impl VoiceActivityDetector {
     pub fn new(config: VadConfig) -> Self {
         Self {
             config,
-            noise_floor: 0.005,
+            noise_floor: 0.002,
             in_speech: false,
             pre_roll: VecDeque::new(),
             speech_buffer: Vec::new(),
@@ -134,8 +134,13 @@ impl VoiceActivityDetector {
         }
 
         let level = frame_rms(samples);
-        let threshold = self.speech_threshold();
-        let speech_frame = level >= threshold;
+        let onset_threshold = self.speech_threshold();
+        let sustain_threshold = (onset_threshold * 0.60).max(self.config.min_speech_rms * 0.65);
+        let speech_frame = if self.in_speech {
+            level >= sustain_threshold
+        } else {
+            level >= onset_threshold
+        };
 
         if !self.in_speech {
             if speech_frame {
@@ -148,7 +153,7 @@ impl VoiceActivityDetector {
             } else {
                 let alpha = self.config.noise_alpha.clamp(0.001, 0.5);
                 self.noise_floor =
-                    (self.noise_floor * (1.0 - alpha) + level * alpha).clamp(0.002, 0.05);
+                    (self.noise_floor * (1.0 - alpha) + level * alpha).clamp(0.0008, 0.04);
                 self.push_pre_roll(samples);
             }
         } else {

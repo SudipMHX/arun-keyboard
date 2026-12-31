@@ -28,7 +28,7 @@ pub use vad::{frame_rms, VadConfig, VadStepResult, VoiceActivityDetector};
 pub use web_speech_browser::{
     detect_installed_browsers, launch_browser_for_web_speech,
     launch_browser_for_web_speech_managed, resolve_browser_choice, DetectedBrowser,
-    LaunchedWebSpeechBrowser,
+    LaunchedWebSpeechBrowser, WEB_SPEECH_BRIDGE_WINDOW_TITLE,
 };
 pub use whisper_models::{
     delete_whisper_model, download_and_install_whisper_runtime, download_whisper_model,
@@ -454,5 +454,35 @@ mod tests {
 
         // list_audio_input_devices never panics regardless of host audio hardware
         let _ = list_audio_input_devices();
+    }
+
+    #[test]
+    fn resampler_rescues_antiphase_stereo_and_default_vad_detects_quiet_speech() {
+        // Anti-phase 16 kHz stereo (L = +sin, R = -sin) would cancel under naive (L+R)/2
+        let mut antiphase = Vec::with_capacity(640 * 2);
+        for i in 0..640 {
+            let v = ((i as f32) * 0.15).sin() * 0.25;
+            antiphase.push(v);
+            antiphase.push(-v);
+        }
+        let rescued = resample_mono_16khz(&antiphase, 16_000, 2);
+        assert_eq!(rescued.len(), 640);
+        let peak = rescued.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            peak > 0.20,
+            "expected anti-phase rescue peak > 0.20, got {peak}"
+        );
+
+        // Default VAD detects quiet speech (RMS = 0.005) and sustains across softer syllables (RMS = 0.003)
+        let mut vad = VoiceActivityDetector::default();
+        let quiet_speech = vec![0.005f32; 1_600];
+        let step_onset = vad.push_frame(&quiet_speech);
+        assert!(step_onset.speech_active);
+        assert!(vad.in_speech());
+
+        let soft_syllable = vec![0.003f32; 1_600];
+        let step_sustain = vad.push_frame(&soft_syllable);
+        assert!(step_sustain.speech_active);
+        assert!(vad.in_speech());
     }
 }

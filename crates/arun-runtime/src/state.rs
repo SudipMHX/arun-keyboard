@@ -495,7 +495,20 @@ impl AppState {
     pub fn update_config(&self, new_config: ArunConfig) -> Result<ArunConfig, String> {
         ConfigStore::save_atomic(&self.config_path, &new_config).map_err(|e| e.to_string())?;
 
-        if !new_config.voice.enabled {
+        let prev_voice = self.get_config().voice;
+        let voice_active = matches!(
+            self.voice
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .state(),
+            VoiceState::Listening | VoiceState::Processing
+        );
+        let capture_target_changed = prev_voice.provider != new_config.voice.provider
+            || prev_voice.microphone_id != new_config.voice.microphone_id
+            || prev_voice.web_speech_browser != new_config.voice.web_speech_browser
+            || prev_voice.whisper_model != new_config.voice.whisper_model;
+
+        if !new_config.voice.enabled || (voice_active && capture_target_changed) {
             let _ = crate::voice_runtime::stop_voice_typing(self);
         }
 

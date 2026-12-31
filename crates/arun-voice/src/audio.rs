@@ -99,19 +99,78 @@ pub fn resample_mono_16khz(samples: &[f32], src_rate: u32, channels: u16) -> Vec
         return Vec::new();
     }
 
-    let mut mono = Vec::with_capacity(frame_count);
-    let inv_ch = 1.0f32 / (ch as f32);
-
-    for frame in samples.chunks_exact(ch) {
-        let mut sum = 0.0f32;
-        for &s in frame {
-            sum += if s.is_finite() {
-                s.clamp(-1.0, 1.0)
+    let mut invert_right = false;
+    if ch == 2 && frame_count >= 16 {
+        let n = frame_count as f64;
+        let (mut sum_l, mut sum_r) = (0.0f64, 0.0f64);
+        for frame in samples.as_chunks::<2>().0 {
+            let l = if frame[0].is_finite() {
+                f64::from(frame[0].clamp(-1.0, 1.0))
             } else {
                 0.0
             };
+            let r = if frame[1].is_finite() {
+                f64::from(frame[1].clamp(-1.0, 1.0))
+            } else {
+                0.0
+            };
+            sum_l += l;
+            sum_r += r;
         }
-        mono.push((sum * inv_ch).clamp(-1.0, 1.0));
+        let mean_l = sum_l / n;
+        let mean_r = sum_r / n;
+        let (mut var_l, mut var_r, mut cov) = (0.0f64, 0.0f64, 0.0f64);
+        for frame in samples.as_chunks::<2>().0 {
+            let l = if frame[0].is_finite() {
+                f64::from(frame[0].clamp(-1.0, 1.0))
+            } else {
+                0.0
+            } - mean_l;
+            let r = if frame[1].is_finite() {
+                f64::from(frame[1].clamp(-1.0, 1.0))
+            } else {
+                0.0
+            } - mean_r;
+            var_l += l * l;
+            var_r += r * r;
+            cov += l * r;
+        }
+        var_l /= n;
+        var_r /= n;
+        cov /= n;
+        invert_right = var_l > 1e-6 && var_r > 1e-6 && cov < -0.80 * (var_l * var_r).sqrt();
+    }
+
+    let mut mono = Vec::with_capacity(frame_count);
+    let inv_ch = 1.0f32 / (ch as f32);
+
+    if ch == 2 && invert_right {
+        // Rescue dual-microphone stereo arrays wired with inverted polarity (R approx -L).
+        for frame in samples.as_chunks::<2>().0 {
+            let l = if frame[0].is_finite() {
+                frame[0].clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let r = if frame[1].is_finite() {
+                frame[1].clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            mono.push(((l - r) * 0.5).clamp(-1.0, 1.0));
+        }
+    } else {
+        for frame in samples.chunks_exact(ch) {
+            let mut sum = 0.0f32;
+            for &s in frame {
+                sum += if s.is_finite() {
+                    s.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+            mono.push((sum * inv_ch).clamp(-1.0, 1.0));
+        }
     }
 
     if src_rate == TARGET_SAMPLE_RATE_HZ {

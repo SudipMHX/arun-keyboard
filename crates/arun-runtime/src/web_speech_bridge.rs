@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use arun_voice::WEB_SPEECH_BRIDGE_WINDOW_TITLE;
 use serde::Deserialize;
 
 use crate::state::AppState;
@@ -168,7 +169,7 @@ fn run_bridge_server(
                 break;
             }
             let deadline =
-                stop_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(750));
+                stop_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(450));
             if Instant::now() >= *deadline {
                 break;
             }
@@ -294,7 +295,7 @@ fn handle_http_connection(
             }
             match serde_json::from_slice::<BridgeEventPayload>(&body) {
                 Ok(ev) => {
-                    dispatch_browser_speech_event(state, ev);
+                    dispatch_browser_speech_event(state, ev, active, stop_ack);
                     write_http_response(
                         &mut stream,
                         "200 OK",
@@ -323,7 +324,19 @@ fn handle_http_connection(
     }
 }
 
-fn dispatch_browser_speech_event(state: &Arc<AppState>, ev: BridgeEventPayload) {
+fn dispatch_browser_speech_event(
+    state: &Arc<AppState>,
+    ev: BridgeEventPayload,
+    active: &AtomicBool,
+    stop_ack: &AtomicBool,
+) {
+    if ev.kind == "closed" {
+        stop_ack.store(true, Ordering::Release);
+        return;
+    }
+    if !active.load(Ordering::Acquire) {
+        return;
+    }
     match ev.kind.as_str() {
         "listening" => {
             state.voice_runtime.on_web_speech_listening();
@@ -373,13 +386,14 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
 }
 
 fn build_bridge_html(token: &str, language: &str) -> String {
+    let title = WEB_SPEECH_BRIDGE_WINDOW_TITLE;
     format!(
         r#"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Arun Web Speech Bridge</title>
+  <title>{title}</title>
   <style>
     :root {{ color-scheme: dark; }}
     body {{
@@ -464,6 +478,8 @@ fn build_bridge_html(token: &str, language: &str) -> String {
 
     let active = true;
     let rec = null;
+    let nextFinalIndex = 0;
+    const committedFinals = new Map();
 
     async function postEvent(kind, text) {{
       try {{
@@ -475,41 +491,79 @@ fn build_bridge_html(token: &str, language: &str) -> String {
       }} catch (_) {{}}
     }}
 
+    function stopAndResetRecognition() {{
+      nextFinalIndex = 0;
+      committedFinals.clear();
+      previewEl.textContent = "Waiting for speech...";
+      if (rec) {{
+        const r = rec;
+        rec = null;
+        r.onstart = r.onresult = r.onerror = r.onend = null;
+        try {{ r.abort(); }} catch (_) {{}}
+        try {{ r.stop(); }} catch (_) {{}}
+      }}
+    }}
+
+    window.addEventListener("pagehide", stopAndResetRecognition);
+    window.addEventListener("beforeunload", stopAndResetRecognition);
+
     function startRecognition() {{
+      if (!active) return;
       if (!SpeechRec) {{
         statusEl.textContent = "Unsupported";
         previewEl.textContent = "This browser does not support Web Speech API (SpeechRecognition). Try Edge, Chrome, or Local Whisper.";
         postEvent("error", "Selected browser does not expose SpeechRecognition API.");
         return;
       }}
-      if (rec) {{
-        try {{ rec.stop(); }} catch (_) {{}}
-      }}
+      stopAndResetRecognition();
       rec = new SpeechRec();
       rec.lang = LANG;
       rec.continuous = true;
       rec.interimResults = true;
 
       rec.onstart = () => {{
+        nextFinalIndex = 0;
+        committedFinals.clear();
         statusEl.textContent = "Listening (" + LANG + ")";
         postEvent("listening", LANG);
       }};
 
       rec.onresult = (event) => {{
+        if (!active) return;
         let interim = "";
-        for (let i = event.resultIndex; i < event.results.length; i++) {{
+        let typedFinal = false;
+        const startIdx = Math.min(event.resultIndex || 0, nextFinalIndex);
+        for (let i = startIdx; i < event.results.length; i++) {{
           const res = event.results[i];
-          const transcript = res[0] ? res[0].transcript : "";
+          const raw = res[0] ? String(res[0].transcript || "") : "";
           if (res.isFinal) {{
-            previewEl.textContent = transcript;
-            postEvent("final", transcript);
-          }} else {{
-            interim += transcript;
+            let delta = "";
+            if (i >= nextFinalIndex) {{
+              delta = raw.trim();
+              nextFinalIndex = i + 1;
+              committedFinals.set(i, raw);
+            }} else {{
+              const prev = committedFinals.get(i) || "";
+              if (raw.length > prev.length && raw.startsWith(prev)) {{
+                delta = raw.slice(prev.length).trim();
+                committedFinals.set(i, raw);
+              }}
+            }}
+            if (delta) {{
+              typedFinal = true;
+              postEvent("final", delta);
+            }}
+          }} else if (i >= nextFinalIndex) {{
+            interim += raw;
           }}
         }}
-        if (interim) {{
-          previewEl.textContent = interim;
-          postEvent("interim", interim);
+        const trimmedInterim = interim.trim();
+        if (trimmedInterim) {{
+          previewEl.textContent = trimmedInterim;
+          postEvent("interim", trimmedInterim);
+        }} else if (typedFinal) {{
+          previewEl.textContent = "Waiting for speech...";
+          postEvent("interim", "");
         }}
       }};
 
@@ -528,9 +582,9 @@ fn build_bridge_html(token: &str, language: &str) -> String {
       }};
 
       rec.onend = () => {{
-        if (active) {{
+        if (active && rec) {{
           setTimeout(() => {{
-            if (active) {{
+            if (active && rec) {{
               try {{ rec.start(); }} catch (_) {{}}
             }}
           }}, 180);
@@ -552,8 +606,15 @@ fn build_bridge_html(token: &str, language: &str) -> String {
       active = false;
       clearInterval(pollTimer);
       statusEl.textContent = "Stopped";
-      if (rec) {{ try {{ rec.stop(); }} catch (_) {{}} }}
-      try {{ window.open("", "_self"); }} catch (_) {{}}
+      stopAndResetRecognition();
+      try {{
+        fetch("/api/event?token=" + encodeURIComponent(TOKEN), {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ kind: "closed", text: "" }}),
+          keepalive: true
+        }}).catch(() => {{}});
+      }} catch (_) {{}}
       try {{ window.close(); }} catch (_) {{}}
     }}
 
@@ -578,7 +639,7 @@ fn build_bridge_html(token: &str, language: &str) -> String {
           closeBridgeTab();
         }}
       }}
-    }}, 250);
+    }}, 150);
 
     startRecognition();
   </script>
@@ -642,6 +703,10 @@ mod tests {
         let _ = html_sock.read_to_string(&mut html_resp);
         assert!(html_resp.contains("200 OK"));
         assert!(html_resp.contains("webkitSpeechRecognition"));
+        assert!(html_resp.contains("stopAndResetRecognition"));
+        assert!(html_resp.contains("r.abort()"));
+        assert!(html_resp.contains("committedFinals"));
+        assert!(html_resp.contains(r#"kind: "closed""#));
 
         // 3. POST /api/event ingests final Bangla transcript + punctuation
         let body = r#"{"kind":"final","text":"আমি বাংলায় গান গাই দাঁড়ি"}"#;
@@ -660,11 +725,28 @@ mod tests {
             "আমি বাংলা\u{09df} গান গাই।"
         );
 
-        // 4. Stopping the bridge delivers `active:false` to `/api/poll` cleanly before closing
+        // 4. Stopping the bridge rejects late transcript events, delivers `active:false`, and acks `"closed"`
         let stopper = std::thread::spawn(move || {
             bridge.stop();
         });
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(60));
+
+        let late_body = r#"{"kind":"final","text":"দেরিতে আসা কথা"}"#;
+        let late_req = format!(
+            "POST /api/event?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            late_body.len(),
+            late_body
+        );
+        if let Ok(mut late_sock) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = late_sock.write_all(late_req.as_bytes());
+            let mut late_resp = String::new();
+            let _ = late_sock.read_to_string(&mut late_resp);
+        }
+        assert_eq!(
+            state.voice_runtime.get_status().final_text,
+            "আমি বাংলা\u{09df} গান গাই।"
+        );
+
         let mut poll_sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
         poll_sock
             .write_all(
@@ -675,6 +757,18 @@ mod tests {
         let mut poll_resp = String::new();
         let _ = poll_sock.read_to_string(&mut poll_resp);
         assert!(poll_resp.contains(r#""active":false"#));
+
+        let closed_body = r#"{"kind":"closed","text":""}"#;
+        let closed_req = format!(
+            "POST /api/event?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            closed_body.len(),
+            closed_body
+        );
+        if let Ok(mut closed_sock) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = closed_sock.write_all(closed_req.as_bytes());
+            let mut closed_resp = String::new();
+            let _ = closed_sock.read_to_string(&mut closed_resp);
+        }
         stopper.join().unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);

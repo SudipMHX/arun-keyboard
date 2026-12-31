@@ -422,3 +422,74 @@ fn provider_registry_and_mock_model_availability_checks() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn voice_reset_clears_transcripts_on_stop_start_error_and_config_changes() {
+    use arun_runtime::voice_runtime::{dismiss_voice_error, report_voice_error};
+
+    let dir = temp_dir("reset_and_config");
+    let state = std::sync::Arc::new(
+        AppState::initialize(dir.join("config.json"), None).expect("init AppState"),
+    );
+
+    let mut cfg = state.get_config();
+    cfg.voice.enabled = true;
+    cfg.voice.provider = "web-speech".into();
+    state.update_config(cfg.clone()).expect("update config");
+
+    start_voice_typing(&state).expect("start");
+    let final_pill = submit_voice_transcript(&state, "বাংলা কমা অরুণ".into(), true)
+        .expect("submit final");
+    assert_eq!(final_pill.final_text, "বাংলা, অরুণ");
+
+    // 1. stop_voice_typing clears interim_text and final_text
+    let stopped = stop_voice_typing(&state).expect("stop");
+    assert_eq!(stopped.state, VoiceState::Idle);
+    assert!(stopped.final_text.is_empty());
+    assert!(stopped.interim_text.is_empty());
+
+    // 2. start_voice_typing starts with clean final_text and interim_text
+    start_voice_typing(&state).expect("restart");
+    submit_voice_transcript(&state, "নতুন লেখা".into(), true).expect("submit final 2");
+    let err_pill = report_voice_error(&state, "simulated mic error".into());
+    assert_eq!(err_pill.state, VoiceState::Error);
+    assert!(err_pill.final_text.is_empty());
+
+    let started_from_err = start_voice_typing(&state).expect("start from error");
+    assert_eq!(started_from_err.state, VoiceState::Listening);
+    assert!(started_from_err.final_text.is_empty());
+
+    // 3. dismiss_voice_error clears transcripts and returns to Idle
+    submit_voice_transcript(&state, "তৃতীয় লেখা".into(), true).expect("submit final 3");
+    report_voice_error(&state, "another error".into());
+    let dismissed = dismiss_voice_error(&state);
+    assert_eq!(dismissed.state, VoiceState::Idle);
+    assert!(dismissed.final_text.is_empty());
+    assert!(dismissed.interim_text.is_empty());
+
+    // 4. Changing provider via update_config while Listening stops active session cleanly
+    start_voice_typing(&state).expect("start before provider switch");
+    assert_eq!(state.voice_runtime.get_status().state, VoiceState::Listening);
+    let mut switched_cfg = state.get_config();
+    switched_cfg.voice.provider = "cloud-whisper".into();
+    state
+        .update_config(switched_cfg)
+        .expect("switch provider while listening");
+    assert_eq!(state.voice_runtime.get_status().state, VoiceState::Idle);
+
+    // 5. Disabling voice.enabled via update_config resets transcript state
+    let mut reenable = state.get_config();
+    reenable.voice.provider = "web-speech".into();
+    state.update_config(reenable).expect("restore web-speech");
+    start_voice_typing(&state).expect("start before disable");
+    submit_voice_transcript(&state, "শেষ লেখা".into(), true).expect("submit final 4");
+    let mut disabled = state.get_config();
+    disabled.voice.enabled = false;
+    state.update_config(disabled).expect("disable voice");
+    let after_disable = state.voice_runtime.get_status();
+    assert_eq!(after_disable.state, VoiceState::Idle);
+    assert!(after_disable.final_text.is_empty());
+    assert!(after_disable.interim_text.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::VoiceError;
 
+/// Exact window title used by ARUN's isolated Web Speech API loopback bridge page.
+pub const WEB_SPEECH_BRIDGE_WINDOW_TITLE: &str = "Arun Web Speech Bridge";
+
 /// Browser descriptor returned to Voice Settings UI layers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedBrowser {
@@ -82,6 +85,8 @@ pub fn resolve_browser_choice<'a>(
 #[derive(Debug, Default)]
 pub struct LaunchedWebSpeechBrowser {
     child: Option<Child>,
+    job_handle: isize,
+    managed_browser: bool,
 }
 
 impl LaunchedWebSpeechBrowser {
@@ -92,43 +97,94 @@ impl LaunchedWebSpeechBrowser {
 
     /// Hides the browser bridge window once `SpeechRecognition` is actively listening.
     pub fn hide_window(&self) {
-        #[cfg(windows)]
-        if let Some(pid) = self.pid() {
-            set_process_windows_visibility(pid, false);
+        if !self.managed_browser {
+            return;
         }
+        #[cfg(windows)]
+        set_bridge_windows_visibility(self.pid(), false);
     }
 
     /// Shows the compact browser bridge window (for example when mic permission is needed).
     pub fn show_window(&self) {
-        #[cfg(windows)]
-        if let Some(pid) = self.pid() {
-            set_process_windows_visibility(pid, true);
+        if !self.managed_browser {
+            return;
         }
+        #[cfg(windows)]
+        set_bridge_windows_visibility(self.pid(), true);
     }
 
-    /// Requests clean window closure and ensures the spawned bridge browser exits.
+    /// Requests clean window closure and ensures the spawned bridge browser and its subprocesses exit.
     pub fn close_gracefully(&mut self) {
-        let Some(mut child) = self.child.take() else {
+        let mut child_opt = self.child.take();
+        let job_raw = std::mem::replace(&mut self.job_handle, 0);
+        if !self.managed_browser && child_opt.is_none() && job_raw == 0 {
             return;
-        };
+        }
+        self.managed_browser = false;
 
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
+        let tracked_pid = child_opt.as_ref().map(Child::id);
+
+        #[cfg(windows)]
+        {
+            let hwnds = find_bridge_windows(tracked_pid);
+            for hwnd in &hwnds {
+                hide_and_close_hwnd(*hwnd);
+            }
+
+            if let Some(child) = child_opt.as_mut() {
+                let deadline = Instant::now() + Duration::from_millis(220);
+                while Instant::now() < deadline {
+                    let exited = matches!(child.try_wait(), Ok(Some(_)));
+                    let remaining = find_bridge_windows(tracked_pid);
+                    if exited && remaining.is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            } else if !hwnds.is_empty() {
+                let deadline = Instant::now() + Duration::from_millis(220);
+                while Instant::now() < deadline {
+                    if find_bridge_windows(None).is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+
+            if job_raw != 0 {
+                terminate_and_close_job(job_raw);
+            }
+        }
+
+        #[cfg(not(windows))]
+        if let Some(child) = child_opt.as_mut() {
+            let deadline = Instant::now() + Duration::from_millis(220);
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+
+        if let Some(mut child) = child_opt {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
 
         #[cfg(windows)]
-        close_process_windows(child.id());
-
-        let deadline = Instant::now() + Duration::from_millis(350);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                return;
+        {
+            let mut killed_pids = Vec::new();
+            for hwnd in find_bridge_windows(None) {
+                let pid = window_owner_pid(hwnd);
+                if pid != 0 && !killed_pids.contains(&pid) {
+                    killed_pids.push(pid);
+                    kill_process_tree_hidden(pid);
+                }
             }
-            std::thread::sleep(Duration::from_millis(35));
         }
-
-        let _ = child.kill();
-        let _ = child.wait();
     }
 }
 
@@ -174,6 +230,9 @@ pub fn launch_browser_for_web_speech_managed(
             )));
         }
 
+        #[cfg(windows)]
+        cleanup_stale_bridge_windows();
+
         let profile_dir = web_speech_profile_dir(&chosen.id);
         let _ = std::fs::create_dir_all(&profile_dir);
 
@@ -184,14 +243,30 @@ pub fn launch_browser_for_web_speech_managed(
             .arg("--window-size=320,200")
             .arg("--window-position=24,24")
             .arg("--no-first-run")
-            .arg("--no-default-browser-check");
+            .arg("--no-default-browser-check")
+            .arg("--disable-background-mode")
+            .arg("--disable-extensions")
+            .arg("--disable-sync")
+            .arg("--disable-background-timer-throttling")
+            .arg("--disable-renderer-backgrounding")
+            .arg("--disable-backgrounding-occluded-windows")
+            .arg("--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,msEdgeStartupBoost");
         // Ignore stderr/stdout so spawning browser never blocks parent process.
         let child = cmd.spawn().map_err(|e| {
             VoiceError::Transcription(format!("failed to launch {}: {e}", chosen.name))
         })?;
+        #[cfg(windows)]
+        let job_handle = assign_child_to_kill_on_close_job(&child);
+        #[cfg(not(windows))]
+        let job_handle = 0;
+
         return Ok((
             chosen.name.clone(),
-            LaunchedWebSpeechBrowser { child: Some(child) },
+            LaunchedWebSpeechBrowser {
+                child: Some(child),
+                job_handle,
+                managed_browser: true,
+            },
         ));
     }
 
@@ -207,7 +282,11 @@ pub fn launch_browser_for_web_speech_managed(
             })?;
         Ok((
             chosen.name.clone(),
-            LaunchedWebSpeechBrowser { child: None },
+            LaunchedWebSpeechBrowser {
+                child: None,
+                job_handle: 0,
+                managed_browser: false,
+            },
         ))
     }
     #[cfg(not(windows))]
@@ -236,66 +315,215 @@ fn web_speech_profile_dir(browser_id: &str) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn set_process_windows_visibility(target_pid: u32, visible: bool) {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+fn assign_child_to_kill_on_close_job(child: &Child) -> isize {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
-    struct Ctx {
-        pid: u32,
-        visible: bool,
-    }
-
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` points to a valid `Ctx` on the stack for the duration of `EnumWindows`.
-        let ctx = unsafe { &*(lparam.0 as *const Ctx) };
-        let mut window_pid = 0u32;
-        // SAFETY: `hwnd` is supplied by `EnumWindows` and `window_pid` is writable.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
-            if window_pid == ctx.pid {
-                let cmd = if ctx.visible {
-                    SW_SHOWNOACTIVATE
-                } else {
-                    SW_HIDE
-                };
-                let _ = ShowWindow(hwnd, cmd);
-            }
-        }
-        BOOL(1)
-    }
-
-    let ctx = Ctx {
-        pid: target_pid,
-        visible,
+    // SAFETY: `CreateJobObjectW` creates an unnamed job object handle owned by this process.
+    let Ok(job) = (unsafe { CreateJobObjectW(None, PCWSTR::null()) }) else {
+        return 0;
     };
-    // SAFETY: `enum_cb` only reads `ctx` synchronously before `EnumWindows` returns.
-    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&ctx as *const Ctx) as isize)) };
+
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let set_ok = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set_ok.is_err() {
+        let _ = unsafe { CloseHandle(job) };
+        return 0;
+    }
+
+    let proc_handle = HANDLE(child.as_raw_handle());
+    if unsafe { AssignProcessToJobObject(job, proc_handle) }.is_err() {
+        let _ = unsafe { CloseHandle(job) };
+        return 0;
+    }
+
+    job.0 as isize
 }
 
 #[cfg(windows)]
-fn close_process_windows(target_pid: u32) {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
-    };
+fn terminate_and_close_job(job_raw: isize) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::TerminateJobObject;
+
+    if job_raw == 0 {
+        return;
+    }
+    let job = HANDLE(job_raw as *mut c_void);
+    // SAFETY: `job_raw` was created via `CreateJobObjectW` and not yet closed.
+    unsafe {
+        let _ = TerminateJobObject(job, 0);
+        let _ = CloseHandle(job);
+    }
+}
+
+#[cfg(windows)]
+fn read_hwnd_text_and_class(hwnd: windows::Win32::Foundation::HWND) -> (String, String) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
+
+    let mut title_buf = [0u16; 256];
+    // SAFETY: `hwnd` is supplied by `EnumWindows` and `title_buf` is valid writable storage.
+    let title_len = unsafe { GetWindowTextW(hwnd, &mut title_buf) }.max(0) as usize;
+    let title = String::from_utf16_lossy(&title_buf[..title_len.min(title_buf.len())]);
+
+    let mut class_buf = [0u16; 128];
+    // SAFETY: `hwnd` is supplied by `EnumWindows` and `class_buf` is valid writable storage.
+    let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) }.max(0) as usize;
+    let class_name = String::from_utf16_lossy(&class_buf[..class_len.min(class_buf.len())]);
+
+    (title, class_name)
+}
+
+#[cfg(windows)]
+fn window_owner_pid(hwnd: windows::Win32::Foundation::HWND) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: `hwnd` is a valid window handle and `pid` is writable.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+#[cfg(windows)]
+fn is_bridge_browser_window(
+    hwnd: windows::Win32::Foundation::HWND,
+    tracked_pid: Option<u32>,
+) -> bool {
+    let (title, class_name) = read_hwnd_text_and_class(hwnd);
+    if class_name.eq_ignore_ascii_case("IME")
+        || class_name.eq_ignore_ascii_case("MSCTFIME UI")
+        || class_name.eq_ignore_ascii_case("Chrome_MessageWindow")
+    {
+        return false;
+    }
+
+    let title_lower = title.to_ascii_lowercase();
+    if title_lower.contains(&WEB_SPEECH_BRIDGE_WINDOW_TITLE.to_ascii_lowercase()) {
+        return true;
+    }
+
+    if let Some(pid) = tracked_pid {
+        let window_pid = window_owner_pid(hwnd);
+        if window_pid == pid
+            && class_name.starts_with("Chrome_WidgetWin_")
+            && !title.trim().is_empty()
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[cfg(windows)]
+fn find_bridge_windows(tracked_pid: Option<u32>) -> Vec<windows::Win32::Foundation::HWND> {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+    struct SearchCtx {
+        tracked_pid: Option<u32>,
+        matches: Vec<HWND>,
+    }
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let target_pid = lparam.0 as u32;
-        let mut window_pid = 0u32;
-        // SAFETY: `hwnd` is valid during `EnumWindows` callback and `window_pid` is writable.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
-            if window_pid == target_pid {
-                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
+        // SAFETY: `lparam` points to `SearchCtx` on the caller stack for the duration of `EnumWindows`.
+        let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx) };
+        if is_bridge_browser_window(hwnd, ctx.tracked_pid) {
+            ctx.matches.push(hwnd);
         }
         BOOL(1)
     }
 
-    // SAFETY: `lparam` encodes the target PID integer value.
-    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(target_pid as isize)) };
+    let mut ctx = SearchCtx {
+        tracked_pid,
+        matches: Vec::new(),
+    };
+    // SAFETY: `enum_cb` executes synchronously before `EnumWindows` returns.
+    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&mut ctx as *mut SearchCtx) as isize)) };
+    ctx.matches
+}
+
+#[cfg(windows)]
+fn set_bridge_windows_visibility(tracked_pid: Option<u32>, visible: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+
+    let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
+    for hwnd in find_bridge_windows(tracked_pid) {
+        // SAFETY: `hwnd` was returned by `EnumWindows` and matched as a bridge window.
+        let _ = unsafe { ShowWindow(hwnd, cmd) };
+    }
+}
+
+#[cfg(windows)]
+fn hide_and_close_hwnd(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, ShowWindow, SW_HIDE, WM_CLOSE};
+
+    // SAFETY: `hwnd` is a matched bridge browser window handle.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+#[cfg(windows)]
+fn kill_process_tree_hidden(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if pid == 0 {
+        return;
+    }
+    let pid_arg = pid.to_string();
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/T", "/PID", &pid_arg])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+#[cfg(windows)]
+fn cleanup_stale_bridge_windows() {
+    let stale = find_bridge_windows(None);
+    if stale.is_empty() {
+        return;
+    }
+    for hwnd in &stale {
+        hide_and_close_hwnd(*hwnd);
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(120);
+    while Instant::now() < deadline {
+        if find_bridge_windows(None).is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut killed_pids = Vec::new();
+    for hwnd in find_bridge_windows(None) {
+        let pid = window_owner_pid(hwnd);
+        if pid != 0 && !killed_pids.contains(&pid) {
+            killed_pids.push(pid);
+            kill_process_tree_hidden(pid);
+        }
+    }
 }
 
 fn find_browser_executable(exe_name: &str) -> Option<PathBuf> {

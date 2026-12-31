@@ -346,9 +346,13 @@ impl SttProvider for LocalWhisperProvider {
             ))
         })?;
 
-        let prepared_pcm = prepare_whisper_pcm(pcm_16khz);
+        let mut prepared_pcm = prepare_whisper_pcm(pcm_16khz);
         if prepared_pcm.is_empty() {
             return Ok(String::new());
+        }
+        // Pad short utterances to at least 1.10 s so whisper.cpp encoder framing stays stable.
+        if prepared_pcm.len() < 17_600 {
+            prepared_pcm.resize(17_600, 0.0);
         }
 
         let wav_bytes = encode_wav_pcm16_16khz(&prepared_pcm);
@@ -356,9 +360,13 @@ impl SttProvider for LocalWhisperProvider {
         let temp_out = TempOutputTxt::new();
         let lang = normalize_lang_subtag(language);
         let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 4))
-            .unwrap_or(2)
+            .map(|n| (n.get() / 2).clamp(4, 8).min(n.get()))
+            .unwrap_or(4)
             .to_string();
+        let duration_secs = (prepared_pcm.len() as f64) / 16_000.0;
+        let raw_ctx = ((duration_secs * 50.0).ceil() as usize).saturating_add(96);
+        let audio_ctx = raw_ctx.div_ceil(64).saturating_mul(64).clamp(320, 1500);
+        let audio_ctx_arg = audio_ctx.to_string();
 
         let mut cmd = Command::new(&bin);
         configure_hidden_command(&mut cmd);
@@ -370,14 +378,25 @@ impl SttProvider for LocalWhisperProvider {
             .arg(lang)
             .arg("-t")
             .arg(&threads)
+            .arg("-ac")
+            .arg(&audio_ctx_arg)
+            .arg("-mc")
+            .arg("0")
             .arg("-sns")
             .arg("-nth")
-            .arg("0.45")
+            .arg("0.65")
+            .arg("-lpt")
+            .arg("-0.85")
+            .arg("-et")
+            .arg("2.30")
             .arg("-nt")
             .arg("-np")
             .arg("-otxt")
             .arg("-of")
             .arg(&temp_out.prefix);
+        if lang.eq_ignore_ascii_case("bn") {
+            cmd.arg("--prompt").arg("বাংলা ভাষা।");
+        }
 
         let output = cmd.output().map_err(|e| {
             VoiceError::Transcription(format!("failed to execute whisper-cli: {e}"))
@@ -392,17 +411,13 @@ impl SttProvider for LocalWhisperProvider {
             }));
         }
 
-        // Read UTF-8 text emitted by `-otxt` first (immune to Windows console codepage mangling),
-        // falling back to stdout if the `.txt` file wasn't created.
+        // Read UTF-8 text emitted by `-otxt` (immune to Windows console codepage mangling).
         if let Ok(txt) = std::fs::read_to_string(&temp_out.txt_path) {
-            let cleaned = clean_cli_transcript(&txt);
-            if !cleaned.is_empty() {
-                return Ok(cleaned);
-            }
+            return Ok(clean_whisper_transcript(&txt, lang));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(clean_cli_transcript(&stdout))
+        Ok(clean_whisper_transcript(&stdout, lang))
     }
 }
 
@@ -1012,7 +1027,8 @@ fn whisper_model_priority(filename: &str) -> u8 {
     }
 }
 
-/// Removes DC offset, normalizes quiet microphone recordings, and pads 250 ms of silence
+/// Removes DC offset, applies a 65 Hz high-pass rumble filter, trims trailing silence,
+/// normalizes quiet speech by 20 ms window RMS with soft limiting, and pads 250 ms of silence
 /// around 16 kHz mono PCM so `whisper.cpp` does not clip initial or final syllables.
 fn prepare_whisper_pcm(pcm_16khz: &[f32]) -> Vec<f32> {
     if pcm_16khz.is_empty() {
@@ -1042,30 +1058,123 @@ fn prepare_whisper_pcm(pcm_16khz: &[f32]) -> Vec<f32> {
         }
     }
 
-    let (dc_offset, gain) = if ac_peak >= 0.005 {
-        let boost = if ac_peak < 0.55 {
-            (0.70 / ac_peak).min(10.0)
-        } else {
-            1.0
-        };
-        (mean, boost)
+    const PAD_SAMPLES: usize = 4_000; // 250 ms at 16 kHz
+    if ac_peak < 1e-4 {
+        let mut out = Vec::with_capacity(pcm_16khz.len() + PAD_SAMPLES * 2);
+        out.resize(PAD_SAMPLES, 0.0);
+        for &s in pcm_16khz {
+            out.push(if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            });
+        }
+        out.resize(out.len() + PAD_SAMPLES, 0.0);
+        return out;
+    }
+
+    let mut centered: Vec<f32> = pcm_16khz
+        .iter()
+        .map(|&s| {
+            if s.is_finite() {
+                s.clamp(-1.0, 1.0) - mean
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
+    if centered.len() >= 6_400 {
+        let mut filtered = Vec::with_capacity(centered.len());
+        let mut prev_x = centered[0];
+        let mut prev_y = 0.0f32;
+        filtered.push(0.0);
+        for &x in &centered[1..] {
+            let y = 0.975 * (prev_y + x - prev_x);
+            filtered.push(y);
+            prev_x = x;
+            prev_y = y;
+        }
+        centered = filtered;
+    }
+
+    let mut win_rms = compute_window_rms(&centered, 320);
+    let mut sorted_rms = win_rms.clone();
+    sorted_rms.sort_by(|a, b| a.total_cmp(b));
+    let mut p10_rms = sorted_rms
+        .get(sorted_rms.len() / 10)
+        .copied()
+        .unwrap_or(0.0);
+    let mut p90_rms = sorted_rms
+        .get((sorted_rms.len().saturating_sub(1) * 9) / 10)
+        .copied()
+        .unwrap_or(0.0);
+
+    if centered.len() >= 6_400 {
+        let tail_thresh = (p90_rms * 0.18).max(p10_rms * 1.8).max(0.0015);
+        if let Some(last_active_win) = win_rms.iter().rposition(|&r| r >= tail_thresh) {
+            let keep_len = ((last_active_win + 1) * 320 + 3_200).min(centered.len());
+            if keep_len < centered.len() {
+                centered.truncate(keep_len);
+                win_rms = compute_window_rms(&centered, 320);
+                let mut trimmed_sorted = win_rms.clone();
+                trimmed_sorted.sort_by(|a, b| a.total_cmp(b));
+                p10_rms = trimmed_sorted
+                    .get(trimmed_sorted.len() / 10)
+                    .copied()
+                    .unwrap_or(p10_rms);
+                p90_rms = trimmed_sorted
+                    .get((trimmed_sorted.len().saturating_sub(1) * 9) / 10)
+                    .copied()
+                    .unwrap_or(p90_rms);
+            }
+        }
+    }
+    let _ = p10_rms;
+
+    if centered.len() >= 3_200 && p90_rms < 0.0008 && ac_peak < 0.003 {
+        return Vec::new();
+    }
+
+    let gain = if (0.0008..0.16).contains(&p90_rms) {
+        (0.16 / p90_rms).min(16.0)
     } else {
-        (0.0, 1.0)
+        1.0
     };
 
-    const PAD_SAMPLES: usize = 4_000; // 250 ms at 16 kHz
-    let mut out = Vec::with_capacity(pcm_16khz.len() + PAD_SAMPLES * 2);
+    let mut out = Vec::with_capacity(centered.len() + PAD_SAMPLES * 2);
     out.resize(PAD_SAMPLES, 0.0);
-    for &s in pcm_16khz {
-        let sample = if s.is_finite() {
-            (s.clamp(-1.0, 1.0) - dc_offset) * gain
+    for &s in &centered {
+        let amplified = s * gain;
+        let abs_v = amplified.abs();
+        let limited = if abs_v > 0.85 {
+            let excess = (abs_v - 0.85) / 0.13;
+            amplified.signum() * (0.85 + 0.13 * excess.tanh())
         } else {
-            0.0
+            amplified
         };
-        out.push(sample.clamp(-1.0, 1.0));
+        out.push(limited.clamp(-1.0, 1.0));
     }
     out.resize(out.len() + PAD_SAMPLES, 0.0);
     out
+}
+
+fn compute_window_rms(samples: &[f32], win_len: usize) -> Vec<f32> {
+    if samples.is_empty() {
+        return vec![0.0];
+    }
+    let chunk_size = if samples.len() < win_len {
+        samples.len()
+    } else {
+        win_len
+    };
+    samples
+        .chunks(chunk_size)
+        .map(|chunk| {
+            let sum_sq: f64 = chunk.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+            (sum_sq / (chunk.len() as f64)).sqrt() as f32
+        })
+        .collect()
 }
 
 fn clean_cli_transcript(stdout: &str) -> String {
@@ -1074,7 +1183,13 @@ fn clean_cli_transcript(stdout: &str) -> String {
         .map(str::trim)
         .filter(|line| {
             let lower = line.to_ascii_lowercase();
+            let bracketed = (line.starts_with('[') && line.ends_with(']'))
+                || (line.starts_with('(') && line.ends_with(')'))
+                || (line.starts_with('*') && line.ends_with('*') && line.len() >= 2);
             !line.is_empty()
+                && !bracketed
+                && !lower.starts_with("read_audio_data:")
+                && line.trim_matches('♪').trim() != ""
                 && lower != "[blank_audio]"
                 && lower != "[inaudible]"
                 && lower != "(silence)"
@@ -1087,6 +1202,52 @@ fn clean_cli_transcript(stdout: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn clean_whisper_transcript(raw: &str, lang: &str) -> String {
+    let cleaned = clean_cli_transcript(raw);
+    if cleaned.is_empty() {
+        return String::new();
+    }
+
+    if cleaned.chars().any(char::is_alphabetic) {
+        if lang.eq_ignore_ascii_case("bn") {
+            let has_bangla_or_ascii = cleaned
+                .chars()
+                .any(|c| ('\u{0980}'..='\u{09FF}').contains(&c) || c.is_ascii_alphanumeric());
+            if !has_bangla_or_ascii {
+                return String::new();
+            }
+        } else if lang.eq_ignore_ascii_case("en")
+            && !cleaned.chars().any(|c| c.is_ascii_alphanumeric())
+        {
+            return String::new();
+        }
+    }
+
+    let tokens: Vec<String> = cleaned
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .collect();
+    if tokens.len() >= 4 {
+        let mut max_run = 1usize;
+        let mut cur_run = 1usize;
+        for idx in 1..tokens.len() {
+            if tokens[idx] == tokens[idx - 1] {
+                cur_run += 1;
+                if cur_run > max_run {
+                    max_run = cur_run;
+                }
+            } else {
+                cur_run = 1;
+            }
+        }
+        if max_run >= 4 && max_run.saturating_mul(4) >= tokens.len().saturating_mul(3) {
+            return String::new();
+        }
+    }
+
+    cleaned
 }
 
 fn parse_sherpa_output(stdout: &str) -> String {
@@ -1158,8 +1319,53 @@ mod tests {
         assert_eq!(prepared.len(), 3200 + 8_000);
         assert_eq!(prepared[0], 0.0);
         assert_eq!(prepared[prepared.len() - 1], 0.0);
-        assert!(prepared[4000].abs() > 0.35);
+        assert!(prepared[4000].abs() > 0.15);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_whisper_pcm_resists_click_spikes_and_rejects_silence() {
+        // Quiet 500 ms sine-like speech (RMS ~0.008) with a single 0.75 click spike
+        let mut speech_with_spike = vec![0.0f32; 8_000];
+        for (i, sample) in speech_with_spike.iter_mut().enumerate() {
+            let phase = (i as f32) * 0.12;
+            *sample = phase.sin() * 0.011;
+        }
+        speech_with_spike[500] = 0.75;
+        let boosted = prepare_whisper_pcm(&speech_with_spike);
+        assert!(!boosted.is_empty());
+        // Interior speech after 250 ms pad + initial settle must be boosted well above 0.011
+        let interior_peak = boosted[4_600..11_000]
+            .iter()
+            .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            interior_peak > 0.10,
+            "expected boosted interior peak > 0.10, got {interior_peak}"
+        );
+
+        // Near-silent microphone hiss is rejected instead of triggering Whisper hallucinations
+        let mut silence = vec![0.0f32; 8_000];
+        for (i, sample) in silence.iter_mut().enumerate() {
+            *sample = if i % 2 == 0 { 0.0002 } else { -0.0002 };
+        }
+        assert!(prepare_whisper_pcm(&silence).is_empty());
+    }
+
+    #[test]
+    fn clean_whisper_transcript_filters_hallucinations_and_preserves_valid_text() {
+        // Rejects Hindi Devanagari noise hallucination when targeting Bangla
+        assert_eq!(clean_whisper_transcript("आप आप आप", "bn"), "");
+        // Rejects degenerate 4x repetition loops in Bangla
+        assert_eq!(clean_whisper_transcript("আপ আপ আপ আপ", "bn"), "");
+        // Strips diagnostic lines and non-speech markers while preserving real Bangla + English
+        let raw = "read_audio_data: trying to decode with miniaudio\n[BLANK_AUDIO]\nআমি ARUN দিয়ে লিখছি\n(music)";
+        assert_eq!(clean_whisper_transcript(raw, "bn"), "আমি ARUN দিয়ে লিখছি");
+        // Preserves normal English and rejects non-ASCII-alphanumeric noise for English
+        assert_eq!(
+            clean_whisper_transcript("Hello world testing", "en"),
+            "Hello world testing"
+        );
+        assert_eq!(clean_whisper_transcript("आप आप", "en"), "");
     }
 }

@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use arun_core::{VoiceConfig, VoiceEvent, VoiceState};
 
-use crate::audio::AudioCaptureStream;
+use crate::audio::{AudioCaptureStream, TARGET_SAMPLE_RATE_HZ};
 use crate::commands::apply_spoken_punctuation;
 use crate::error::VoiceError;
 use crate::provider::SttProvider;
-use crate::vad::{VadConfig, VoiceActivityDetector};
+use crate::vad::{frame_rms, VadConfig, VoiceActivityDetector};
 
 const LEVEL_EMIT_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -164,6 +164,10 @@ fn run_voice_worker(
     event_tx: mpsc::Sender<VoiceEvent>,
 ) {
     let mut vad = VoiceActivityDetector::new(vad_cfg);
+    let max_fallback_samples =
+        ((u64::from(TARGET_SAMPLE_RATE_HZ) * u64::from(config.max_utterance_ms)) / 1000).max(3_200)
+            as usize;
+    let mut fallback_pcm: Vec<f32> = Vec::new();
     let mut last_level_emit = Instant::now() - LEVEL_EMIT_INTERVAL;
     let mut prev_speech_active = false;
 
@@ -174,6 +178,12 @@ fn run_voice_worker(
     while let Ok(msg) = rx.recv() {
         match msg {
             AudioWorkerMsg::Samples(samples) => {
+                fallback_pcm.extend_from_slice(&samples);
+                if fallback_pcm.len() > max_fallback_samples {
+                    let excess = fallback_pcm.len() - max_fallback_samples;
+                    fallback_pcm.drain(..excess);
+                }
+
                 let step = vad.push_frame(&samples);
                 let now = Instant::now();
                 if step.speech_active != prev_speech_active
@@ -188,6 +198,7 @@ fn run_voice_worker(
                 }
 
                 if let Some(utterance) = step.completed_utterance {
+                    fallback_pcm.clear();
                     let lang = active_language
                         .read()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -208,6 +219,7 @@ fn run_voice_worker(
             AudioWorkerMsg::Stop { flush } => {
                 if flush {
                     if let Some(utterance) = vad.flush() {
+                        fallback_pcm.clear();
                         let lang = active_language
                             .read()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -215,6 +227,19 @@ fn run_voice_worker(
                         transcribe_utterance(
                             &provider,
                             &utterance,
+                            &lang,
+                            config.spoken_punctuation,
+                            api_key.as_deref(),
+                            &event_tx,
+                        );
+                    } else if fallback_pcm.len() >= 3_200 && frame_rms(&fallback_pcm) >= 0.0012 {
+                        let lang = active_language
+                            .read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .clone();
+                        transcribe_utterance(
+                            &provider,
+                            &fallback_pcm,
                             &lang,
                             config.spoken_punctuation,
                             api_key.as_deref(),

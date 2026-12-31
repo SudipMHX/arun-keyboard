@@ -358,7 +358,8 @@ fn compute_bar_height_px(
                 0.30 + weight * 0.20
             }
         } else if level > 0.0 {
-            let clamped = level.clamp(0.08, 1.0);
+            let visual_level = (level.clamp(0.0, 1.0) * 6.0).sqrt().clamp(0.0, 1.0);
+            let clamped = visual_level.clamp(0.08, 1.0);
             let speech_boost = if speech_active { 0.20 } else { 0.04 };
             (0.20 + clamped * weight * 0.80 + speech_boost * weight).min(1.0)
         } else if speech_active {
