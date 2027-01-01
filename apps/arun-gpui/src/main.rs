@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use arun_runtime::{
     autostart, parse_launch_flags, resolve_app_paths, version_banner, AppState, OverlayCommand,
@@ -11,8 +11,8 @@ use gpui::{App, AppContext, QuitMode};
 use gpui_platform::application;
 
 use arun_gpui::app_bridge::{
-    spawn_tray_forwarder, spawn_wallpaper_refresh, start_bridge_loop, ArunStore, BridgeMessage,
-    GpuiRuntimeSink,
+    spawn_startup_update_check, spawn_tray_forwarder, spawn_wallpaper_refresh, start_bridge_loop,
+    ArunStore, BridgeMessage, GpuiRuntimeSink,
 };
 use arun_gpui::platform::{
     read_system_look, spawn_system_look_watcher, SingleInstanceGuard, SingleInstanceOutcome,
@@ -30,7 +30,7 @@ fn main() {
     }
 
     let instance_guard = match SingleInstanceGuard::acquire() {
-        Ok(SingleInstanceOutcome::Primary(guard)) => Some(Arc::new(guard)),
+        Ok(SingleInstanceOutcome::Primary(guard)) => Some(Arc::new(Mutex::new(Some(guard)))),
         Ok(SingleInstanceOutcome::AlreadyRunning) => {
             return;
         }
@@ -69,6 +69,8 @@ fn main() {
     }
 
     let initial_status = app_state.get_typing_status();
+    let check_updates_on_startup = cfg.general.check_updates;
+    let is_portable = paths.portable;
 
     let instance_guard_for_run = instance_guard.clone();
 
@@ -80,11 +82,16 @@ fn main() {
         let sink = Arc::new(GpuiRuntimeSink::new(bridge_tx.clone()));
         app_state.set_event_sink(sink);
 
-        if let Some(guard) = &instance_guard_for_run {
+        if let Some(guard_lock) = &instance_guard_for_run {
             let wake_tx = bridge_tx.clone();
-            guard.spawn_activation_listener(move || {
-                let _ = wake_tx.try_send(BridgeMessage::Overlay(OverlayCommand::ShowMainWindow));
-            });
+            if let Ok(guard_opt) = guard_lock.lock() {
+                if let Some(guard) = guard_opt.as_ref() {
+                    guard.spawn_activation_listener(move || {
+                        let _ = wake_tx
+                            .try_send(BridgeMessage::Overlay(OverlayCommand::ShowMainWindow));
+                    });
+                }
+            }
         }
 
         let (tray_tx, tray_rx) = async_channel::unbounded();
@@ -98,9 +105,11 @@ fn main() {
 
         let handles = Arc::new(WindowHandles::default());
         let initial_look = read_system_look();
+        let store_guard = instance_guard_for_run.clone();
         let store = cx.new(|cx| {
             let mut store = ArunStore::new(Arc::clone(&app_state), handles, initial_look.dark);
             store.apply_system_look(initial_look, cx);
+            store.set_instance_guard(store_guard);
             store
         });
 
@@ -120,6 +129,9 @@ fn main() {
         })
         .detach();
         spawn_wallpaper_refresh(bridge_tx.clone());
+        if check_updates_on_startup {
+            spawn_startup_update_check(bridge_tx.clone(), is_portable);
+        }
 
         spawn_tray_forwarder(tray_rx, bridge_tx.clone(), cx);
         start_bridge_loop(bridge_rx, bridge_tx, store.clone(), tray, cx);

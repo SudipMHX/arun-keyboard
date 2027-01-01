@@ -9,7 +9,7 @@ use crate::ui::components::{
     arun_button, arun_switch_row, section_label, smooth_action_row, smooth_row,
     smooth_segment_row, ButtonVariant,
 };
-use crate::ui::screens::main_window_appearance;
+use crate::ui::screens::{main_window_appearance, update_status_summary};
 use crate::ui::themes::ResolvedAppearance;
 
 const UI_MODE_OPTIONS: [(&str, &str); 2] =
@@ -103,6 +103,34 @@ impl GeneralScreen {
             },
         );
 
+        let (update_desc, update_btn_label, update_busy, update_available) = {
+            let status = &self.store.read(cx).update_status;
+            update_status_summary(status)
+        };
+        let store_check_upd = self.store.clone();
+        let check_updates_now_row = smooth_action_row(
+            "general-check-updates-now",
+            "Check for updates now",
+            update_desc,
+            update_btn_label,
+            if update_available {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            update_busy,
+            appearance,
+            move |_, _, cx| {
+                store_check_upd.update(cx, |s, cx| {
+                    if update_available {
+                        s.open_update_prompt(cx);
+                    } else {
+                        s.check_for_updates_now(cx);
+                    }
+                });
+            },
+        );
+
         let store_autostart = self.store.clone();
         let cfg_autostart = config.clone();
         let autostart_row = arun_switch_row(
@@ -139,6 +167,7 @@ impl GeneralScreen {
             .child(section_label("Basics", appearance))
             .child(ui_mode_row)
             .child(updates_row)
+            .child(check_updates_now_row)
             .child(section_label("Windows", appearance))
             .child(autostart_row)
     }

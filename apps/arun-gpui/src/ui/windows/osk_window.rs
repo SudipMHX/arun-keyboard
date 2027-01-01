@@ -12,8 +12,8 @@ use crate::app_bridge::ArunStore;
 use crate::platform::extract_hwnd;
 use crate::ui::components::{
     arun_keycap_button, badge, bangla_font, glass_specular_sheen, layered_glass_shadow,
-    overlay_backdrop_layer, overlay_backdrop_mode_switcher, overlay_surface_border_color,
-    ui_font_family, BadgeTone, GlassElevation, KeycapState,
+    overlay_backdrop_layer, overlay_surface_border_color, ui_font_family, BadgeTone,
+    GlassElevation, KeycapState,
 };
 use crate::ui::themes::{resolve_window_appearance_with_look, BackdropMode, ResolvedAppearance};
 use crate::ui::windows::should_osk_use_acrylic;
@@ -235,18 +235,6 @@ impl OskWindowView {
             left = left.child(badge("Phonetic Map", BadgeTone::Accent, appearance));
         }
 
-        let store_for_backdrop = self.store.clone();
-        let backdrop_switcher = overlay_backdrop_mode_switcher(
-            "osk-backdrop",
-            appearance.backdrop_mode,
-            appearance,
-            move |mode, _window, cx| {
-                store_for_backdrop.update(cx, |s, cx| {
-                    s.set_window_backdrop_mode(WindowKind::OnScreenKeyboard, mode, cx);
-                });
-            },
-        );
-
         let lang_btn = div()
             .id("osk-language-toggle")
             .role(Role::Button)
@@ -352,7 +340,6 @@ impl OskWindowView {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(backdrop_switcher)
                     .child(lang_btn)
                     .child(layout_btn)
                     .child(close_btn),

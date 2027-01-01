@@ -20,9 +20,8 @@ pub use controls::{
 };
 pub use glass::{
     glass_button, glass_card, glass_panel, glass_sidebar, glass_specular_sheen, glass_toolbar,
-    layered_glass_shadow, overlay_backdrop_layer, overlay_backdrop_mode_switcher,
-    overlay_surface_border_color, GlassButton, GlassCard, GlassElevation, GlassPanel, GlassSidebar,
-    GlassToolbar,
+    layered_glass_shadow, overlay_backdrop_layer, overlay_surface_border_color, GlassButton,
+    GlassCard, GlassElevation, GlassPanel, GlassSidebar, GlassToolbar,
 };
 pub use icons::{
     arun_logo_element, arun_logo_image, vector_icon, ICON_AVRO_MOUSE, ICON_CHECK,

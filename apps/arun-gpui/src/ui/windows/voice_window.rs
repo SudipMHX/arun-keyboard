@@ -7,11 +7,12 @@ use gpui::{
 };
 
 use crate::app_bridge::ArunStore;
+use crate::platform::extract_hwnd;
 use crate::ui::components::{
-    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, ui_font_family, BadgeTone,
-    GlassElevation,
+    badge, bangla_font, glass_specular_sheen, layered_glass_shadow, overlay_backdrop_layer,
+    overlay_surface_border_color, ui_font_family, BadgeTone, GlassElevation,
 };
-use crate::ui::themes::resolve_window_appearance_with_look;
+use crate::ui::themes::{resolve_window_appearance_with_look, BackdropMode};
 
 const WAVEFORM_WEIGHTS: [f32; 5] = [0.45, 0.78, 1.0, 0.78, 0.45];
 
@@ -32,20 +33,21 @@ impl VoicePillWindowView {
 }
 
 impl Render for VoicePillWindowView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (appearance, pill, voice_level, voice_speech_active) = {
-            let s = self.store.read(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (appearance, pill, voice_level, voice_speech_active, wallpaper) = {
+            let st = self.store.read(cx);
             let appearance = resolve_window_appearance_with_look(
-                &s.config.appearance,
+                &st.config.appearance,
                 WindowKind::Voice,
-                &s.system_look,
-                s.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
+                &st.system_look,
+                st.wallpaper.as_ref().and_then(|w| w.dominant_rgb),
             );
             (
                 appearance,
-                s.voice_pill.clone(),
-                s.voice_level,
-                s.voice_speech_active,
+                st.voice_pill.clone(),
+                st.voice_level,
+                st.voice_speech_active,
+                st.wallpaper.clone(),
             )
         };
 
@@ -54,6 +56,9 @@ impl Render for VoicePillWindowView {
             return div().id("voice-pill-hidden").size_full();
         }
 
+        let hwnd = extract_hwnd(window);
+        let dpi_scale = window.scale_factor();
+        let s = &appearance.smooth;
         let p = &appearance.palette;
         let is_error = pill.state == VoiceState::Error;
         let is_listening = pill.state == VoiceState::Listening;
@@ -74,6 +79,14 @@ impl Render for VoicePillWindowView {
 
         let provider_label = format_provider_short_label(&pill.provider_id, &pill.provider_name);
         let language_tag = format_language_tag(&pill.language);
+        let inner_well_bg = if appearance.backdrop_mode == BackdropMode::Solid
+            || appearance.low_performance_mode
+            || appearance.no_transparency_mode
+        {
+            s.well
+        } else {
+            s.card
+        };
 
         let follow_cfg = appearance.motion.follow.to_gpui_config();
         let waveform = div()
@@ -83,7 +96,7 @@ impl Render for VoicePillWindowView {
             .h(px(22.0))
             .px_2()
             .rounded_full()
-            .bg(appearance.smooth.well)
+            .bg(s.well)
             .children((0..WAVEFORM_WEIGHTS.len()).map(|idx| {
                 let bar_h = compute_bar_height_px(
                     idx,
@@ -95,9 +108,9 @@ impl Render for VoicePillWindowView {
                 let bar_color = if is_error {
                     p.danger
                 } else if effective_speech_active || is_listening {
-                    appearance.smooth.accent_fill
+                    s.accent_fill
                 } else {
-                    appearance.smooth.dim
+                    s.dim
                 };
 
                 div()
@@ -118,12 +131,12 @@ impl Render for VoicePillWindowView {
                 .py_0p5()
                 .rounded(px(appearance.radius_sm_px().min(6.0)))
                 .border_1()
-                .border_color(p.border)
-                .bg(p.elevated)
+                .border_color(s.line)
+                .bg(inner_well_bg)
                 .font_family(appearance.font_mono)
                 .text_size(px(10.0))
                 .font_weight(FontWeight::BOLD)
-                .text_color(p.accent)
+                .text_color(s.accent)
                 .child(SharedString::from(language_tag)),
         );
 
@@ -145,7 +158,7 @@ impl Render for VoicePillWindowView {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(stop_hover))
+                    .hover(move |st| st.bg(stop_hover))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.store.update(cx, |s, cx| {
                             let _ = s.stop_voice(cx);
@@ -176,7 +189,7 @@ impl Render for VoicePillWindowView {
                             .truncate()
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_secondary)
+                            .text_color(s.dim)
                             .child(SharedString::from(provider_label)),
                     ),
             )
@@ -188,7 +201,7 @@ impl Render for VoicePillWindowView {
                 .as_deref()
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or("Voice typing failed.");
-            let hover_bg = p.hover;
+            let hover_bg = s.card_hover;
 
             div()
                 .flex()
@@ -226,12 +239,12 @@ impl Render for VoicePillWindowView {
                                 .px_2()
                                 .py_0p5()
                                 .rounded(px(appearance.radius_sm_px()))
-                                .bg(p.solid)
-                                .text_color(p.text_primary)
+                                .bg(s.well)
+                                .text_color(s.text)
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::BOLD)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
+                                .hover(move |st| st.bg(hover_bg))
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.store.update(cx, |s, cx| {
                                         let _ = s.start_voice(cx);
@@ -251,7 +264,7 @@ impl Render for VoicePillWindowView {
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::BOLD)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(p.solid.alpha(0.6)))
+                                .hover(move |st| st.bg(s.well))
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.store.update(cx, |s, cx| {
                                         let _ = s.dismiss_voice_error(cx);
@@ -285,13 +298,13 @@ impl Render for VoicePillWindowView {
                 .py_1p5()
                 .rounded(px(appearance.radius_sm_px()))
                 .border_1()
-                .border_color(p.border)
-                .bg(p.elevated)
+                .border_color(s.line)
+                .bg(inner_well_bg)
                 .child(div().size(px(8.0)).flex_shrink_0().rounded_full().bg(
                     if effective_speech_active || is_listening {
-                        p.accent
+                        s.accent_fill
                     } else {
-                        p.text_muted
+                        s.faint
                     },
                 ))
                 .child(
@@ -308,16 +321,13 @@ impl Render for VoicePillWindowView {
                             },
                         ))
                         .text_sm()
-                        .text_color(if has_transcript {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        })
+                        .text_color(if has_transcript { s.text } else { s.faint })
                         .child(SharedString::from(display_text.to_string())),
                 )
         };
 
         let border_w = f32::from(appearance.border_width_px.max(1));
+        let pill_radius = px(appearance.radius_capsule_px());
         let mut surface = div()
             .relative()
             .flex()
@@ -327,21 +337,20 @@ impl Render for VoicePillWindowView {
             .size_full()
             .px_3()
             .py_2()
-            .rounded(px(appearance.radius_capsule_px()))
+            .rounded(pill_radius)
             .border(px(border_w))
-            .border_color(
-                appearance
-                    .smooth
-                    .edge
-                    .unwrap_or_else(|| appearance.smooth.rim_top.alpha(0.38)),
-            )
-            .bg(if appearance.smooth.edge.is_some() {
-                p.popup
-            } else {
-                appearance.smooth.solid.alpha(0.92)
-            })
-            .text_color(appearance.smooth.text)
+            .border_color(overlay_surface_border_color(&appearance))
+            .text_color(s.text)
             .font_family(ui_font_family(&appearance))
+            .child(overlay_backdrop_layer(
+                &appearance,
+                pill_radius,
+                wallpaper.as_ref(),
+                hwnd,
+                dpi_scale,
+                (6.0, 6.0),
+                0.88,
+            ))
             .child(top_row)
             .child(bottom_row);
 

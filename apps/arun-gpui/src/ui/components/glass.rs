@@ -7,9 +7,8 @@
 
 use gpui::{
     div, img, linear_color_stop, linear_gradient, point, prelude::*, px, App, BoxShadow,
-    ClickEvent, CursorStyle, Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton,
-    ObjectFit, ParentElement, Pixels, Role, SharedString, Stateful, StyleRefinement, Styled,
-    Window,
+    ClickEvent, CursorStyle, Div, ElementId, FontWeight, Hsla, IntoElement, ObjectFit,
+    ParentElement, Pixels, Role, SharedString, Stateful, StyleRefinement, Styled, Window,
 };
 
 use crate::platform::{monitor_full_rect_for_window, window_screen_rect, WallpaperSnapshot};
@@ -591,76 +590,6 @@ pub fn overlay_backdrop_layer(
     }
 
     layer.bg(s.solid)
-}
-
-/// Compact 3-segment switcher (`Live | Wallpaper | Solid`) for floating overlays.
-pub fn overlay_backdrop_mode_switcher(
-    id_prefix: &'static str,
-    active_mode: BackdropMode,
-    appearance: &ResolvedAppearance,
-    on_select: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
-) -> Div {
-    let s = &appearance.smooth;
-    let hover_bg = s.card_hover;
-    let text_color = s.text;
-    let current = active_mode.as_str();
-
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap_0p5()
-        .p_0p5()
-        .rounded(px(appearance.radius_sm_px()))
-        .bg(s.well)
-        .border_1()
-        .border_color(s.line);
-
-    for (idx, (val, label)) in [
-        ("live", "Live"),
-        ("wallpaper", "Wallpaper"),
-        ("solid", "Solid"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let selected = current == val;
-        let handler = on_select.clone();
-        row = row.child(
-            div()
-                .id((id_prefix, idx))
-                .role(Role::RadioButton)
-                .aria_selected(selected)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_1()
-                .h(px(21.0))
-                .px_1p5()
-                .rounded(px((appearance.radius_sm_px() - 2.0).max(2.0)))
-                .bg(if selected {
-                    s.accent_fill
-                } else {
-                    Hsla::transparent_black()
-                })
-                .text_color(if selected { s.on_accent } else { s.dim })
-                .text_size(px(10.5))
-                .font_weight(if selected {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .whitespace_nowrap()
-                .cursor(CursorStyle::PointingHand)
-                .when(!selected, |d| {
-                    d.hover(move |st| st.bg(hover_bg).text_color(text_color))
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| handler(val, window, cx))
-                .child(label),
-        );
-    }
-
-    row
 }
 
 #[cfg(test)]

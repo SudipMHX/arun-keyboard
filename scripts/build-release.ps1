@@ -18,7 +18,7 @@ $WorkspaceCargo = Get-Content -Raw -Path (Join-Path $RepoRoot "Cargo.toml")
 if ($WorkspaceCargo -match '(?m)^version\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
 } else {
-    $Version = "0.1.0"
+    $Version = "0.2.0"
 }
 
 $ReleaseOutDir = Join-Path $RepoRoot "dist-release"

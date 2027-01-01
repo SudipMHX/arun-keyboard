@@ -7,6 +7,7 @@ pub mod ime_worker;
 pub mod paths;
 pub mod services;
 pub mod state;
+pub mod updater;
 pub mod voice_runtime;
 pub mod web_speech_bridge;
 
@@ -23,6 +24,12 @@ pub use state::{
     AppInfo, AppState, CandidatePopupState, HookEnvironmentStatus, PopupMode, PredictionDbOverview,
     PredictionStats, TypingStatus, EVENT_CANDIDATES_UPDATED, EVENT_CONFIG_UPDATED,
     EVENT_HOOK_ENVIRONMENT_CHANGED, EVENT_TYPING_STATUS_CHANGED,
+};
+pub use updater::{
+    check_for_github_update, download_and_verify_installer, is_allowed_release_download_url,
+    is_newer_version, launch_downloaded_installer, parse_semver, parse_sha256_for_file,
+    sanitize_installer_filename, AvailableUpdate, UpdateCheckOutcome, UpdateStatus,
+    CURRENT_APP_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO_SLUG,
 };
 pub use voice_runtime::{
     VoicePillState, VoiceProviderSummary, EVENT_VOICE_EVENT, EVENT_VOICE_STATUS_CHANGED,

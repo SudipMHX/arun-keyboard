@@ -14,7 +14,7 @@ pub mod voice;
 
 use arun_core::{InputMethodMode, TypingLanguage, WindowKind};
 use arun_runtime::services::list_layouts;
-use arun_runtime::LayoutSummary;
+use arun_runtime::{LayoutSummary, UpdateStatus, CURRENT_APP_VERSION, GITHUB_RELEASES_URL};
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, AnimationExt, AnyElement,
     Context, CursorStyle, Entity, FontWeight, Hsla, MouseButton, ObjectFit, Role, ScrollHandle,
@@ -23,9 +23,10 @@ use gpui::{
 
 use crate::app_bridge::{ArunStore, StudioTab};
 use crate::ui::components::{
-    arun_logo_element, bangla_font, feedback_banner, section_label, smooth_row_interactive,
-    ui_font_family, vector_icon, ArunTextInput, ICON_CHEVRON_RIGHT, ICON_CLOSE, ICON_MINIMIZE,
-    ICON_NAV_ABOUT, ICON_NAV_APPEARANCE, ICON_NAV_DASHBOARD, ICON_NAV_DICTIONARY,
+    arun_button, arun_logo_element, badge, bangla_font, feedback_banner, layered_glass_shadow,
+    section_label, smooth_row_interactive, tabular_numerals, ui_font_family, vector_icon,
+    ArunTextInput, BadgeTone, ButtonVariant, GlassElevation, ICON_CHEVRON_RIGHT, ICON_CLOSE,
+    ICON_MINIMIZE, ICON_NAV_ABOUT, ICON_NAV_APPEARANCE, ICON_NAV_DASHBOARD, ICON_NAV_DICTIONARY,
     ICON_NAV_GENERAL, ICON_NAV_LAYOUTS, ICON_NAV_PHONETIC, ICON_NAV_PREDICTION,
     ICON_NAV_SHORTCUTS, ICON_NAV_TOOLS, ICON_NAV_VOICE, ICON_SEARCH,
 };
@@ -703,6 +704,60 @@ impl MainStudioView {
             })
             .child(vector_icon(ICON_CLOSE, 12.0, smooth.dim));
 
+        let update_pill = {
+            let store_upd = self.store.clone();
+            match &snap.update_status {
+                UpdateStatus::Available(info) => Some(
+                    div()
+                        .id("studio-header-update-pill")
+                        .role(Role::Button)
+                        .aria_label(format!("Update to ARUN v{}", info.latest_version))
+                        .cursor(CursorStyle::PointingHand)
+                        .px_3()
+                        .py_1()
+                        .rounded(pill_radius)
+                        .bg(smooth.accent_fill)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(smooth.on_accent)
+                        .hover(|s| s.opacity(0.92))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            store_upd.update(cx, |s, cx| s.open_update_prompt(cx));
+                        })
+                        .child(SharedString::from(format!("Update v{}", info.latest_version))),
+                ),
+                UpdateStatus::Downloading { version, .. } => Some(
+                    div()
+                        .id("studio-header-update-pill")
+                        .role(Role::Button)
+                        .cursor(CursorStyle::PointingHand)
+                        .px_3()
+                        .py_1()
+                        .rounded(pill_radius)
+                        .bg(smooth.accent_fill)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(smooth.on_accent)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            store_upd.update(cx, |s, cx| s.open_update_prompt(cx));
+                        })
+                        .child(SharedString::from(format!("Updating v{version}..."))),
+                ),
+                _ => None,
+            }
+        };
+
+        let mut right_items = div().flex().items_center().gap_2();
+        if let Some(upd) = update_pill {
+            right_items = right_items.child(upd);
+        }
+
         div()
             .flex()
             .items_center()
@@ -712,15 +767,311 @@ impl MainStudioView {
             .px_7()
             .child(title_drag)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                right_items
                     .child(mode_pill)
                     .child(lang_pill)
                     .child(min_btn)
                     .child(close_btn),
             )
+    }
+
+    fn render_update_prompt_modal(
+        &self,
+        appearance: &ResolvedAppearance,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (update_status, last_available, prompt_open) = {
+            let snap = self.store.read(cx);
+            (
+                snap.update_status.clone(),
+                snap.last_available_update.clone(),
+                snap.update_prompt_open,
+            )
+        };
+        if !prompt_open {
+            return None;
+        }
+
+        let info = match &update_status {
+            UpdateStatus::Available(u) => u.clone(),
+            UpdateStatus::Downloading { .. }
+            | UpdateStatus::ReadyToInstall { .. }
+            | UpdateStatus::Error(_) => last_available?,
+            UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate { .. } => {
+                return None;
+            }
+        };
+
+        let smooth = &appearance.smooth;
+        let p = &appearance.palette;
+        let is_downloading = matches!(
+            update_status,
+            UpdateStatus::Downloading { .. } | UpdateStatus::ReadyToInstall { .. }
+        );
+
+        let mut card = div()
+            .id("studio-update-modal-card")
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap_3p5()
+            .w(px(440.0))
+            .max_w(px(460.0))
+            .p_5()
+            .rounded(px(appearance.radius_capsule_px()))
+            .bg(smooth.solid)
+            .border_1()
+            .border_color(smooth.edge.unwrap_or(smooth.line))
+            .font_family(ui_font_family(appearance))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        let shadows = layered_glass_shadow(appearance, GlassElevation::Overlay);
+        if !shadows.is_empty() {
+            card = card.shadow(shadows);
+        }
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(36.0))
+                            .rounded(px(appearance.radius_md_px().max(8.0)))
+                            .bg(smooth.well)
+                            .child(arun_logo_element(24.0)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(smooth.text)
+                                    .child("Update Available"),
+                            )
+                            .child(
+                                div()
+                                    .font_features(tabular_numerals())
+                                    .text_xs()
+                                    .text_color(smooth.dim)
+                                    .child(format!(
+                                        "v{} -> v{}",
+                                        info.current_version, info.latest_version
+                                    )),
+                            ),
+                    ),
+            )
+            .child(badge(
+                format!("v{}", info.latest_version),
+                BadgeTone::Accent,
+                appearance,
+            ));
+
+        let description = if info.is_portable {
+            format!(
+                "ARUN v{} is published on GitHub Releases (currently v{}). Because this installation runs in Portable Mode, download the updated ZIP archive and replace arun-desktop.exe.",
+                info.latest_version, CURRENT_APP_VERSION
+            )
+        } else {
+            format!(
+                "A newer version of ARUN (v{}) is ready to install from GitHub Releases. Your configuration, layouts, and learned words remain intact.",
+                info.latest_version
+            )
+        };
+
+        card = card.child(header).child(
+            div()
+                .text_xs()
+                .line_height(px(18.0))
+                .text_color(smooth.dim)
+                .child(description),
+        );
+
+        match &update_status {
+            UpdateStatus::Downloading {
+                downloaded_bytes,
+                total_bytes,
+                ..
+            } => {
+                let ratio = total_bytes
+                    .filter(|&t| t > 0)
+                    .map(|t| (*downloaded_bytes as f32 / t as f32).clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                let pct_text = total_bytes
+                    .filter(|&t| t > 0)
+                    .map(|_t| format!("{}% · {}", (ratio * 100.0).round() as u8, format_memory_bytes(*downloaded_bytes as usize)))
+                    .unwrap_or_else(|| format_memory_bytes(*downloaded_bytes as usize));
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .p_3()
+                        .rounded(px(appearance.radius_md_px()))
+                        .bg(smooth.well)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(11.5))
+                                .text_color(smooth.text)
+                                .child("Downloading installer...")
+                                .child(
+                                    div()
+                                        .font_features(tabular_numerals())
+                                        .text_color(smooth.dim)
+                                        .child(pct_text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(smooth.track)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(ratio.max(0.04)))
+                                        .rounded_full()
+                                        .bg(smooth.accent_fill),
+                                ),
+                        ),
+                );
+            }
+            UpdateStatus::ReadyToInstall { .. } => {
+                card = card.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(appearance.radius_sm_px()))
+                        .bg(smooth.well)
+                        .text_xs()
+                        .text_color(smooth.text)
+                        .child("Installer verified. Restarting ARUN to complete update..."),
+                );
+            }
+            UpdateStatus::Error(err) => {
+                card = card.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(appearance.radius_sm_px()))
+                        .bg(p.danger_bg)
+                        .text_xs()
+                        .text_color(p.danger)
+                        .child(SharedString::from(err.clone())),
+                );
+            }
+            _ => {}
+        }
+
+        let store_dismiss = self.store.clone();
+        let store_install = self.store.clone();
+        let release_url = if info.release_url.is_empty() {
+            GITHUB_RELEASES_URL.to_string()
+        } else {
+            info.release_url.clone()
+        };
+        let fallback_download_url = if info.is_portable {
+            info.portable_url
+                .clone()
+                .unwrap_or_else(|| release_url.clone())
+        } else {
+            info.release_url.clone()
+        };
+        let can_auto_install = !info.is_portable && info.installer_url.is_some();
+
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .pt_1()
+            .child(arun_button(
+                "update-modal-later",
+                "Later",
+                ButtonVariant::Secondary,
+                is_downloading,
+                appearance,
+                move |_, _, cx| {
+                    store_dismiss.update(cx, |s, cx| s.dismiss_update_prompt(cx));
+                },
+            ))
+            .child(arun_button(
+                "update-modal-release-notes",
+                "View on GitHub",
+                ButtonVariant::Secondary,
+                false,
+                appearance,
+                move |_, _, cx| {
+                    cx.open_url(&release_url);
+                },
+            ))
+            .child(arun_button(
+                "update-modal-primary",
+                if !can_auto_install {
+                    "Download Update"
+                } else if matches!(update_status, UpdateStatus::Downloading { .. }) {
+                    "Downloading..."
+                } else if matches!(update_status, UpdateStatus::ReadyToInstall { .. }) {
+                    "Restarting..."
+                } else if matches!(update_status, UpdateStatus::Error(_)) {
+                    "Retry Update"
+                } else {
+                    "Update Now"
+                },
+                ButtonVariant::Primary,
+                is_downloading,
+                appearance,
+                move |_, _, cx| {
+                    if can_auto_install {
+                        store_install.update(cx, |s, cx| s.install_available_update(cx));
+                    } else {
+                        cx.open_url(&fallback_download_url);
+                    }
+                },
+            ));
+
+        card = card.child(actions);
+
+        let store_bg_dismiss = self.store.clone();
+        Some(
+            div()
+                .id("studio-update-modal-scrim")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .bg(smooth.scrim)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    if !is_downloading {
+                        store_bg_dismiss.update(cx, |s, cx| s.dismiss_update_prompt(cx));
+                    }
+                })
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn render_search_results(
@@ -926,7 +1277,71 @@ impl Render for MainStudioView {
                 .border_color(smooth.rim_top.alpha(0.30));
         }
 
-        root.child(shell_foreground)
+        let mut out = root.child(shell_foreground);
+        if let Some(modal) = self.render_update_prompt_modal(&appearance, cx) {
+            out = out.child(modal);
+        }
+        out
+    }
+}
+
+/// Shared update summary helper for About and General settings screens.
+pub(crate) fn update_status_summary(
+    status: &UpdateStatus,
+) -> (String, String, bool, bool) {
+    match status {
+        UpdateStatus::Idle => (
+            "Automatically checks GitHub Releases on startup".to_string(),
+            "Check for Updates".to_string(),
+            false,
+            false,
+        ),
+        UpdateStatus::Checking => (
+            "Checking GitHub Releases for a newer version...".to_string(),
+            "Checking...".to_string(),
+            true,
+            false,
+        ),
+        UpdateStatus::UpToDate { current_version } => (
+            format!("ARUN v{current_version} is up to date"),
+            "Check for Updates".to_string(),
+            false,
+            false,
+        ),
+        UpdateStatus::Available(info) => (
+            format!(
+                "Update available: v{} (installed v{})",
+                info.latest_version, info.current_version
+            ),
+            format!("Update to v{}", info.latest_version),
+            false,
+            true,
+        ),
+        UpdateStatus::Downloading {
+            version,
+            downloaded_bytes,
+            ..
+        } => (
+            format!(
+                "Downloading v{version} ({})...",
+                format_memory_bytes(*downloaded_bytes as usize)
+            ),
+            "Downloading...".to_string(),
+            true,
+            true,
+        ),
+        UpdateStatus::ReadyToInstall { version, .. } => (
+            format!("Launching v{version} installer..."),
+            "Installing...".to_string(),
+            true,
+            true,
+        ),
+        UpdateStatus::Error(msg) => (
+            msg.clone(),
+            "Retry Check".to_string(),
+            false,
+            false,
+        ),
     }
 }
 

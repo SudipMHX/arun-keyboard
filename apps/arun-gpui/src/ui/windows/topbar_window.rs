@@ -19,17 +19,17 @@ use crate::platform::{
 };
 use crate::ui::components::{
     arun_logo_element, bangla_font, glass_specular_sheen, layered_glass_shadow,
-    overlay_backdrop_layer, overlay_backdrop_mode_switcher, overlay_surface_border_color,
-    ui_font_family, vector_icon, GlassElevation, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN,
-    ICON_CHEVRON_RIGHT, ICON_LAYOUT, ICON_MIC, ICON_MIC_ACTIVE, ICON_SETTINGS, ICON_TRAY,
+    overlay_backdrop_layer, overlay_surface_border_color, ui_font_family, vector_icon,
+    GlassElevation, ICON_AVRO_MOUSE, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_LAYOUT,
+    ICON_MIC, ICON_MIC_ACTIVE, ICON_SETTINGS, ICON_TRAY,
 };
 use crate::ui::themes::{resolve_window_appearance_with_look, BackdropMode, ResolvedAppearance};
 
 const COMPACT_WIDTH: i32 = 174;
 const COMPACT_HEIGHT: i32 = 42;
 const EXPANDED_WIDTH: i32 = 216;
-const MENU_HEIGHT: i32 = 256;
-const MENU_WITH_LAYOUTS_HEIGHT: i32 = 372;
+const MENU_HEIGHT: i32 = 204;
+const MENU_WITH_LAYOUTS_HEIGHT: i32 = 320;
 const MIC_MENU_WIDTH: i32 = 248;
 const MIC_MENU_HEIGHT: i32 = 296;
 
@@ -379,28 +379,7 @@ impl TopBarWindowView {
             menu_box = menu_box.child(layout_list);
         }
 
-        // 3. Theme & Glass switcher (`Live | Wallpaper | Solid`)
-        let backdrop_divider = div().h(px(1.0)).w_full().bg(s.line).my_0p5();
-        let backdrop_header = div()
-            .px_1()
-            .text_size(px(9.5))
-            .font_weight(FontWeight::BOLD)
-            .text_color(s.faint)
-            .child("THEME & GLASS");
-        let store_for_backdrop = self.store.clone();
-        let backdrop_switcher = overlay_backdrop_mode_switcher(
-            "topbar-backdrop",
-            appearance.backdrop_mode,
-            appearance,
-            move |mode, _window, cx| {
-                store_for_backdrop.update(cx, |s, cx| {
-                    s.set_window_backdrop_mode(WindowKind::TopBar, mode, cx);
-                });
-            },
-        );
-        let settings_divider = div().h(px(1.0)).w_full().bg(s.line).my_0p5();
-
-        // 4. Settings
+        // 3. Settings
         let settings_item = div()
             .id("topbar-menu-settings")
             .role(Role::MenuItem)
@@ -453,10 +432,6 @@ impl TopBarWindowView {
             .child("Jump to Tray");
 
         menu_box
-            .child(backdrop_divider)
-            .child(backdrop_header)
-            .child(backdrop_switcher)
-            .child(settings_divider)
             .child(settings_item)
             .child(divider)
             .child(jump_to_tray_item)

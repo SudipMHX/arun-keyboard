@@ -7,10 +7,10 @@ use gpui::{
 
 use crate::app_bridge::ArunStore;
 use crate::ui::components::{
-    arun_logo_element, badge, section_label, smooth_row, tabular_numerals, ui_font_family,
-    BadgeTone,
+    arun_logo_element, badge, section_label, smooth_action_row, smooth_row, tabular_numerals,
+    ui_font_family, BadgeTone, ButtonVariant,
 };
-use crate::ui::screens::main_window_appearance;
+use crate::ui::screens::{main_window_appearance, update_status_summary};
 use crate::ui::themes::ResolvedAppearance;
 
 /// Contributor acknowledgements honoring the original Avro Keyboard authors.
@@ -78,9 +78,18 @@ impl AboutScreen {
 
 impl Render for AboutScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let appearance = main_window_appearance(self.store.read(cx));
+        let (appearance, app_info, update_status) = {
+            let snap = self.store.read(cx);
+            (
+                main_window_appearance(snap),
+                snap.state.app_info(),
+                snap.update_status.clone(),
+            )
+        };
         let smooth = &appearance.smooth;
-        let app_info = self.store.read(cx).state.app_info();
+        let (update_desc, update_btn_label, update_busy, update_available) =
+            update_status_summary(&update_status);
+        let store_check_upd = self.store.clone();
 
         let mut hero_capsule = div()
             .flex()
@@ -161,6 +170,28 @@ impl Render for AboutScreen {
             .gap_2()
             .w_full()
             .child(hero_capsule)
+            .child(smooth_action_row(
+                "about-check-updates",
+                "Software updates",
+                update_desc,
+                update_btn_label,
+                if update_available {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                update_busy,
+                &appearance,
+                move |_, _, cx| {
+                    store_check_upd.update(cx, |s, cx| {
+                        if update_available {
+                            s.open_update_prompt(cx);
+                        } else {
+                            s.check_for_updates_now(cx);
+                        }
+                    });
+                },
+            ))
             .child(section_label("Developer & Project", &appearance))
             .child(self.render_info_row("Developer", "Mahatab Hossen Sudip", None, &appearance))
             .child(self.render_info_row(
@@ -171,8 +202,8 @@ impl Render for AboutScreen {
             ))
             .child(self.render_info_row(
                 "GitHub",
-                "https://github.com/SudipMHX",
-                Some("https://github.com/SudipMHX"),
+                "https://github.com/SudipMHX/arun-keyboard.git",
+                Some("https://github.com/SudipMHX/arun-keyboard.git"),
                 &appearance,
             ))
             .child(self.render_info_row(

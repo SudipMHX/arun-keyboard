@@ -22,7 +22,7 @@ mod fallback {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     pub const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ARUN_Bangla_Keyboard_SingleInstance";
-    pub const MAIN_WINDOW_TITLE: &str = "Arun — Bangla Keyboard";
+    pub const MAIN_WINDOW_TITLE: &str = "Arun - Bangla Keyboard";
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum DwmBackdropMode {

@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use arun_core::{
     ArunConfig, InputMethodMode, TextEditDelta, TypingLanguage, TypingPreviewMode, VoiceEvent,
@@ -20,15 +21,17 @@ use arun_runtime::voice_runtime::{
     start_voice_typing, start_whisper_download, stop_voice_typing, toggle_voice_typing,
 };
 use arun_runtime::{
-    AppState, CandidatePopupState, HookEnvironmentStatus, OverlayCommand, PredictionDbOverview,
-    PredictionStats, RuntimeEvent, RuntimeEventSink, TypingStatus, VoicePillState, WindowHandles,
+    check_for_github_update, download_and_verify_installer, launch_downloaded_installer, AppState,
+    AvailableUpdate, CandidatePopupState, HookEnvironmentStatus, OverlayCommand,
+    PredictionDbOverview, PredictionStats, RuntimeEvent, RuntimeEventSink, TypingStatus,
+    UpdateCheckOutcome, UpdateStatus, VoicePillState, WindowHandles,
 };
 use arun_voice::WhisperDownloadProgress;
 use gpui::{App, AsyncApp, Context, Entity};
 
 use crate::platform::{
-    hide_window, read_system_look, show_and_focus_window, system_prefers_dark_mode, SystemLook,
-    SystemWatchEvent, WallpaperSnapshot,
+    hide_window, read_system_look, show_and_focus_window, system_prefers_dark_mode,
+    SingleInstanceGuard, SystemLook, SystemWatchEvent, WallpaperSnapshot,
 };
 use crate::tray::{ArunTray, TrayAction};
 use crate::ui::windows::{
@@ -118,6 +121,19 @@ impl StudioTab {
     }
 }
 
+/// Updater notification dispatched onto the GPUI UI thread.
+#[derive(Debug, Clone)]
+pub enum UpdateBridgeEvent {
+    Status {
+        status: UpdateStatus,
+        automatic: bool,
+    },
+    ReadyToInstall {
+        version: String,
+        installer_path: std::path::PathBuf,
+    },
+}
+
 /// Unified message delivered onto the GPUI UI thread without polling.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -127,6 +143,7 @@ pub enum BridgeMessage {
     Tray(TrayAction),
     SystemWatch(SystemWatchEvent),
     WallpaperLoaded(Option<WallpaperSnapshot>),
+    Update(UpdateBridgeEvent),
 }
 
 /// Non-blocking [`RuntimeEventSink`] forwarding runtime events and overlay commands to GPUI.
@@ -178,6 +195,11 @@ pub struct ArunStore {
     pub wallpaper: Option<WallpaperSnapshot>,
     pub active_tab: StudioTab,
     pub feedback: Option<(bool, String)>,
+    pub update_status: UpdateStatus,
+    pub last_available_update: Option<AvailableUpdate>,
+    pub update_prompt_open: bool,
+    bridge_tx: Option<async_channel::Sender<BridgeMessage>>,
+    instance_guard: Option<Arc<Mutex<Option<SingleInstanceGuard>>>>,
     tray: Option<Rc<ArunTray>>,
 }
 
@@ -219,6 +241,11 @@ impl ArunStore {
             wallpaper: None,
             active_tab: StudioTab::Dashboard,
             feedback: None,
+            update_status: UpdateStatus::Idle,
+            last_available_update: None,
+            update_prompt_open: false,
+            bridge_tx: None,
+            instance_guard: None,
             tray: None,
         }
     }
@@ -227,6 +254,114 @@ impl ArunStore {
     pub fn set_tray(&mut self, tray: Option<Rc<ArunTray>>) {
         self.tray = tray;
         self.sync_tray();
+    }
+
+    /// Binds the GPUI bridge channel sender for triggering background update tasks.
+    pub fn set_bridge_sender(&mut self, tx: async_channel::Sender<BridgeMessage>) {
+        self.bridge_tx = Some(tx);
+    }
+
+    /// Stores the process single-instance guard so unattended upgrades can release it prior to relaunch.
+    pub fn set_instance_guard(&mut self, guard: Option<Arc<Mutex<Option<SingleInstanceGuard>>>>) {
+        self.instance_guard = guard;
+    }
+
+    /// Triggers a manual GitHub Releases check from About or General Settings.
+    pub fn check_for_updates_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        ) {
+            return;
+        }
+        let Some(tx) = self.bridge_tx.clone() else {
+            return;
+        };
+        self.update_status = UpdateStatus::Checking;
+        self.feedback = None;
+        cx.notify();
+        spawn_update_check(tx, self.state.is_portable(), None, false);
+    }
+
+    /// Starts downloading and SHA-256 verifying the latest available GitHub installer.
+    pub fn install_available_update(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update_status, UpdateStatus::Downloading { .. }) {
+            return;
+        }
+        let info = match &self.update_status {
+            UpdateStatus::Available(u) => Some(u.clone()),
+            _ => self.last_available_update.clone(),
+        };
+        let Some(update) = info else {
+            return;
+        };
+        let Some(tx) = self.bridge_tx.clone() else {
+            return;
+        };
+        let version = update.latest_version.clone();
+        self.update_prompt_open = true;
+        self.update_status = UpdateStatus::Downloading {
+            version: version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+        };
+        cx.notify();
+
+        let _ = std::thread::Builder::new()
+            .name("arun-update-download".into())
+            .spawn(move || {
+                let mut last_sent = 0u64;
+                let tx_prog = tx.clone();
+                let ver_prog = version.clone();
+                let res = download_and_verify_installer(&update, move |downloaded, total| {
+                    if downloaded == 0 || downloaded.saturating_sub(last_sent) >= 128 * 1024 || total.is_some_and(|t| downloaded >= t) {
+                        last_sent = downloaded;
+                        let _ = tx_prog.try_send(BridgeMessage::Update(UpdateBridgeEvent::Status {
+                            status: UpdateStatus::Downloading {
+                                version: ver_prog.clone(),
+                                downloaded_bytes: downloaded,
+                                total_bytes: total,
+                            },
+                            automatic: false,
+                        }));
+                    }
+                });
+
+                match res {
+                    Ok(installer_path) => {
+                        let _ = tx.send_blocking(BridgeMessage::Update(
+                            UpdateBridgeEvent::ReadyToInstall {
+                                version,
+                                installer_path,
+                            },
+                        ));
+                    }
+                    Err(err) => {
+                        let _ = tx.send_blocking(BridgeMessage::Update(
+                            UpdateBridgeEvent::Status {
+                                status: UpdateStatus::Error(err),
+                                automatic: false,
+                            },
+                        ));
+                    }
+                }
+            });
+    }
+
+    /// Dismisses the centered update prompt overlay without discarding header/About availability status.
+    pub fn dismiss_update_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.update_prompt_open {
+            self.update_prompt_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Reopens the update prompt modal when an update is available or failed mid-download.
+    pub fn open_update_prompt(&mut self, cx: &mut Context<Self>) {
+        if !self.update_prompt_open {
+            self.update_prompt_open = true;
+            cx.notify();
+        }
     }
 
     fn sync_tray(&self) {
@@ -442,49 +577,6 @@ impl ArunStore {
                 cx.notify();
                 Err(err)
             }
-        }
-    }
-
-    /// Updates per-window backdrop mode (`"live"`, `"wallpaper"`, or `"solid"`) and persists atomically.
-    pub fn set_window_backdrop_mode(
-        &mut self,
-        kind: ArunWindowKind,
-        mode: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(mode, "live" | "wallpaper" | "solid") {
-            return;
-        }
-        let mut next = self.config.clone();
-        let matches_global = next.appearance.backdrop_mode.eq_ignore_ascii_case(mode);
-        let mut entry = next
-            .appearance
-            .window_overrides
-            .get(&kind)
-            .cloned()
-            .unwrap_or_default();
-        entry.backdrop_mode = if matches_global {
-            None
-        } else {
-            Some(mode.to_string())
-        };
-        let is_empty = entry.theme_id.is_none()
-            && entry.color_mode.is_none()
-            && entry.accent_color.is_none()
-            && entry.transparency.is_none()
-            && entry.blur_enabled.is_none()
-            && entry.border_radius.is_none()
-            && entry.shadow_intensity.is_none()
-            && entry.backdrop_mode.is_none();
-        if is_empty {
-            next.appearance.window_overrides.remove(&kind);
-        } else {
-            next.appearance.window_overrides.insert(kind, entry);
-        }
-        if let Ok(saved) = self.state.update_config(next) {
-            self.config = saved;
-            self.sync_gpui_reduce_motion(cx);
-            cx.notify();
         }
     }
 
@@ -1232,6 +1324,38 @@ pub fn spawn_wallpaper_refresh(bridge_tx: async_channel::Sender<BridgeMessage>) 
         });
 }
 
+/// Schedules an automatic background GitHub Release check on startup after a short delay
+/// so Windows login networking settles first without delaying app startup.
+pub fn spawn_startup_update_check(bridge_tx: async_channel::Sender<BridgeMessage>, is_portable: bool) {
+    spawn_update_check(bridge_tx, is_portable, Some(Duration::from_secs(3)), true);
+}
+
+fn spawn_update_check(
+    bridge_tx: async_channel::Sender<BridgeMessage>,
+    is_portable: bool,
+    delay: Option<Duration>,
+    automatic: bool,
+) {
+    let _ = std::thread::Builder::new()
+        .name("arun-update-check".into())
+        .spawn(move || {
+            if let Some(wait) = delay {
+                std::thread::sleep(wait);
+            }
+            let status = match check_for_github_update(is_portable) {
+                Ok(UpdateCheckOutcome::UpToDate {
+                    current_version, ..
+                }) => UpdateStatus::UpToDate { current_version },
+                Ok(UpdateCheckOutcome::Available(info)) => UpdateStatus::Available(info),
+                Err(err) => UpdateStatus::Error(err),
+            };
+            let _ = bridge_tx.send_blocking(BridgeMessage::Update(UpdateBridgeEvent::Status {
+                status,
+                automatic,
+            }));
+        });
+}
+
 /// Spawns the event-driven GPUI bridge loop consuming [`BridgeMessage`] without idle polling.
 pub fn start_bridge_loop(
     rx: async_channel::Receiver<BridgeMessage>,
@@ -1240,14 +1364,17 @@ pub fn start_bridge_loop(
     tray: Option<Rc<ArunTray>>,
     cx: &mut App,
 ) {
+    let bridge_tx_for_store = bridge_tx.clone();
     if let Some(tray_ref) = &tray {
         let tray_clone = Rc::clone(tray_ref);
         store.update(cx, |s, cx| {
+            s.set_bridge_sender(bridge_tx_for_store);
             s.set_tray(Some(tray_clone));
             s.sync_gpui_reduce_motion(cx);
         });
     } else {
         store.update(cx, |s, cx| {
+            s.set_bridge_sender(bridge_tx_for_store);
             s.sync_gpui_reduce_motion(cx);
         });
     }
@@ -1290,6 +1417,9 @@ pub fn start_bridge_loop(
                     store_ref.update(cx, |s, cx| s.set_wallpaper(snap, cx));
                     (false, None)
                 }
+                BridgeMessage::Update(evt) => {
+                    apply_update_bridge_event(evt, &handles_ref, &store_ref, cx)
+                }
             });
             if let Some(op) = pending_op {
                 op.execute();
@@ -1300,6 +1430,116 @@ pub fn start_bridge_loop(
         }
     })
     .detach();
+}
+
+fn apply_update_bridge_event(
+    evt: UpdateBridgeEvent,
+    handles: &WindowHandles,
+    store: &Entity<ArunStore>,
+    cx: &mut App,
+) -> (bool, Option<Win32WindowOp>) {
+    match evt {
+        UpdateBridgeEvent::Status { status, automatic } => match status {
+            UpdateStatus::Available(info) => {
+                let version_label = info.latest_version.clone();
+                store.update(cx, |s, cx| {
+                    s.last_available_update = Some(info.clone());
+                    s.update_status = UpdateStatus::Available(info);
+                    s.update_prompt_open = true;
+                    s.feedback = Some((
+                        true,
+                        format!("ARUN v{version_label} is available on GitHub."),
+                    ));
+                    cx.notify();
+                });
+                if automatic {
+                    let hwnd = handles.main.load(Ordering::Acquire);
+                    if hwnd != 0 {
+                        return (false, Some(Win32WindowOp::ShowMain(hwnd)));
+                    }
+                    ensure_main_window_and_focus(store, cx);
+                }
+                (false, None)
+            }
+            UpdateStatus::UpToDate { current_version } => {
+                store.update(cx, |s, cx| {
+                    s.last_available_update = None;
+                    s.update_status = UpdateStatus::UpToDate {
+                        current_version: current_version.clone(),
+                    };
+                    if !automatic {
+                        s.feedback = Some((
+                            true,
+                            format!("ARUN v{current_version} is up to date."),
+                        ));
+                    }
+                    cx.notify();
+                });
+                (false, None)
+            }
+            UpdateStatus::Error(err) => {
+                if automatic {
+                    tracing::debug!(error = %err, "startup background update check skipped");
+                    store.update(cx, |s, cx| {
+                        if matches!(s.update_status, UpdateStatus::Checking) {
+                            s.update_status = UpdateStatus::Idle;
+                            cx.notify();
+                        }
+                    });
+                } else {
+                    store.update(cx, |s, cx| {
+                        s.update_status = UpdateStatus::Error(err.clone());
+                        s.feedback = Some((false, err));
+                        cx.notify();
+                    });
+                }
+                (false, None)
+            }
+            other => {
+                store.update(cx, |s, cx| {
+                    s.update_status = other;
+                    cx.notify();
+                });
+                (false, None)
+            }
+        },
+        UpdateBridgeEvent::ReadyToInstall {
+            version,
+            installer_path,
+        } => {
+            let (state, guard_arc) = {
+                let s = store.read(cx);
+                (s.state.clone(), s.instance_guard.clone())
+            };
+            state.shutdown_live_hooks();
+            if let Some(lock) = guard_arc {
+                if let Ok(mut slot) = lock.lock() {
+                    slot.take();
+                }
+            }
+            match launch_downloaded_installer(&installer_path) {
+                Ok(()) => {
+                    store.update(cx, |s, cx| {
+                        s.update_status = UpdateStatus::ReadyToInstall {
+                            version,
+                            installer_path,
+                        };
+                        cx.notify();
+                    });
+                    cx.quit();
+                    (true, None)
+                }
+                Err(err) => {
+                    store.update(cx, |s, cx| {
+                        s.update_status = UpdateStatus::Error(err.clone());
+                        s.feedback = Some((false, err));
+                        cx.notify();
+                    });
+                    (false, None)
+                }
+            }
+        }
+    }
 }
 
 fn apply_tray_action(

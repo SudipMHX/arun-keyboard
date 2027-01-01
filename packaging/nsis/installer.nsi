@@ -5,7 +5,7 @@
 !include "hooks.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.2.0"
 !endif
 
 !ifndef RELEASE_EXE
@@ -17,7 +17,7 @@
 !endif
 
 !define APP_NAME "ARUN"
-!define APP_DISPLAY_NAME "Arun — Bangla Keyboard"
+!define APP_DISPLAY_NAME "Arun - Bangla Keyboard"
 !define APP_PUBLISHER "Mahatab Hossen Sudip"
 !define APP_EXE_NAME "arun-desktop.exe"
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
@@ -57,6 +57,10 @@ Section "ARUN Desktop" SecMain
   SectionIn RO
   SetShellVarContext current
 
+  ; Give an upgrading ARUN instance a short window to finish exiting and release file locks.
+  IfSilent 0 +2
+    Sleep 900
+
   SetOutPath "$INSTDIR"
   File "/oname=${APP_EXE_NAME}" "${RELEASE_EXE}"
   File "..\..\LICENSE.txt"
@@ -89,6 +93,10 @@ Section "ARUN Desktop" SecMain
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "NoRepair" 1
+
+  ; Relaunch automatically after a silent /S upgrade triggered from inside ARUN.
+  IfSilent 0 +2
+    Exec '"$INSTDIR\${APP_EXE_NAME}"'
 SectionEnd
 
 Section "Uninstall"
